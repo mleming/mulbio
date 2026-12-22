@@ -1,0 +1,41 @@
+{
+  "model": {
+    "modality": "gen",
+    "embed_dim": 128,
+    "block_size": 64,
+    "num_heads": 4,
+    "depth": 2
+  },
+  "data": {
+    "preprocessed_root": "data/preprocessed",
+    "datasets": [
+      "1000_genomes"
+    ],
+    "genomic_window_size": 512,
+    "ehr_max_events": 128,
+    "allow_synthetic_fallback": true,
+    "synthetic_num_samples": 16
+  },
+  "training": {
+    "epochs": 3,
+    "batch_size": 4,
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996,
+    "grad_clip_norm": 1.0,
+    "device": "auto",
+    "amp": true,
+    "num_workers": 0,
+    "seed": 42,
+    "log_every_steps": 2,
+    "save_every_epochs": 1,
+    "output_dir": "checkpoints/example1"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns",
+    "run_name": null,
+    "log_checkpoints": false
+  }
+}
