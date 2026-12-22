@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mulbio"
+version = "0.1.0"
+description = "Modality-specific JEPA models for EHR, medical imaging, and genomics mapped onto a shared patient latent space."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Matthew J. Leming" }
+]
+keywords = ["jepa", "genomics", "medical-imaging", "ehr", "multimodal", "survival-analysis", "pytorch"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = [
+    "torch>=2.2",
+    "huggingface-hub>=0.24",
+    "safetensors>=0.4",
+    "numpy>=1.24",
+    "zarr>=2.16,<3.0",
+]
+
+[project.optional-dependencies]
+genomics = ["scikit-allel>=1.3.7"]
+imaging = ["nibabel>=5.2", "pydicom>=2.4"]
+api = ["fastapi>=0.111", "uvicorn[standard]>=0.30", "pydantic>=2.7"]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "fastapi>=0.111",
+    "pydantic>=2.7",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.26",
+]
+
+[project.scripts]
+mulbio = "mulbio.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mulbio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q --disable-warnings"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests", "cloud_api"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+strict_optional = true

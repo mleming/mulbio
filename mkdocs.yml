@@ -1,0 +1,32 @@
+site_name: MulBio Documentation
+site_description: Modality-specific biomedical JEPA models aligned onto a shared patient latent space.
+repo_url: https://github.com/matthewleming/mulbio
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - content.code.copy
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_source: true
+            show_root_heading: true
+            docstring_style: google
+            signature_crossrefs: true
+            separate_signature: true
+
+nav:
+  - Overview: index.md
+  - Datasets & Governance: datasets.md
+  - Python API Reference:
+      - Model Hub & Downloads: api/hub.md
+      - JEPA Models & Shared Latent Space: api/models.md
+      - Modality Data Loaders: api/data.md
+      - Training Loops: api/training.md

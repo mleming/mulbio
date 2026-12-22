@@ -1,0 +1,47 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Testing & linting caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# MkDocs build output
+site/
+_pages_build/
+
+# Data, checkpoints, Zarr stores & credentials (NEVER commit raw patient data)
+data/
+*.vcf
+*.vcf.gz
+*.vcf.gz.tbi
+*.zarr/
+*.zarr.tar
+*.safetensors
+*.pt
+*.pth
+*.nii
+*.nii.gz
+*.dcm
+.env
+*credentials*.json
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/

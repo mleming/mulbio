@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MulBio — Multimodal Biomedical JEPA & Shared Patient Latent Space</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="badge-row">
+        <span class="pill">PyPI: <code>pip install mulbio</code></span>
+        <span class="pill">Weights: Hugging Face Hub</span>
+        <span class="pill">Backend: Google Cloud Run</span>
+      </div>
+      <h1>MulBio</h1>
+      <p class="subtitle">
+        Three modality-specific Joint-Embedding Predictive Architectures (Genomics, Neuro/Medical Imaging,
+        and Longitudinal EHR) aligned onto a common patient latent space <strong>Z</strong> for trajectory
+        rollouts and right-censored clinical outcome prediction.
+      </p>
+      <div class="cta-row">
+        <a href="#sandbox" class="btn btn-primary">Launch Interactive Sandbox</a>
+        <a href="docs/" class="btn btn-secondary">Auto-Generated API Docs</a>
+        <a href="https://github.com/matthewleming/mulbio" class="btn btn-outline">GitHub Repository</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2>Trimodal World-Model Architecture</h2>
+      <p>
+        Each clinical modality is pretrained independently via masked latent prediction without fragile
+        pixel- or nucleotide-level generative decoders, then projected onto a shared unit hypersphere
+        manifold equipped with a <strong>Mahalanobis out-of-distribution reality check</strong> and a
+        <strong>discrete-time censored survival hazard head</strong>.
+      </p>
+      <div class="arch-diagram" aria-label="MulBio Trimodal JEPA Architecture Diagram">
+        <svg viewBox="0 0 960 300" xmlns="http://www.w3.org/2000/svg" role="img">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <!-- Modality boxes -->
+          <rect x="20" y="22" width="250" height="70" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="1.8"/>
+          <text x="145" y="49" text-anchor="middle" font-weight="700" fill="#1e1b4b" font-size="14">Genomic JEPA (1000G WGS)</text>
+          <text x="145" y="70" text-anchor="middle" fill="#4338ca" font-size="12">NTv3 / Variant Set Trunk + EMA Target</text>
+
+          <rect x="20" y="115" width="250" height="70" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.8"/>
+          <text x="145" y="142" text-anchor="middle" font-weight="700" fill="#164e63" font-size="14">Imaging JEPA (OASIS / ABIDE)</text>
+          <text x="145" y="163" text-anchor="middle" fill="#0e7490" font-size="12">DINO / 3D-ViT Patch Trunk + EMA Target</text>
+
+          <rect x="20" y="208" width="250" height="70" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8"/>
+          <text x="145" y="235" text-anchor="middle" font-weight="700" fill="#14532d" font-size="14">EHR JEPA (MIMIC-IV / eICU)</text>
+          <text x="145" y="256" text-anchor="middle" fill="#15803d" font-size="12">Temporal Event Trunk + EMA Target</text>
+
+          <!-- Arrows to Shared Latent Space -->
+          <line x1="270" y1="57" x2="365" y2="130" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="270" y1="150" x2="365" y2="150" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="270" y1="243" x2="365" y2="170" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+          <!-- Shared Latent Circle -->
+          <rect x="372" y="88" width="215" height="124" rx="16" fill="#0f172a" stroke="#38bdf8" stroke-width="2.2"/>
+          <text x="480" y="128" text-anchor="middle" font-weight="700" fill="#f8fafc" font-size="15">Common Latent Space Z</text>
+          <text x="480" y="151" text-anchor="middle" fill="#94a3b8" font-size="12">Missing-Modality Gated Fusion</text>
+          <text x="480" y="172" text-anchor="middle" fill="#38bdf8" font-size="12">World-Model Trajectory Rollout</text>
+          <text x="480" y="193" text-anchor="middle" fill="#fbbf24" font-size="11.5">+ Mahalanobis Reality Check</text>
+
+          <!-- Arrows to Readout Heads -->
+          <line x1="587" y1="132" x2="675" y2="85" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="587" y1="168" x2="675" y2="215" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+          <!-- Outcome Heads -->
+          <rect x="682" y="42" width="255" height="82" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+          <text x="810" y="74" text-anchor="middle" font-weight="700" fill="#78350f" font-size="14">Censored Survival Head</text>
+          <text x="810" y="96" text-anchor="middle" fill="#b45309" font-size="12">Discrete Hazard h(t | z) &amp; Curve S(t)</text>
+
+          <rect x="682" y="176" width="255" height="82" rx="10" fill="#fdf2f8" stroke="#db2777" stroke-width="1.8"/>
+          <text x="810" y="208" text-anchor="middle" font-weight="700" fill="#831843" font-size="14">Clinical Phenotype Probes</text>
+          <text x="810" y="230" text-anchor="middle" fill="#be185d" font-size="12">ICU Decompensation &amp; Neuro Risk</text>
+        </svg>
+      </div>
+    </section>
+
+    <section id="sandbox" class="card">
+      <div class="section-header">
+        <h2>Interactive Model Sandbox</h2>
+        <span id="api-status-badge" class="status-badge">Ready</span>
+      </div>
+      <p>
+        Test individual or combined patient modalities against your live <strong>Google Cloud Run</strong>
+        instance. Toggle modalities on or off to observe graceful missing-modality projection into
+        <code>Z</code>, Mahalanobis manifold verification, and 36-month survival curve estimation.
+      </p>
+
+      <div class="controls-grid">
+        <div class="field-group">
+          <label for="gcp-url">Google Cloud Run Endpoint URL</label>
+          <input
+            id="gcp-url"
+            type="url"
+            value="https://mulbio-api-placeholder.a.run.app"
+            placeholder="https://mulbio-api-xxxxx-ue.a.run.app"
+          />
+          <small>Point to <code>http://localhost:8080</code> for local testing or your deployed Cloud Run URL. Falls back to in-browser deterministic preview if offline.</small>
+        </div>
+
+        <div class="field-group">
+          <label for="horizon-slider">World-Model Rollout Horizon: <strong id="horizon-val">12</strong> months</label>
+          <input id="horizon-slider" type="range" min="0" max="60" step="3" value="12" />
+          <div class="checkbox-row">
+            <label><input type="checkbox" id="use-genomics" checked /> Genomics (WGS SNPs)</label>
+            <label><input type="checkbox" id="use-imaging" checked /> Imaging (3D MRI Patches)</label>
+            <label><input type="checkbox" id="use-ehr" checked /> Longitudinal EHR</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="editor-layout">
+        <div class="editor-pane">
+          <div class="pane-toolbar">
+            <span>Patient Input Payload (JSON)</span>
+            <button id="btn-load-sample" type="button" class="btn-small">Reset Demo Patient</button>
+          </div>
+          <textarea id="payload-input" rows="16" spellcheck="false"></textarea>
+          <button id="btn-run" type="button" class="btn btn-primary full-width">
+            Query MulBio Model
+          </button>
+        </div>
+
+        <div class="results-pane">
+          <div class="metrics-row">
+            <div class="metric-box">
+              <span class="metric-label">36-Mo Cumulative Event Risk</span>
+              <span id="out-risk" class="metric-value">—</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Mahalanobis D<sub>M</sub>(z)</span>
+              <span id="out-mahal" class="metric-value">—</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Manifold Reality Check</span>
+              <span id="out-ood" class="metric-value">—</span>
+            </div>
+          </div>
+
+          <div class="chart-box">
+            <h3>Predicted Survival Curve S(t | z)</h3>
+            <svg id="survival-svg" viewBox="0 0 460 185" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+
+          <div class="latent-box">
+            <h3>Shared Latent Vector Preview (First 16 dims of Z)</h3>
+            <pre id="out-latent">Click "Query MulBio Model" to compute patient latent representation.</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Training Provenance &amp; Governance</h2>
+      <p>
+        MulBio distributes model code and pretrained Hugging Face weights trained on open and credentialed
+        biomedical cohorts. <strong>No restricted or identifiable patient records are stored in this repository
+        or served by the API.</strong>
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Modality</th>
+              <th>Primary Datasets</th>
+              <th>Access Governance</th>
+              <th>Hugging Face Checkpoint</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Genomics</strong></td>
+              <td>1000 Genomes 30x High-Coverage (GRCh38, 3,202 WGS)</td>
+              <td>Open (EBI FTP)</td>
+              <td><code>mulbio/genomic-jepa-base</code></td>
+            </tr>
+            <tr>
+              <td><strong>Neuroimaging</strong></td>
+              <td>OASIS-3 / OASIS-4, ABIDE I &amp; II (3D T1/fMRI)</td>
+              <td>Open w/ DUA (oasis-brains.org / NITRC)</td>
+              <td><code>mulbio/imaging-jepa-base</code></td>
+            </tr>
+            <tr>
+              <td><strong>Longitudinal EHR</strong></td>
+              <td>MIMIC-IV (v3.1), eICU Collaborative Research Database</td>
+              <td>Credentialed (PhysioNet CITI + DUA)</td>
+              <td><code>mulbio/ehr-jepa-base</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <p>MulBio &bull; Open-Source Multimodal JEPA Framework &bull; <a href="docs/">Python API Reference</a></p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
