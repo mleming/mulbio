@@ -5,7 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
-Note that this project is in development.
+Note that this project is currently in early development.
 
 **MulBio** (`pip install mulbio`) is a PyTorch library and clinical world-model framework comprising **three modality-specific Joint-Embedding Predictive Architectures (JEPAs)**—for **Whole-Genome Sequencing**, **Medical/Neuroimaging**, and **Longitudinal EHR**—that project onto a **common patient latent space $Z$** for trajectory rollouts, Mahalanobis out-of-distribution reality checking, and right-censored survival prediction.
 
