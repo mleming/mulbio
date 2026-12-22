@@ -74,57 +74,55 @@ survival     = load_pretrained("mulbio-survival-head-v1", device="cpu")
 
 ---
 
-## Open-Source Datasets & Training Provenance
+## Open-Source Datasets & Collection Checklist
 
-> **Data Governance Notice:** MulBio distributes source code and model weights only. **No raw patient records or credentialed DUA datasets are hosted in this repository, bundled in the pip package, or served by the web demo.** Researchers wishing to reproduce pretraining from scratch must obtain access directly from each upstream data custodian.
+> **Data Governance Notice:** MulBio distributes source code and model weights only. **No raw patient records or credentialed DUA datasets are hosted in this repository, bundled in the pip package, or served by the web demo.** Researchers reproducing pretraining from scratch should request access directly from each upstream data custodian.
 
-### 1. Core Datasets Anchoring MulBio
+*(Tip: Toggle `<input type="checkbox">` to `<input type="checkbox" checked>` as each cohort finishes ETL processing into Zarr/tensor shards.)*
 
-| Modality | Dataset | Scale & Data Modalities | Access & Governance Tier | Role in MulBio |
-| :--- | :--- | :--- | :--- | :--- |
-| **Genomics** | **1000 Genomes Project (30x GRCh38)** | 3,202 high-coverage phased WGS profiles (SNVs, INDELs, SVs) | **Open Access** (EBI FTP / International Genome Sample Resource) | Unimodal `GenomicJEPA` pretraining, Zarr windowing (`scripts/download_convert_genomes.py`), and benign polymorphism background |
-| **Longitudinal EHR** | **MIMIC-IV (v3.1)** | ~360k hospital admissions & ~94k ICU stays (BIDMC); labs, vitals, medications, ICD codes, 1-year mortality | **Credentialed Open** (PhysioNet CITI Human Subjects training + DUA) | Primary `EHRJEPA` temporal pretraining and right-censored survival benchmarking |
-| **Longitudinal EHR** | **eICU Collaborative Research Database** | >200,000 ICU admissions across 200+ US hospitals | **Credentialed Open** (PhysioNet CITI training + DUA) | Multi-hospital out-of-distribution (OOD) generalization and cross-institution EHR validation |
-| **Neuroimaging** | **OASIS (OASIS-3 & OASIS-4)** | >1,300 longitudinal participants; >2,800 3D T1w/T2/FLAIR MRI & PET sessions + clinical dementia follow-up | **Open w/ DUA** (`oasis-brains.org` registration) | `ImagingJEPA` 3D volumetric pretraining and longitudinal neurodegenerative survival trajectories |
-| **Neuroimaging** | **ABIDE (ABIDE-I & ABIDE-II)** | >2,100 structural T1w MRI & resting-state fMRI scans across 20+ international acquisition sites | **Open w/ Login** (NITRC / 1000 Functional Connectomes INDI) | Multi-scanner domain invariance and neurodevelopmental phenotype probing for `ImagingJEPA` |
+### 1. Core Pretraining Datasets Anchoring MulBio
+
+| Collected & Processed | Dataset | EHR | Medical Imaging | Genomics | Access & Governance Tier | Scale & Role in MulBio |
+| :---: | :--- | :---: | :---: | :---: | :--- | :--- |
+| <input type="checkbox"> | **1000 Genomes Project (30x GRCh38)** | — | — | ✅ | **Open Access** (EBI FTP / IGSR) | 3,202 phased WGS profiles; unimodal `GenomicJEPA` pretraining & Zarr windowing (`scripts/download_convert_genomes.py`) |
+| <input type="checkbox"> | **MIMIC-IV (v3.1)** | ✅ | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | ~360k hospital admissions & ~94k ICU stays (BIDMC); primary `EHRJEPA` temporal pretraining & survival benchmarking |
+| <input type="checkbox"> | **eICU Collaborative Research Database** | ✅ | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | >200k ICU admissions across 200+ US hospitals; multi-center OOD generalization for `EHRJEPA` |
+| <input type="checkbox"> | **OASIS (OASIS-3 & OASIS-4)** | ✅ *(Clinical/CDR)* | ✅ | — | **Open w/ DUA** (`oasis-brains.org`) | >1,300 participants, >2,800 3D T1w/T2/FLAIR MRI & PET sessions + dementia follow-up for `ImagingJEPA` |
+| <input type="checkbox"> | **ABIDE (ABIDE-I & ABIDE-II)** | — *(Phenotypic)* | ✅ | — | **Open w/ Login** (NITRC / INDI) | >2,100 multi-site 3D T1w MRI & rs-fMRI scans across 20+ sites; scanner-invariance probing for `ImagingJEPA` |
 
 ---
 
-### 2. Checklist of Well-Known Open-Source Datasets for Scaling & Cross-Modal Alignment
+### 2. Expansion & Cross-Modal Alignment Dataset Checklist
 
-Because unimodal datasets rarely contain all three modalities simultaneously, use **Cross-Modal Bridge Cohorts** (Section A) to train the `SharedLatentSpace` alignment adapters (`Proj_G`, `Proj_I`, `Proj_E`) while scaling individual trunks on large unimodal benchmarks (Sections B–D):
+Because unimodal corpora rarely contain all three modalities at once, **multi-modality bridge cohorts** train the `SharedLatentSpace` alignment adapters (`Proj_G`, `Proj_I`, `Proj_E`), while large unimodal benchmarks sharpen individual JEPA trunks:
 
-#### A. Cross-Modal Bridge Cohorts (For Aligning Separate JEPAs into Common Space $Z$)
-- [ ] **MIMIC-CXR-JPG + MIMIC-IV (+ MIMIC-IV-Note / MIMIC-IV-ECG / MIMIC-IV-Echo):** Links 377,110 chest radiographs, discharge summaries, 800k ECGs, and echocardiograms directly to MIMIC-IV `subject_id` (PhysioNet credentialed) — ideal bridge for **EHR $\leftrightarrow$ Imaging + Survival**.
-- [ ] **ADNI (Alzheimer's Disease Neuroimaging Initiative):** Longitudinal 3D Brain MRI, amyloid/tau PET, Whole-Genome Sequencing / SNP arrays, CSF biomarkers, and cognitive outcomes (`adni.loni.usc.edu` DUA) — premier cohort for **Genomics $\leftrightarrow$ Neuroimaging $\leftrightarrow$ Clinical EHR**.
-- [ ] **TCGA & CPTAC (NCI Genomic Data Commons + The Cancer Imaging Archive / TCIA):** Paired somatic/germline sequencing, diagnostic CT/MRI/histopathology (TCIA), clinical staging, and right-censored overall survival — openly accessible bridge for **Genomics $\leftrightarrow$ Imaging $\leftrightarrow$ Survival**.
-- [ ] **ROSMAP / AMP-AD (Synapse AD Knowledge Portal):** Paired WGS, brain phenotypes, longitudinal cognitive assessments, and neuropathology outcomes (controlled DUA).
-- [ ] **UK Biobank / All of Us Research Program (Cloud Workbench Tier):** Population-scale paired WGS + Brain/Cardiac MRI + Longitudinal EHR for large-scale institutional runs.
-
-#### B. Additional Open Medical & Neuroimaging Benchmarks
-- [ ] **IXI Dataset (~600 Brain MRIs) & OpenNeuro (BIDS):** Completely open Creative Commons structural/diffusion/fMRI scans requiring zero DUA wait time — ideal for rapid smoke tests and redistributable demo examples.
-- [ ] **Human Connectome Project (HCP Young Adult & Lifespan):** High-resolution 3T/7T structural and functional neuroimaging for refining `ImagingJEPA` spatial predictors.
-- [ ] **BraTS (Brain Tumor Segmentation) & RSNA Intracranial Hemorrhage / Cervical Spine CT:** Large multi-institutional 3D neuro-oncology MRI and acute head CT benchmarks.
-- [ ] **CheXpert Plus / PadChest / NIH ChestX-ray14:** Large-scale 2D thoracic radiography corpora with structured radiology findings.
-
-#### C. Additional Open Longitudinal EHR Benchmarks
-- [ ] **MIMIC-IV Clinical Database Demo (100 patients):** Openly redistributable ODC-By subset of MIMIC-IV on PhysioNet — safe for public tutorials and browser payload examples without violating full MIMIC-IV DUA rules.
-- [ ] **HiRID (Bern University Hospital) & AmsterdamUMCdb:** High-resolution European ICU cohorts on PhysioNet/credentialed portals for transatlantic domain-shift evaluation.
-- [ ] **MIMIC-IV-ED:** >400,000 emergency department stays linking pre-admission triage vitals to inpatient trajectories.
-
-#### D. Additional Open Genomics & Variant Interpretation Benchmarks
-- [ ] **HGDP (Human Genome Diversity Project) & SGDP (Simons Genome Diversity Project):** Open high-coverage global whole-genome sequencing panels complementing 1000 Genomes population structure.
-- [ ] **HGSVC (Human Genome Structural Variation Consortium):** Haplotype-resolved assemblies and structural variant callsets overlapping 1000 Genomes samples.
-- [ ] **ClinVar & gnomAD (v4):** Open variant pathogenicity classifications and population allele frequencies for probing `GenomicJEPA` rare-variant sensitivity.
+| Collected & Processed | Dataset | EHR | Medical Imaging | Genomics | Access & Governance Tier | Primary Use Case in MulBio |
+| :---: | :--- | :---: | :---: | :---: | :--- | :--- |
+| <input type="checkbox"> | **MIMIC-CXR-JPG + MIMIC-IV (+ Note/ECG/Echo)** | ✅ | ✅ | — | **Credentialed Open** (PhysioNet CITI + DUA) | 377k chest X-rays linked to MIMIC-IV `subject_id`; primary **EHR $\leftrightarrow$ Imaging + Survival** bridge |
+| <input type="checkbox"> | **ADNI (Alzheimer's Disease Neuroimaging Initiative)** | ✅ | ✅ | ✅ | **Open w/ DUA** (`adni.loni.usc.edu`) | Paired longitudinal 3D Brain MRI/PET, WGS/SNP arrays & clinical records; full **trimodal alignment** bridge |
+| <input type="checkbox"> | **TCGA & CPTAC (NCI GDC + TCIA)** | ✅ *(Clinical/OS)* | ✅ | ✅ | **Open / Controlled Germline** (GDC & TCIA) | Paired sequencing, CT/MRI/pathology scans & right-censored overall survival; **Genomics $\leftrightarrow$ Imaging $\leftrightarrow$ Survival** bridge |
+| <input type="checkbox"> | **ROSMAP / AMP-AD (Synapse)** | ✅ *(Longitudinal)* | ✅ *(Subset MRI)* | ✅ | **Controlled DUA** (AD Knowledge Portal) | Paired WGS, longitudinal cognitive trajectories & neuropathology outcomes |
+| <input type="checkbox"> | **UK Biobank / All of Us** | ✅ | ✅ | ✅ | **Institutional / Workbench Tier** | Population-scale paired WGS + Brain/Cardiac MRI + longitudinal EHR for large-scale alignment |
+| <input type="checkbox"> | **IXI Dataset (~600 Brain MRIs)** | — | ✅ | — | **Open CC License** (No DUA wait) | Fast `ImagingJEPA` smoke testing and redistributable public demo brain scans |
+| <input type="checkbox"> | **OpenNeuro (BIDS Collections)** | — | ✅ | — | **Open CC0 / Public Domain** | Multi-protocol structural, diffusion & functional MRI pretraining |
+| <input type="checkbox"> | **Human Connectome Project (HCP)** | — | ✅ | — *(Twin/SNP restricted)* | **Open w/ Data Use Terms** (`humanconnectome.org`) | High-resolution 3T/7T structural & functional MRI spatial representation learning |
+| <input type="checkbox"> | **BraTS & RSNA Intracranial Hemorrhage** | — | ✅ | — | **Open Competition / Academic** | 3D neuro-oncology MRI & acute head CT linear-probe benchmarks |
+| <input type="checkbox"> | **CheXpert Plus / PadChest / NIH ChestX-ray14** | — *(Radiology reports)* | ✅ | — | **Open / Academic DUA** | Large-scale 2D thoracic radiography pretraining & zero-shot pathology probing |
+| <input type="checkbox"> | **MIMIC-IV Clinical Database Demo (100 pts)** | ✅ | — | — | **Open ODC-By** (Redistributable) | Publicly shareable tutorial and `github.io` sandbox sample payloads |
+| <input type="checkbox"> | **MIMIC-IV-ED** | ✅ | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | >400k emergency department stays linking triage vitals to inpatient admissions |
+| <input type="checkbox"> | **HiRID & AmsterdamUMCdb** | ✅ | — | — | **Credentialed Open** (PhysioNet / EGA) | High-frequency European ICU time-series for cross-continent EHR domain-shift testing |
+| <input type="checkbox"> | **HGDP & SGDP (Genome Diversity Projects)** | — | — | ✅ | **Open Access** (IGSR / EBI) | Diverse global high-coverage WGS panels complementing 1000 Genomes |
+| <input type="checkbox"> | **HGSVC (Structural Variation Consortium)** | — | — | ✅ | **Open Access** (IGSR) | Haplotype-resolved assemblies & structural variants overlapping 1000 Genomes subjects |
+| <input type="checkbox"> | **ClinVar & gnomAD (v4)** | — | — | ✅ | **Open Access** (NCBI / Broad) | Variant pathogenicity labels & population allele frequencies for rare-variant probing |
 
 ---
 
 ## Deploying the Interactive Website (`github.io`) & Google Cloud Run API
 
-1. **Enable GitHub Pages:** In your GitHub repo, open **Settings $ightarrow$ Pages**, set **Source** to **GitHub Actions**. Every push to `main` triggers `.github/workflows/pages.yml`, deploying:
-   - Interactive project portal & live model sandbox at `https://<your-username>.github.io/mulbio/`
-   - Auto-generated Python API reference (built from function type annotations via `mkdocstrings`) at `https://<your-username>.github.io/mulbio/docs/`
-2. **Deploy the Inference Backend to Google Cloud Run (Scales to $0 when idle):**
+1. **Enable GitHub Pages:** In your GitHub repo, open **Settings $\rightarrow$ Pages**, set **Source** to **GitHub Actions**. Every push to `main` triggers `.github/workflows/pages.yml`, deploying:
+   - Interactive project portal & live model sandbox at `https://mleming.github.io/mulbio/`
+   - Auto-generated Python API reference (built from function type annotations via `mkdocstrings`) at `https://mleming.github.io/mulbio/docs/`
+2. **Deploy the Inference Backend to Google Cloud Run:**
    ```bash
    gcloud run deploy mulbio-api \
      --source . \
@@ -133,7 +131,7 @@ Because unimodal datasets rarely contain all three modalities simultaneously, us
      --allow-unauthenticated \
      --memory 2Gi \
      --max-instances 2 \
-     --set-env-vars MULBIO_CORS_ORIGINS="https://<your-username>.github.io"
+     --set-env-vars MULBIO_CORS_ORIGINS="[https://mleming.github.io](https://mleming.github.io)"
    ```
    Copy the resulting `https://mulbio-api-xxxxx.a.run.app` URL into `web/index.html` (or paste it directly into the endpoint box on the webpage).
 
