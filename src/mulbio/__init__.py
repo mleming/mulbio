@@ -1,6 +1,7 @@
 """MulBio: Modality-specific JEPA models mapped onto a shared patient latent space."""
 from __future__ import annotations
 
+from mulbio.data.preprocessed import PairedMultimodalDataset, PreprocessedDirectoryDataset
 from mulbio.hub import MODEL_REGISTRY, ModelID, PretrainedSpec, download_weights, list_models, load_pretrained
 from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.genomic_jepa import GenomicJEPA
@@ -24,4 +25,6 @@ __all__ = [
     "SharedLatentSpace",
     "CensoredSurvivalHead",
     "PhenotypeProbeHead",
+    "PreprocessedDirectoryDataset",
+    "PairedMultimodalDataset",
 ]

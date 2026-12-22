@@ -1,32 +1,44 @@
-# Byte-compiled / optimized / DLL files
+# =============================================================================
+# Data Directory Rules (Laptop <-> GCP VM Sync):
+#   - Ignore ALL of data/preprocessed/{im,ehr,gen}/<dataset_name>/<subject_id>/
+#   - Ignore ALL raw dataset files & subfolders inside data/raw/<dataset_name>/data/
+#   - Track ONLY data/raw/<dataset_name>/data/{download.py, preprocess.py}
+# =============================================================================
+data/*
+!data/raw/
+
+data/raw/*
+!data/raw/*/
+
+data/raw/*/*
+!data/raw/*/data/
+
+data/raw/*/data/*
+!data/raw/*/data/download.py
+!data/raw/*/data/preprocess.py
+
+# =============================================================================
+# Python / Packaging / Tooling
+# =============================================================================
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Distribution / packaging
 build/
 dist/
 *.egg-info/
 .eggs/
-
-# Virtual environments
 .venv/
 venv/
 ENV/
-
-# Testing & linting caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-
-# MkDocs build output
 site/
 _pages_build/
 
-# Data, checkpoints, Zarr stores & credentials (NEVER commit raw patient data)
-data/
+# Safety net: block raw biomedical formats, archives & model weights anywhere
 *.vcf
 *.vcf.gz
 *.vcf.gz.tbi
@@ -38,10 +50,18 @@ data/
 *.nii
 *.nii.gz
 *.dcm
+*.csv
+*.csv.gz
+*.tsv
+*.parquet
+*.tar
+*.tar.gz
+*.zip
 .env
 *credentials*.json
+.netrc
 
-# macOS / Editor
+# OS / Editor
 .DS_Store
 .vscode/
 .idea/
