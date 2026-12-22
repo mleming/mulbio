@@ -27,7 +27,7 @@ app = FastAPI(
 # Allow CORS from github.io and localhost development
 ALLOWED_ORIGINS = os.environ.get(
     "MULBIO_CORS_ORIGINS",
-    "https://matthewleming.github.io,https://mattjleming.github.io,http://localhost:8000,http://127.0.0.1:8000,*",
+    "https://mleming.github.io,https://mattjleming.github.io,http://localhost:8000,http://127.0.0.1:8000,*",
 ).split(",")
 
 app.add_middleware(

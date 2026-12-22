@@ -1,7 +1,7 @@
 # MulBio: Multimodal Biomedical JEPA Framework
 
-[![CI Tests](https://github.com/matthewleming/mulbio/actions/workflows/ci.yml/badge.svg)](https://github.com/matthewleming/mulbio/actions/workflows/ci.yml)
-[![Pages & Docs](https://github.com/matthewleming/mulbio/actions/workflows/pages.yml/badge.svg)](https://matthewleming.github.io/mulbio/)
+[![CI Tests](https://github.com/mleming/mulbio/actions/workflows/ci.yml/badge.svg)](https://github.com/mleming/mulbio/actions/workflows/ci.yml)
+[![Pages & Docs](https://github.com/mleming/mulbio/actions/workflows/pages.yml/badge.svg)](https://mleming.github.io/mulbio/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 

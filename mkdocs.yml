@@ -1,6 +1,6 @@
 site_name: MulBio Documentation
 site_description: Modality-specific biomedical JEPA models aligned onto a shared patient latent space.
-repo_url: https://github.com/matthewleming/mulbio
+repo_url: https://github.com/mleming/mulbio
 
 theme:
   name: material
