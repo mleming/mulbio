@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mulbio"
-version = "0.1.1"
+version = "0.1.0"
 description = "Modality-specific JEPA models for EHR, medical imaging, and genomics mapped onto a shared patient latent space."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -73,3 +73,6 @@ ignore = ["E501"]
 python_version = "3.10"
 ignore_missing_imports = true
 strict_optional = true
+
+[tool.ruff.lint.isort]
+known-first-party = ["mulbio", "cloud_api"]

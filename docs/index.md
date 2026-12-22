@@ -2,7 +2,7 @@
 
 **MulBio** (`pip install mulbio`) provides three modality-specific Joint-Embedding Predictive Architectures (JEPAs) for **Whole-Genome Sequencing**, **3D/2D Medical Imaging**, and **Longitudinal Electronic Health Records (EHR)** that project onto a unified patient latent space $Z$ for world-model trajectory rollouts and right-censored survival prediction.
 
-- [Interactive Sandbox Demo](../index.html)
+- [Interactive Sandbox Demo](https://mleming.github.io/mulbio/)
 - [Open-Source Datasets & Provenance](datasets.md)
 - [Model Hub & Weight Downloader (`mulbio.hub`)](api/hub.md)
 

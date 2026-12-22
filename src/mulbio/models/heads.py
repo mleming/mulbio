@@ -37,9 +37,9 @@ class CensoredSurvivalHead(nn.Module):
 
         Returns:
             Dictionary with keys:
-              - `"hazards"`: Interval hazard probabilities `(batch, num_bins)` in `(0, 1)`.
-              - `"survival"`: Cumulative survival probabilities `S(t)` `(batch, num_bins)`.
-              - `"risk_score"`: Summary cumulative mortality/event risk `1 - S(t_max)` `(batch,)`.
+                - `"hazards"`: Interval hazard probabilities `(batch, num_bins)` in `(0, 1)`.
+                - `"survival"`: Cumulative survival probabilities `S(t)` `(batch, num_bins)`.
+                - `"risk_score"`: Summary cumulative mortality/event risk `1 - S(t_max)` `(batch,)`.
         """
         hazards = torch.sigmoid(self.net(z))
         # Log-space cumulative product for numerical stability

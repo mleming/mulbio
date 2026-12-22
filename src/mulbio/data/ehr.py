@@ -1,8 +1,8 @@
 """Longitudinal EHR event sequence structures and PyTorch Dataset classes."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 import torch
 from torch.utils.data import Dataset

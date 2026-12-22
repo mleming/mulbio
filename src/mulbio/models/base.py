@@ -125,7 +125,9 @@ def update_ema_encoder(online_encoder: nn.Module, target_encoder: nn.Module, mom
         momentum: EMA decay rate in `[0.0, 1.0)` (typical schedule `0.996 -> 1.0`).
     """
     with torch.no_grad():
-        for p_online, p_target in zip(online_encoder.parameters(), target_encoder.parameters()):
+        for p_online, p_target in zip(
+            online_encoder.parameters(), target_encoder.parameters(), strict=True
+        ):
             p_target.data.mul_(momentum).add_(p_online.data, alpha=1.0 - momentum)
 
 

@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 import torch
+from torch.utils.data import DataLoader, Dataset
+
 try:
     from safetensors.torch import save_file as _save_safetensors  # type: ignore[import-not-found]
 
@@ -41,7 +43,6 @@ def save_checkpoint(model: torch.nn.Module, stem_path: Path) -> Path:
     out = stem_path.with_suffix(".pt")
     torch.save(model.state_dict(), out)
     return out
-from torch.utils.data import DataLoader, Dataset
 
 # Allow running `python trainer.py <config.json>` directly from repo root even without `pip install -e .`
 REPO_ROOT = Path(__file__).resolve().parent

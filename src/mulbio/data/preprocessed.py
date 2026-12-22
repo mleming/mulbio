@@ -1,9 +1,10 @@
 """Unified PyTorch Dataset loaders scanning `data/preprocessed/{im,ehr,gen}/<dataset>/<subject_id>/`."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 
 import numpy as np
 import torch

@@ -37,6 +37,8 @@ ENV/
 htmlcov/
 site/
 _pages_build/
+mlruns/
+checkpoints/
 
 # Safety net: block raw biomedical formats, archives & model weights anywhere
 *.vcf
