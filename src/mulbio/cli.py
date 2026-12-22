@@ -41,7 +41,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     return parser
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the `mulbio` console script.
 
@@ -56,19 +55,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "list":
         print("Available MulBio Models on Hugging Face Hub:")
-        for model_id, spec in MODEL_REGISTRY.items():
+        for reg_id, spec in MODEL_REGISTRY.items():
             cohorts = ", ".join(spec.training_datasets)
-            print(f"  - {model_id:<26} -> hf://{spec.repo_id} [{spec.modality}] (Trained on: {cohorts})")
+            print(f"  - {reg_id:<26} -> hf://{spec.repo_id} [{spec.modality}] (Trained on: {cohorts})")
         return 0
 
     if args.command == "download":
-        model_id: ModelID = args.model
-        path = download_weights(model_id=model_id, revision=args.revision, cache_dir=args.cache_dir)
-        print(f"Downloaded {model_id} checkpoint to: {path}")
+        selected_model: ModelID = args.model
+        path = download_weights(
+            model_id=selected_model,
+            revision=args.revision,
+            cache_dir=args.cache_dir,
+        )
+        print(f"Downloaded {selected_model} checkpoint to: {path}")
         return 0
 
     return 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -53,6 +53,9 @@ class SharedLatentSpace(nn.Module):
         shared_dim: Dimension of the common patient latent manifold `Z`.
     """
 
+    manifold_mean: torch.Tensor
+    manifold_precision: torch.Tensor
+
     def __init__(
         self,
         genomic_dim: int = 256,
