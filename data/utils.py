@@ -10,16 +10,14 @@ from typing import Callable, Iterator
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RAW_ROOT = REPO_ROOT / "data" / "raw"
-PREPROCESSED_ROOT = REPO_ROOT / "data" / "preprocessed"
-TENSORS_ROOT = REPO_ROOT / "data" / "tensors"
+DATA_ROOT = REPO_ROOT / "data"
 
 
 def get_subject_dir(tier: str, modality: str, dataset: str, subject_id: str) -> Path:
     """Resolve per-subject directory for 'preprocessed' (Tier 2) or 'tensors' (Tier 3)."""
     roots = {
-        "preprocessed": PREPROCESSED_ROOT,
-        "tensors": TENSORS_ROOT,
+        "preprocessed": DATA_ROOT / dataset / "2_preprocessed",
+        "tensors": DATA_ROOT / dataset / "3_tensor",
     }
     if tier not in roots:
         raise ValueError(f"tier must be one of {tuple(roots)}, got '{tier}'")

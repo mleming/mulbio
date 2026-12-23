@@ -25,11 +25,13 @@ import shutil
 import subprocess
 import sys
 import zipfile
-
+import os
+wd = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+print(wd)
+sys.path.insert(0,wd)
 from data.utils import (
     DiskSpaceError,
-    PREPROCESSED_ROOT,
-    RAW_ROOT,
+    DATA_ROOT,
     atomic_subject_dir,
     ensure_free_space,
     extract_folder_from_zip,
@@ -39,8 +41,8 @@ from data.utils import (
 )
 
 ADNI_SUBJECT_RE = re.compile(r"(?:^|/)(\d{3}_S_\d{4})(?=/|$)")
-DEFAULT_ADNI_SOURCE = RAW_ROOT / "adni" / "data"
-
+DEFAULT_ADNI_SOURCE = DATA_ROOT / "adni" / "1_raw"
+PREPROCESSED_ROOT = DATA_ROOT / "adni" / "2_preprocessed"
 
 def discover_unzipped_subjects(root_dir: Path) -> dict[str, Path]:
     """Find top-most `<subject_id>/` directories under `root_dir`."""
