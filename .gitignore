@@ -1,69 +1,56 @@
-# =============================================================================
-# Data Directory Rules (Laptop <-> GCP VM Sync):
-#   - Ignore ALL of data/preprocessed/{im,ehr,gen}/<dataset_name>/<subject_id>/
-#   - Ignore ALL raw dataset files & subfolders inside data/raw/<dataset_name>/data/
-#   - Track ONLY data/raw/<dataset_name>/data/{download.py, preprocess.py}
-# =============================================================================
-data/*
-!data/raw/
+# ==============================================================================
+# Dataset Payloads (track only pipeline scripts & docs under data/)
+# ==============================================================================
 
-data/raw/*
-!data/raw/*/
+# 1. Tier directories across all datasets: data/<dataset>/{raw,preprocessed,tensor}/
+/data/*/raw/
+/data/*/preprocessed/
+/data/*/tensor/
 
-data/raw/*/*
-!data/raw/*/data/
+# Legacy tier paths (safe guard if an older script creates them)
+/data/raw/
+/data/preprocessed/
+/data/tensors/
+/data/tensor/
 
-data/raw/*/data/*
-!data/raw/*/data/download.py
-!data/raw/*/data/preprocess.py
+# Atomic staging & temporary scratch folders/files
+.tmp_*
+.scratch_*
+*.part
 
-# =============================================================================
-# Python / Packaging / Tooling
-# =============================================================================
-__pycache__/
-*.py[cod]
-*$py.class
-build/
-dist/
-*.egg-info/
-.eggs/
-.venv/
-venv/
-ENV/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-site/
-_pages_build/
-mlruns/
-checkpoints/
-
-# Safety net: block raw biomedical formats, archives & model weights anywhere
-*.vcf
-*.vcf.gz
-*.vcf.gz.tbi
-*.zarr/
-*.zarr.tar
-*.safetensors
+# 2. Biomedical, archive & tensor file-extension failsafes anywhere in the repo
 *.pt
 *.pth
+*.safetensors
+*.ckpt
+*.onnx
 *.nii
 *.nii.gz
 *.dcm
-*.csv
-*.csv.gz
-*.tsv
+*.ima
+*.mgh
+*.mgz
+*.vcf
+*.vcf.gz
+*.vcf.gz.tbi
+*.bcf
+*.csi
+*.bed
+*.bim
+*.fam
+*.zarr/
+*.zarr.tar
 *.parquet
+*.feather
+*.arrow
+*.h5
+*.hdf5
+*.csv.gz
+*.tsv.gz
+*.zip
 *.tar
 *.tar.gz
-*.zip
-.env
-*credentials*.json
-.netrc
-
-# OS / Editor
-.DS_Store
-.vscode/
-.idea/
+*.tgz
+*.7z
+*.log
+nohup.out
