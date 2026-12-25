@@ -1,0 +1,25 @@
+FROM python:3.11-slim
+
+RUN pip install --no-cache-dir \
+    "mlflow[auth]>=2.14" \
+    psycopg2-binary \
+    google-cloud-storage
+
+# Generate basic_auth.ini at container startup from Cloud Run env vars
+CMD ["/bin/sh", "-c", "\
+cat <<EOF > /tmp/basic_auth.ini\n\
+[mlflow]\n\
+default_permission = READ\n\
+database_uri = ${AUTH_DATABASE_URI:-sqlite:////tmp/auth.db}\n\
+admin_username = ${MLFLOW_ADMIN_USER}\n\
+admin_password = ${MLFLOW_ADMIN_PASSWORD}\n\
+authorization_function = mlflow.server.auth:authenticate_request_basic_auth\n\
+EOF\n\
+export MLFLOW_AUTH_CONFIG_PATH=/tmp/basic_auth.ini && \
+exec mlflow server \
+  --app-name basic-auth \
+  --host 0.0.0.0 \
+  --port ${PORT:-8080} \
+  --backend-store-uri \"${BACKEND_STORE_URI}\" \
+  --default-artifact-root \"${ARTIFACT_ROOT}\" \
+  --workers 2"]

@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """
-data/raw/adni/preprocess.py
+data/adni/2_preprocess.py
 
-Tier 1 -> Tier 2 ADNI preprocessing:
-Reads per-subject ADNI folders from either zipped (.zip) or unzipped raw DICOM/NIfTI
-sources and writes compressed NIfTI (.nii.gz) + JSON sidecars into:
-    data/preprocessed/img/adni/<subject_id>/
-
-Install dcm2niix if needed:
-    macOS:  brew install dcm2niix
-    Ubuntu: sudo apt-get update && sudo apt-get install -y dcm2niix
+Step 2 (1_raw -> 2_preprocessed):
+Converts ADNI imaging folders from unsplit `.zip` archives or DICOM/NIfTI trees
+under `data/adni/1_raw/` into compressed `.nii.gz` volumes under:
+    data/adni/2_preprocessed/<subject_id>/im/
 
 Run from repo root:
-    python3 -m data.raw.adni.preprocess --max-subjects 5 --dry-run
-    python3 -m data.raw.adni.preprocess --max-subjects 10 --min-free-gb 25
+    python3 -m data.adni.2_preprocess --max-subjects 5 --dry-run
+    python3 -m data.adni.2_preprocess --max-subjects 20 --min-free-gb 25
 """
 from __future__ import annotations
 
@@ -25,27 +21,27 @@ import shutil
 import subprocess
 import sys
 import zipfile
-import os
-wd = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-print(wd)
-sys.path.insert(0,wd)
+
 from data.utils import (
     DiskSpaceError,
-    DATA_ROOT,
+    ModalityName,
     atomic_subject_dir,
     ensure_free_space,
     extract_folder_from_zip,
     get_subject_dir,
+    get_tier_dir,
     index_zip_by_regex,
     temp_scratch_dir,
 )
 
+DATASET_NAME = "adni"
+MODALITY: ModalityName = "im"
 ADNI_SUBJECT_RE = re.compile(r"(?:^|/)(\d{3}_S_\d{4})(?=/|$)")
-DEFAULT_ADNI_SOURCE = DATA_ROOT / "adni" / "1_raw"
-PREPROCESSED_ROOT = DATA_ROOT / "adni" / "2_preprocessed"
+DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
+
 
 def discover_unzipped_subjects(root_dir: Path) -> dict[str, Path]:
-    """Find top-most `<subject_id>/` directories under `root_dir`."""
+    """Find top-most `<subject_id>/` directories anywhere inside `1_raw/`."""
     found: dict[str, Path] = {}
     for path in sorted(root_dir.rglob("*")):
         if path.is_dir() and re.fullmatch(r"\d{3}_S_\d{4}", path.name):
@@ -53,17 +49,15 @@ def discover_unzipped_subjects(root_dir: Path) -> dict[str, Path]:
     return found
 
 
-def is_subject_complete(subject_out_dir: Path) -> bool:
-    """True if Tier 2 folder already holds at least one `.nii.gz` volume."""
-    return subject_out_dir.is_dir() and any(subject_out_dir.glob("*.nii.gz"))
+def is_subject_complete(subject_im_dir: Path) -> bool:
+    """Return True when `2_preprocessed/<sid>/im` already contains `.nii.gz` files."""
+    return subject_im_dir.is_dir() and any(subject_im_dir.glob("*.nii.gz"))
 
 
 def copy_existing_niftis(src_dir: Path, out_dir: Path) -> int:
-    """Copy or gzip any NIfTI files already present in `src_dir`."""
+    """Copy `.nii.gz` or gzip `.nii` volumes already present in `src_dir`."""
     copied = 0
     for nii in sorted(src_dir.rglob("*.nii*")):
-        if not (nii.name.endswith(".nii") or nii.name.endswith(".nii.gz")):
-            continue
         if nii.name.endswith(".nii.gz"):
             dst = out_dir / nii.name
             if dst.exists():
@@ -83,16 +77,12 @@ def convert_dicom_tree_to_nifti(
     out_dir: Path,
     series_filter: re.Pattern[str] | None = None,
 ) -> int:
-    """
-    Convert all DICOM series under `dicom_root` into compressed `.nii.gz` inside `out_dir`.
-    Uses `dcm2niix` when available, falling back to `dicom2nifti` if installed.
-    Returns number of `.nii.gz` volumes retained.
-    """
+    """Convert DICOM series under `dicom_root` into `.nii.gz` inside `out_dir`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     nifti_count = copy_existing_niftis(dicom_root, out_dir)
 
     has_dicoms = any(
-        p.is_file() and (p.suffix.lower() in {".dcm", ".ima", ""} and not p.name.startswith("."))
+        p.is_file() and p.suffix.lower() in {".dcm", ".ima", ""} and not p.name.startswith(".")
         for p in dicom_root.rglob("*")
     )
     if not has_dicoms:
@@ -100,7 +90,6 @@ def convert_dicom_tree_to_nifti(
 
     dcm2niix_bin = shutil.which("dcm2niix")
     if dcm2niix_bin is not None:
-        # %t = session timestamp, %p = protocol name, %s = series number
         cmd = [
             dcm2niix_bin,
             "-z",
@@ -108,7 +97,7 @@ def convert_dicom_tree_to_nifti(
             "-b",
             "y",
             "-i",
-            "y",  # ignore derived, localizer, and 2D scout slices
+            "y",
             "-f",
             "ses-%t_%p_s%s",
             "-o",
@@ -116,22 +105,20 @@ def convert_dicom_tree_to_nifti(
             str(dicom_root),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
-        # dcm2niix returns 0 on full success or 2/non-zero warnings when some scouts are skipped
         generated = list(out_dir.glob("*.nii.gz"))
         if not generated and res.returncode != 0:
             err_tail = res.stderr.strip() or res.stdout.strip()
             raise RuntimeError(f"dcm2niix produced 0 NIfTIs for {dicom_root.name}: {err_tail[-300:]}")
     else:
         try:
-            import dicom2nifti
+            import dicom2nifti  # type: ignore[import-not-found]
         except ImportError as exc:
             raise RuntimeError(
-                "Neither `dcm2niix` CLI nor `dicom2nifti` Python package is installed. "
-                "Install `dcm2niix` via `sudo apt-get install -y dcm2niix` (Linux) or `brew install dcm2niix` (macOS)."
+                "Neither `dcm2niix` CLI nor `dicom2nifti` package is installed. "
+                "Install `dcm2niix` via `sudo apt-get install -y dcm2niix` or `brew install dcm2niix`."
             ) from exc
         dicom2nifti.convert_directory(str(dicom_root), str(out_dir), compression=True, reorient=True)
 
-    # Optional series name filter (e.g., keep only MPRAGE / T1 / IR-FSPGR)
     for nii_path in list(out_dir.glob("*.nii.gz")):
         if series_filter is not None and not series_filter.search(nii_path.name):
             nii_path.unlink(missing_ok=True)
@@ -143,14 +130,12 @@ def convert_dicom_tree_to_nifti(
 def process_unzipped_subject(
     sid: str,
     src_subj_dir: Path,
-    modality: str,
     dataset: str,
     min_free_gb: float,
     series_filter: re.Pattern[str] | None,
-) -> bool:
-    """Convert an already-unzipped ADNI subject directory directly into Tier 2 `.nii.gz`."""
-    out_dir = get_subject_dir("preprocessed", modality, dataset, sid)
-    # Typical compressed NIfTI output is <500 MB even for multi-visit raw 5 GB DICOM folders
+) -> None:
+    """Convert an unzipped raw ADNI subject into `data/<dataset>/2_preprocessed/<sid>/im`."""
+    out_dir = get_subject_dir(dataset, "2_preprocessed", sid, MODALITY)
     ensure_free_space(out_dir.parent, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
 
     with atomic_subject_dir(out_dir) as staging_dir:
@@ -158,12 +143,10 @@ def process_unzipped_subject(
         if kept == 0:
             raise ValueError(f"No matching NIfTI volumes produced for {sid}")
         print(f"      -> Saved {kept} .nii.gz volume(s) to {out_dir}")
-    return True
 
 
 def process_zip_source(
     zip_path: Path,
-    modality: str,
     dataset: str,
     allowed_subjects: set[str] | None,
     remaining_limit: int,
@@ -172,10 +155,10 @@ def process_zip_source(
     overwrite: bool,
     dry_run: bool,
 ) -> int:
-    """Extract one subject at a time to scratch, convert to `.nii.gz`, and wipe scratch DICOMs."""
+    """Unpack one subject at a time to scratch, convert to `.nii.gz`, and delete scratch DICOMs."""
     print(f"[ZIP] Indexing central directory of {zip_path} ...")
     processed = 0
-    scratch_parent = PREPROCESSED_ROOT / modality / dataset
+    scratch_parent = get_tier_dir(dataset, "2_preprocessed")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         subject_index = index_zip_by_regex(zf, ADNI_SUBJECT_RE)
@@ -187,7 +170,7 @@ def process_zip_source(
             if allowed_subjects is not None and sid not in allowed_subjects:
                 continue
 
-            out_dir = get_subject_dir("preprocessed", modality, dataset, sid)
+            out_dir = get_subject_dir(dataset, "2_preprocessed", sid, MODALITY)
             if not overwrite and is_subject_complete(out_dir):
                 continue
 
@@ -196,13 +179,12 @@ def process_zip_source(
             if dry_run:
                 print(
                     f"  [DRY-RUN] {zip_path.name}:{archive_prefix}/ "
-                    f"({len(members)} DICOMs, {raw_mb:.1f} MB scratch) -> convert .nii.gz in {out_dir}"
+                    f"({len(members)} files, {raw_mb:.1f} MB scratch) -> {out_dir}"
                 )
                 processed += 1
                 continue
 
-            print(f"  [ZIP->NIFTI] {sid} ({len(members)} files, {raw_mb:.1f} MB temporary scratch) -> {out_dir}")
-            # Require enough disk space for temporary single-subject unzip + ~512 MB NIfTI output
+            print(f"  [ZIP->NIFTI] {sid} ({len(members)} files, {raw_mb:.1f} MB scratch) -> {out_dir}")
             ensure_free_space(scratch_parent, extra_bytes=raw_bytes + 512 * (1024**2), min_free_gb=min_free_gb)
 
             try:
@@ -221,7 +203,7 @@ def process_zip_source(
                             scratch_dir, staging_dir, series_filter=series_filter
                         )
                         if kept == 0:
-                            print(f"  [SKIP] {sid}: 0 matching NIfTI series after conversion/filtering.")
+                            print(f"  [SKIP] {sid}: 0 matching NIfTI series after filtering.")
                             continue
                         print(f"      -> Saved {kept} .nii.gz volume(s) to {out_dir}")
                 processed += 1
@@ -235,7 +217,6 @@ def process_zip_source(
 
 def process_dir_source(
     source_dir: Path,
-    modality: str,
     dataset: str,
     allowed_subjects: set[str] | None,
     remaining_limit: int,
@@ -244,7 +225,7 @@ def process_dir_source(
     overwrite: bool,
     dry_run: bool,
 ) -> int:
-    """Convert unzipped raw subject folders in-place (no DICOM copy) plus any `.zip` shards."""
+    """Process unzipped raw subject trees and any `.zip` archives inside `1_raw/`."""
     processed = 0
     unzipped = discover_unzipped_subjects(source_dir)
     if unzipped:
@@ -256,12 +237,12 @@ def process_dir_source(
         if allowed_subjects is not None and sid not in allowed_subjects:
             continue
 
-        out_dir = get_subject_dir("preprocessed", modality, dataset, sid)
+        out_dir = get_subject_dir(dataset, "2_preprocessed", sid, MODALITY)
         if not overwrite and is_subject_complete(out_dir):
             continue
 
         if dry_run:
-            print(f"  [DRY-RUN] {src_subj_dir} -> convert .nii.gz in {out_dir} (no raw DICOM copy)")
+            print(f"  [DRY-RUN] {src_subj_dir} -> {out_dir} (.nii.gz)")
             processed += 1
             continue
 
@@ -270,7 +251,6 @@ def process_dir_source(
             process_unzipped_subject(
                 sid=sid,
                 src_subj_dir=src_subj_dir,
-                modality=modality,
                 dataset=dataset,
                 min_free_gb=min_free_gb,
                 series_filter=series_filter,
@@ -286,7 +266,6 @@ def process_dir_source(
             break
         processed += process_zip_source(
             zip_path=zp,
-            modality=modality,
             dataset=dataset,
             allowed_subjects=allowed_subjects,
             remaining_limit=remaining_limit - processed,
@@ -301,11 +280,10 @@ def process_dir_source(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Tier 1 -> Tier 2 ADNI preprocessing: convert raw DICOMs/zips into per-subject .nii.gz."
+        description="ADNI Step 2 (1_raw -> 2_preprocessed/<sid>/im): convert raw zips/DICOMs to .nii.gz."
     )
-    parser.add_argument("--source", type=Path, default=DEFAULT_ADNI_SOURCE)
-    parser.add_argument("--modality", type=str, default="img")
-    parser.add_argument("--dataset", type=str, default="adni")
+    parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
+    parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
     parser.add_argument("--max-subjects", type=int, default=50)
     parser.add_argument("--min-free-gb", type=float, default=25.0)
@@ -313,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--series-regex",
         type=str,
         default=None,
-        help="Optional regex to keep specific sequences (e.g. '(?i)(mprage|spgr|t1)').",
+        help="Optional regex filter on output NIfTI names (e.g. '(?i)(mprage|spgr|t1)').",
     )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -324,7 +302,7 @@ def main() -> int:
     args = build_parser().parse_args()
     source = args.source.resolve()
     if not source.exists():
-        sys.exit(f"Error: ADNI source path does not exist: {source}")
+        sys.exit(f"Error: ADNI raw source path does not exist: {source}")
 
     allowed = set(args.subjects) if args.subjects else None
     series_re = re.compile(args.series_regex) if args.series_regex else None
@@ -333,7 +311,6 @@ def main() -> int:
         if source.is_file() and source.suffix.lower() == ".zip":
             count = process_zip_source(
                 zip_path=source,
-                modality=args.modality,
                 dataset=args.dataset,
                 allowed_subjects=allowed,
                 remaining_limit=args.max_subjects,
@@ -345,7 +322,6 @@ def main() -> int:
         elif source.is_dir():
             count = process_dir_source(
                 source_dir=source,
-                modality=args.modality,
                 dataset=args.dataset,
                 allowed_subjects=allowed,
                 remaining_limit=args.max_subjects,
@@ -361,7 +337,8 @@ def main() -> int:
         return 2
 
     action = "Would convert" if args.dry_run else "Converted"
-    print(f"\n[SUMMARY] {action} {count} ADNI subject(s) into data/preprocessed/{args.modality}/{args.dataset}/.")
+    out_root = get_tier_dir(args.dataset, "2_preprocessed")
+    print(f"\n[SUMMARY] {action} {count} ADNI subject(s) into {out_root}/<subject_id>/{MODALITY}/.")
     return 0
 
 
