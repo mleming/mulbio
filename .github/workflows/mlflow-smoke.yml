@@ -1,0 +1,56 @@
+# ==============================================================================
+# Dataset Payloads (track only pipeline scripts & docs under data/)
+# ==============================================================================
+
+# 1. Tier directories across all datasets: data/<dataset>/{raw,preprocessed,tensor}/
+/data/*/raw/
+/data/*/preprocessed/
+/data/*/tensor/
+
+# Legacy tier paths (safe guard if an older script creates them)
+/data/raw/
+/data/preprocessed/
+/data/tensors/
+/data/tensor/
+
+# Atomic staging & temporary scratch folders/files
+.tmp_*
+.scratch_*
+*.part
+
+# 2. Biomedical, archive & tensor file-extension failsafes anywhere in the repo
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.onnx
+*.nii
+*.nii.gz
+*.dcm
+*.ima
+*.mgh
+*.mgz
+*.vcf
+*.vcf.gz
+*.vcf.gz.tbi
+*.bcf
+*.csi
+*.bed
+*.bim
+*.fam
+*.zarr/
+*.zarr.tar
+*.parquet
+*.feather
+*.arrow
+*.h5
+*.hdf5
+*.csv.gz
+*.tsv.gz
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.log
+nohup.out
