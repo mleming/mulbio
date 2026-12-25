@@ -3,9 +3,15 @@
 data/adni/3_tensorize.py
 
 Step 3 (2_preprocessed -> 3_tensor):
-Reads per-subject `.nii.gz` volumes from `data/adni/2_preprocessed/<subject_id>/im/`,
-reorients to canonical RAS+, z-scores foreground voxels, resamples to a uniform
-3D grid, and writes `.pt` files to `data/adni/3_tensor/<subject_id>/im/`.
+Reads dated `.nii.gz` volumes and `subject_timeline.json` from
+`data/adni/2_preprocessed/<subject_id>/`, canonicalizes to RAS+, normalizes
+foreground voxels, resamples to a uniform 3D grid, embeds `acq_date_iso` and
+continuous `days_from_t0`, and writes:
+
+    data/adni/3_tensor/<subject_id>/subject_timeline.json
+    data/adni/3_tensor/<subject_id>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt
+
+Also refreshes `data/adni/3_tensor/manifest.parquet` on completion.
 
 Run from repo root:
     python3 -m data.adni.3_tensorize --max-subjects 10 --dry-run
@@ -26,10 +32,17 @@ import torch.nn.functional as F
 from data.utils import (
     DiskSpaceError,
     ModalityName,
+    TEMPORAL_PREFIX_RE,
+    build_tensor_manifest,
+    compute_days_from_t0,
+    format_temporal_filename,
     get_subject_dir,
     get_tier_dir,
     iter_subject_modality_dirs,
+    parse_iso_timestamp,
+    read_subject_timeline,
     save_tensor_atomic,
+    write_subject_timeline,
 )
 
 DATASET_NAME = "adni"
@@ -44,12 +57,80 @@ def strip_nii_ext(filename: str) -> str:
     return Path(filename).stem
 
 
+def resolve_volume_timing(
+    nii_path: Path,
+    metadata: dict[str, object],
+    tier2_t0_iso: str | None,
+) -> tuple[str, str, float, str]:
+    """
+    Return `(acq_date_iso, t0_iso, days_from_t0, output_pt_filename)` for a Tier-2 NIfTI.
+    """
+    stem = strip_nii_ext(nii_path.name)
+    acq_iso = metadata.get("mulbio_acq_date_iso")
+    t0_iso = tier2_t0_iso or metadata.get("mulbio_t0_iso")
+
+    m_pref = TEMPORAL_PREFIX_RE.match(nii_path.name)
+    if not isinstance(acq_iso, str) or not acq_iso:
+        if m_pref:
+            raw_date = m_pref.group("date")
+            if "T" in raw_date and len(raw_date) == 15:
+                acq_iso = f"{raw_date[:10]}T{raw_date[11:13]}:{raw_date[13:15]}:00"
+            else:
+                acq_iso = raw_date
+        else:
+            raise ValueError(
+                f"{nii_path} lacks both a YYYY-MM-DD_d+NNNNN filename prefix and mulbio_acq_date_iso metadata. "
+                "Re-run `python3 -m data.adni.2_preprocess --overwrite`."
+            )
+
+    if not isinstance(t0_iso, str) or not t0_iso:
+        t0_iso = acq_iso
+
+    days_val = compute_days_from_t0(acq_iso, t0_iso)
+
+    # Re-use existing temporal stem if t0 matches; otherwise recompute prefix cleanly
+    if m_pref and metadata.get("mulbio_t0_iso") == t0_iso:
+        pt_filename = f"{stem}.pt"
+    else:
+        desc = m_pref.group("desc") if m_pref else stem
+        if desc.endswith(".nii"):
+            desc = desc[:-4]
+        include_hm = "T" in acq_iso and not acq_iso.endswith("T00:00:00")
+        pt_filename = format_temporal_filename(
+            acq_iso=acq_iso,
+            t0_iso=str(t0_iso),
+            descriptor=desc,
+            ext=".pt",
+            include_time_hm=include_hm,
+        )
+
+    return acq_iso, str(t0_iso), days_val, pt_filename
+
+
 def nifti_to_tensor_dict(
     nii_path: Path,
     target_shape: tuple[int, int, int],
     out_dtype: torch.dtype,
-) -> dict[str, object]:
-    """Load a NIfTI volume, canonicalize to RAS+, normalize foreground, and resize."""
+    tier2_t0_iso: str | None,
+) -> tuple[dict[str, object], str, str]:
+    """
+    Load a NIfTI volume, canonicalize to RAS+, normalize foreground, resize,
+    and return `(tensor_payload_dict, output_pt_filename, t0_iso)`.
+    """
+    sidecar_json = nii_path.with_name(strip_nii_ext(nii_path.name) + ".json")
+    metadata: dict[str, object] = {}
+    if sidecar_json.is_file():
+        try:
+            metadata = json.loads(sidecar_json.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            metadata = {}
+
+    acq_iso, t0_iso, days_from_t0, pt_filename = resolve_volume_timing(
+        nii_path=nii_path,
+        metadata=metadata,
+        tier2_t0_iso=tier2_t0_iso,
+    )
+
     img = nib.load(str(nii_path))
     canonical_img = nib.as_closest_canonical(img)
     raw_arr = np.asarray(canonical_img.dataobj, dtype=np.float32)
@@ -84,26 +165,50 @@ def nifti_to_tensor_dict(
         align_corners=False,
     ).squeeze(0)
 
-    sidecar_json = nii_path.with_name(strip_nii_ext(nii_path.name) + ".json")
-    metadata: dict[str, object] = {}
-    if sidecar_json.is_file():
-        try:
-            metadata = json.loads(sidecar_json.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            metadata = {}
-
-    return {
+    payload: dict[str, object] = {
         "volume": resized_4d.to(dtype=out_dtype).contiguous(),
         "affine": torch.from_numpy(np.asarray(canonical_img.affine, dtype=np.float32)),
         "orig_shape": torch.tensor(orig_shape, dtype=torch.int32),
         "voxel_spacing_mm": torch.tensor(voxel_zooms, dtype=torch.float32),
+        "acq_date_iso": acq_iso,
+        "days_from_t0": torch.tensor(days_from_t0, dtype=torch.float32),
         "series_description": str(metadata.get("SeriesDescription", strip_nii_ext(nii_path.name))),
+        "modality_subtype": str(metadata.get("Modality", "MR")),
     }
+    return payload, pt_filename, t0_iso
+
+
+def sync_tier3_timeline(dataset: str, sid: str, fallback_t0_iso: str) -> None:
+    """Propagate/merge Tier-2 `subject_timeline.json` into Tier 3."""
+    t2_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
+    t3_tl = read_subject_timeline(dataset, "3_tensor", sid) or {}
+
+    candidates = [
+        s for s in (t2_tl.get("t0_iso"), t3_tl.get("t0_iso"), fallback_t0_iso)
+        if isinstance(s, str) and s
+    ]
+    t0_iso = min(candidates, key=lambda s: parse_iso_timestamp(s))
+
+    mods = set(t2_tl.get("modalities_present", [])) | set(t3_tl.get("modalities_present", [])) | {MODALITY}
+    write_subject_timeline(
+        dataset=dataset,
+        tier="3_tensor",
+        subject_id=sid,
+        t0_iso=t0_iso,
+        t0_source=str(t2_tl.get("t0_source") or t3_tl.get("t0_source") or "earliest_adni_mri_acquisition"),
+        date_shift_note=str(
+            t2_tl.get("date_shift_note")
+            or "ADNI calendar acquisition dates (study-specific de-identification)."
+        ),
+        static_covariates={**t3_tl.get("static_covariates", {}), **t2_tl.get("static_covariates", {})},
+        censoring={**t3_tl.get("censoring", {}), **t2_tl.get("censoring", {})},
+        modalities_present=sorted(mods),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="ADNI Step 3 (2_preprocessed/<sid>/im -> 3_tensor/<sid>/im): convert .nii.gz to .pt."
+        description="ADNI Step 3 (2_preprocessed/<sid>/im -> 3_tensor/<sid>/im): convert dated .nii.gz to .pt."
     )
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
@@ -123,6 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output tensor precision (default: float16).",
     )
     parser.add_argument("--min-free-gb", type=float, default=25.0)
+    parser.add_argument("--skip-manifest", action="store_true", help="Skip refreshing 3_tensor/manifest.parquet.")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -157,24 +263,32 @@ def main() -> int:
             if not niftis:
                 continue
 
+            t2_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid)
+            tier2_t0_iso = str(t2_tl["t0_iso"]) if (t2_tl and t2_tl.get("t0_iso")) else None
+
             out_im_dir = get_subject_dir(args.dataset, "3_tensor", sid, MODALITY)
             wrote_for_subject = 0
+            resolved_t0_iso: str | None = tier2_t0_iso
 
             for nii_path in niftis:
-                stem = strip_nii_ext(nii_path.name)
-                pt_path = out_im_dir / f"{stem}.pt"
-                if not args.overwrite and pt_path.is_file():
+                expected_pt = out_im_dir / f"{strip_nii_ext(nii_path.name)}.pt"
+                if not args.overwrite and expected_pt.is_file() and TEMPORAL_PREFIX_RE.match(expected_pt.name):
                     continue
 
                 if args.dry_run:
-                    print(f"  [DRY-RUN] {nii_path} -> {pt_path} ({target_shape}, {args.dtype})")
+                    print(f"  [DRY-RUN] {nii_path} -> {expected_pt} ({target_shape}, {args.dtype})")
                     wrote_for_subject += 1
                     continue
 
                 try:
-                    payload = nifti_to_tensor_dict(
-                        nii_path, target_shape=target_shape, out_dtype=out_dtype
+                    payload, pt_filename, t0_iso = nifti_to_tensor_dict(
+                        nii_path=nii_path,
+                        target_shape=target_shape,
+                        out_dtype=out_dtype,
+                        tier2_t0_iso=tier2_t0_iso,
                     )
+                    resolved_t0_iso = t0_iso
+                    pt_path = out_im_dir / pt_filename
                     save_tensor_atomic(payload, pt_path, min_free_gb=args.min_free_gb)
                     wrote_for_subject += 1
                 except DiskSpaceError:
@@ -185,16 +299,21 @@ def main() -> int:
             if wrote_for_subject > 0:
                 subjects_done += 1
                 tensors_written += wrote_for_subject
-                if not args.dry_run:
-                    print(f"  [TENSORIZED] {sid}: {wrote_for_subject} .pt scan(s) -> {out_im_dir}")
+                if not args.dry_run and resolved_t0_iso:
+                    sync_tier3_timeline(args.dataset, sid, resolved_t0_iso)
+                    print(f"  [TENSORIZED] {sid}: {wrote_for_subject} dated .pt scan(s) -> {out_im_dir}")
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
         return 2
 
+    if not args.dry_run and not args.skip_manifest and tensors_written > 0:
+        manifest_path = build_tensor_manifest(args.dataset)
+        print(f"[MANIFEST] Updated longitudinal tensor manifest: {manifest_path}")
+
     action = "Would write" if args.dry_run else "Wrote"
     out_root = get_tier_dir(args.dataset, "3_tensor")
     print(
-        f"\n[SUMMARY] {action} {tensors_written} .pt volume(s) across {subjects_done} subject(s) "
+        f"\n[SUMMARY] {action} {tensors_written} dated .pt volume(s) across {subjects_done} subject(s) "
         f"in {out_root}/<subject_id>/{MODALITY}/."
     )
     return 0

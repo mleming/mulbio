@@ -1,0 +1,1837 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MulBio — Public Experiment Leaderboard & Training Curves</title>
+  <!-- Load Tailwind CSS for responsive layout and academic high-contrast styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter for UI, JetBrains Mono for tabular numeric precision -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* Enforce tabular numerals across all metrics, steps, and durations */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom thin scrollbars for scientific table & chart legends */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.6);
+    }
+    /* Subtle range slider styling */
+    input[type="range"] {
+      accent-color: #6366f1;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased transition-colors duration-150">
+
+  <!-- Non-blocking notification toast (replaces any browser alert) -->
+  <div id="toastBanner" class="fixed bottom-4 right-4 z-50 hidden max-w-md rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 shadow-lg dark:border-rose-800 dark:bg-rose-950/95 dark:text-rose-200">
+    <div class="flex items-start justify-between gap-3">
+      <p id="toastMessage" class="font-medium leading-relaxed"></p>
+      <button id="toastCloseBtn" type="button" class="rounded-md px-1.5 py-0.5 text-rose-700 hover:bg-rose-200/60 dark:text-rose-300 dark:hover:bg-rose-900">✕</button>
+    </div>
+  </div>
+
+  <!-- Top Navigation & Data Source Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-200/90 bg-white/90 backdrop-blur-md dark:border-slate-800/90 dark:bg-slate-900/90">
+    <div class="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <!-- Left: Brand, Title, and Source Badge -->
+      <div class="flex flex-wrap items-center gap-3">
+        <a href="../index.html" class="flex items-center gap-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500" title="Back to MulBio Project Home">
+          <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-xs font-bold tracking-tight text-white shadow-sm">
+            MB
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 class="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-base">
+                MulBio Experiments
+              </h1>
+              <span class="hidden rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 sm:inline-block">
+                Z-Manifold JEPA
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+              Sanitized MLflow Leaderboard &amp; Step-Curve Telemetry
+            </p>
+          </div>
+        </a>
+
+        <!-- Data Source Status Pill (Live vs Demo Fallback vs Local Upload) -->
+        <span id="dataSourceBadge" class="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-300">
+          <span id="dataSourceDot" class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+          <span id="dataSourceText">Loading runs.json…</span>
+        </span>
+      </div>
+
+      <!-- Right: Timestamp, Local File Loader, Reload, and Theme Toggle -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+        <div class="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 md:flex">
+          <span class="text-slate-400 dark:text-slate-500">Snapshot:</span>
+          <span id="generatedAtLabel" class="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">—</span>
+        </div>
+
+        <!-- Hidden file input for offline runs.json inspection -->
+        <input id="localJsonInput" type="file" accept=".json,application/json" class="hidden" />
+        <button id="loadJsonBtn" type="button" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700/80">
+          <svg class="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1M12 12V4m0 0L8 8m4-4l4 4" />
+          </svg>
+          <span>Load runs.json</span>
+        </button>
+
+        <button id="reloadRemoteBtn" type="button" title="Re-fetch ./runs.json" class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1.5 text-xs text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+        </button>
+
+        <!-- Light / Dark Theme Toggle -->
+        <button id="themeToggleBtn" type="button" aria-label="Toggle color theme" class="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+          <!-- Sun icon (shown in dark mode) -->
+          <svg id="iconSun" class="hidden h-4 w-4 dark:block" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m8.66-11.66l-.7.7M4.04 19.96l-.7.7M21 12h-1M4 12H3m16.66 7.66l-.7-.7M4.04 4.04l-.7-.7M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+          </svg>
+          <!-- Moon icon (shown in light mode) -->
+          <svg id="iconMoon" class="block h-4 w-4 dark:hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Experiment Switcher Tabs Bar -->
+    <div class="mx-auto max-w-[1440px] px-4 sm:px-6">
+      <nav id="experimentTabs" aria-label="Experiments" class="-mb-px flex gap-1.5 overflow-x-auto pt-1">
+        <!-- Populated dynamically from runs.json -->
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Dashboard Workspace -->
+  <main class="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+
+    <!-- Mobile snapshot timestamp -->
+    <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 md:hidden">
+      <span>Generated: <strong id="generatedAtMobile" class="font-mono tabular-nums text-slate-700 dark:text-slate-300">—</strong></span>
+      <span id="mobileRunSummary" class="font-mono tabular-nums"></span>
+    </div>
+
+    <!-- SECTION 1: Interactive Multi-Run Step Curve Viewer -->
+    <section class="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <!-- Curve Toolbar -->
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Step Telemetry
+          </h2>
+          <div id="curveMetricPills" class="flex flex-wrap items-center gap-1.5">
+            <!-- Populated dynamically from discovered curve keys -->
+          </div>
+        </div>
+
+        <!-- Smoothing & Y-Scale Controls -->
+        <div class="flex flex-wrap items-center gap-4 text-xs">
+          <!-- EMA Smoothing Slider (0.00 - 0.95) -->
+          <div class="flex items-center gap-2">
+            <label for="emaSlider" class="text-slate-500 dark:text-slate-400">EMA Smooth</label>
+            <input id="emaSlider" type="range" min="0" max="0.95" step="0.05" value="0.60" class="h-1.5 w-24 cursor-pointer rounded-lg" />
+            <span id="emaValueLabel" class="w-9 font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">0.60</span>
+          </div>
+
+          <!-- Linear vs Log Y-Axis Toggle -->
+          <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+            <button id="scaleLinearBtn" type="button" class="rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white">
+              Linear
+            </button>
+            <button id="scaleLogBtn" type="button" class="rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white">
+              Log Y
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Canvas Container + Active Legend -->
+      <div class="grid grid-cols-1 lg:grid-cols-4">
+        <!-- Responsive High-DPI HTML5 Canvas -->
+        <div class="relative col-span-1 border-b border-slate-200/80 p-3 dark:border-slate-800 lg:col-span-3 lg:border-b-0 lg:border-r">
+          <div id="chartContainer" class="relative h-72 w-full select-none sm:h-80">
+            <canvas id="curveCanvas" class="block h-full w-full cursor-crosshair rounded-lg"></canvas>
+            <!-- Empty state overlay if 0 runs selected or no curve data -->
+            <div id="chartEmptyOverlay" class="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-lg bg-slate-50/70 text-xs text-slate-500 backdrop-blur-[1px] dark:bg-slate-900/70 dark:text-slate-400">
+              Select one or more runs with step curves in the table below to compare trajectories.
+            </div>
+            <!-- Floating Crosshair Tooltip -->
+            <div id="chartTooltip" class="pointer-events-none absolute z-20 hidden min-w-[200px] max-w-xs rounded-xl border border-slate-200/90 bg-white/95 p-2.5 text-[11px] shadow-xl backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
+              <!-- Populated dynamically on mousemove/touchmove -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Selected Runs Legend & Quick Summary -->
+        <div class="col-span-1 flex flex-col justify-between p-3.5">
+          <div>
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Plotted Runs (<span id="plottedCountLabel" class="font-mono tabular-nums">0</span>)
+              </span>
+              <span id="logWarningBadge" class="hidden rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                ≤0 pts skipped
+              </span>
+            </div>
+            <div id="chartLegendList" class="max-h-60 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+
+          <div class="mt-3 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            Faint traces indicate raw unsmoothed step values; bold curves show exponential moving average.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: Sortable & Filterable Runs Leaderboard Table -->
+    <section class="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <!-- Table Controls Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+        <!-- Left: Search Input & Run Count -->
+        <div class="flex flex-1 flex-wrap items-center gap-2.5">
+          <div class="relative w-full max-w-xs">
+            <svg class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 10.5a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0z" />
+            </svg>
+            <input
+              id="searchInput"
+              type="text"
+              placeholder="Filter run, arch, modalities, commit…"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-800 placeholder-slate-400 focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-slate-900"
+            />
+            <button id="clearSearchBtn" type="button" class="absolute right-2 top-1.5 hidden rounded px-1 text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+              ✕
+            </button>
+          </div>
+
+          <span id="tableCountSummary" class="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            0 runs
+          </span>
+        </div>
+
+        <!-- Right: Chart Selection Helpers & Hyperparameter Column Toggle -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="selectTopBtn" type="button" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+            Plot Top 4
+          </button>
+          <button id="selectAllBtn" type="button" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+            Select All
+          </button>
+          <button id="clearSelectionBtn" type="button" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+            Clear
+          </button>
+
+          <div class="h-4 w-px bg-slate-200 dark:bg-slate-700"></div>
+
+          <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+            <input id="toggleParamsCheckbox" type="checkbox" checked class="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500" />
+            <span>Show Hyperparams</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Responsive Scrollable Data Table -->
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-left text-xs">
+          <thead id="runsTableHead" class="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+            <!-- Dynamically generated column headers -->
+          </thead>
+          <tbody id="runsTableBody" class="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+            <!-- Dynamically generated run rows and inline expandable detail drawers -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Footer Legend -->
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 px-4 py-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2 w-2 rounded-full bg-emerald-500"></span>
+            Highlighted cell = Best in column (↓ loss/mse/brier/error, ↑ c_index/r2/ssim/acc)
+          </span>
+          <span>• Click any row to inspect full hyperparameters, metrics &amp; commit hash.</span>
+        </div>
+        <span class="font-mono">Source: scripts/export_mlflow_public.py</span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    /**
+     * MulBio Public MLflow Experiment Leaderboard & Multi-Run Curve Viewer
+     * Dependency-free single-file dashboard supporting dynamic schema discovery,
+     * EMA curve smoothing, Linear/Log Y scaling, hover crosshairs, and offline fallback.
+     */
+    (function () {
+      'use strict';
+
+      // Distinct, colorblind-conscious scientific palette for multi-run comparison
+      const RUN_PALETTE = [
+        '#6366f1', // Indigo
+        '#10b981', // Emerald
+        '#f59e0b', // Amber
+        '#ec4899', // Pink
+        '#06b6d4', // Cyan
+        '#8b5cf6', // Violet
+        '#ef4444', // Red
+        '#84cc16', // Lime
+        '#14b8a6', // Teal
+        '#f97316'  // Orange
+      ];
+
+      // Modality badge color accents matching MulBio's 4 JEPA encoders
+      const MODALITY_STYLES = {
+        im:      'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800',
+        ehr_txt: 'bg-violet-100 text-violet-800 border-violet-200 dark:bg-violet-950/70 dark:text-violet-300 dark:border-violet-800',
+        ehr_tab: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800',
+        gen:     'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800'
+      };
+
+      // Application State
+      const state = {
+        payload: null,
+        sourceMode: 'loading', // 'live' | 'demo' | 'local'
+        sourceFilename: 'runs.json',
+        activeExpIndex: 0,
+        activeCurveKey: null,
+        emaWeight: 0.60,
+        yScale: 'linear', // 'linear' | 'log'
+        selectedRunIds: new Set(),
+        expandedRunId: null,
+        searchQuery: '',
+        showParams: true,
+        sortCol: null,    // e.g. { type: 'metric'|'param'|'meta', key: 'val_vicreg_loss' }
+        sortDir: 'asc',   // 'asc' | 'desc'
+        hoverMouseX: null,
+        runColorMap: new Map(),
+        chartGeometry: null
+      };
+
+      // -----------------------------------------------------------------------
+      // 1. Realistic Built-in Fallback Demo Dataset (30-step trajectories)
+      // -----------------------------------------------------------------------
+      function generateCurve(stepsCount, stepStride, startVal, endVal, decayRate, noiseAmp, seed) {
+        let s = seed >>> 0;
+        const nextRand = () => {
+          s = (1664525 * s + 1013904223) >>> 0;
+          return (s / 4294967296) - 0.5;
+        };
+        const pts = [];
+        for (let i = 0; i < stepsCount; i++) {
+          const progress = i / (stepsCount - 1);
+          const base = endVal + (startVal - endVal) * Math.exp(-decayRate * progress);
+          const wave = Math.sin(i * 0.65 + seed) * noiseAmp * 0.45 * (1 - 0.55 * progress);
+          const jitter = nextRand() * noiseAmp * (1 - 0.45 * progress);
+          const val = Math.max(0.0001, base + wave + jitter);
+          pts.push({ step: i * stepStride, value: Number(val.toFixed(6)) });
+        }
+        return pts;
+      }
+
+      function buildDemoPayload() {
+        return {
+          generated_at: '2026-12-25 18:30:00 UTC',
+          experiments: [
+            {
+              experiment_name: 'mulbio-pretrain',
+              run_count: 5,
+              runs: [
+                {
+                  run_id: 'a84f91c2',
+                  run_name: 'quad-jepa-vit3d-large-vicreg',
+                  started_at: '2026-12-24 14:10 UTC',
+                  duration_min: 412.6,
+                  params: {
+                    model_arch: 'QuadJEPA-Large',
+                    modalities: 'im,ehr_txt,ehr_tab,gen',
+                    embed_dim: '768',
+                    jepa_ema: '0.996',
+                    lr: '3e-4',
+                    batch_size: '128',
+                    epochs: '100',
+                    predictor_depth: '6'
+                  },
+                  metrics: {
+                    train_loss: 0.14821,
+                    val_vicreg_loss: 0.16204,
+                    val_latent_mse: 0.03142
+                  },
+                  tags: { 'git.commit': 'e4b19a7c2d10' },
+                  curves: {
+                    train_loss: generateCurve(30, 500, 1.42, 0.145, 3.8, 0.048, 11),
+                    val_vicreg_loss: generateCurve(30, 500, 1.51, 0.160, 3.4, 0.055, 29)
+                  }
+                },
+                {
+                  run_id: '7c31d09e',
+                  run_name: 'quad-jepa-base-z512-ema998',
+                  started_at: '2026-12-23 09:45 UTC',
+                  duration_min: 268.4,
+                  params: {
+                    model_arch: 'QuadJEPA-Base',
+                    modalities: 'im,ehr_txt,ehr_tab,gen',
+                    embed_dim: '512',
+                    jepa_ema: '0.998',
+                    lr: '5e-4',
+                    batch_size: '256',
+                    epochs: '100',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    train_loss: 0.17105,
+                    val_vicreg_loss: 0.18490,
+                    val_latent_mse: 0.03688
+                  },
+                  tags: { 'git.commit': '91c03f8b4a11' },
+                  curves: {
+                    train_loss: generateCurve(30, 500, 1.49, 0.169, 3.3, 0.052, 43),
+                    val_vicreg_loss: generateCurve(30, 500, 1.58, 0.183, 3.1, 0.060, 67)
+                  }
+                },
+                {
+                  run_id: '5f19b2a4',
+                  run_name: 'trimodal-clin-jepa-no-wgs',
+                  started_at: '2026-12-21 20:15 UTC',
+                  duration_min: 194.2,
+                  params: {
+                    model_arch: 'TriJEPA-Base',
+                    modalities: 'im,ehr_txt,ehr_tab',
+                    embed_dim: '512',
+                    jepa_ema: '0.996',
+                    lr: '5e-4',
+                    batch_size: '256',
+                    epochs: '80',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    train_loss: 0.19430,
+                    val_vicreg_loss: 0.21180,
+                    val_latent_mse: 0.04415
+                  },
+                  tags: { 'git.commit': '62d7a901bc4e' },
+                  curves: {
+                    train_loss: generateCurve(30, 500, 1.55, 0.192, 3.0, 0.058, 97),
+                    val_vicreg_loss: generateCurve(30, 500, 1.62, 0.210, 2.8, 0.064, 105)
+                  }
+                },
+                {
+                  run_id: '2d08e771',
+                  run_name: 'imaging-jepa-3dvit-adni-oasis',
+                  started_at: '2026-12-19 16:02 UTC',
+                  duration_min: 152.0,
+                  params: {
+                    model_arch: 'ImagingJEPA-ViT3D',
+                    modalities: 'im',
+                    embed_dim: '512',
+                    jepa_ema: '0.995',
+                    lr: '2e-4',
+                    batch_size: '64',
+                    epochs: '60',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    train_loss: 0.21890,
+                    val_vicreg_loss: 0.23912,
+                    val_latent_mse: 0.05120
+                  },
+                  tags: { 'git.commit': '3b18c440ef09' },
+                  curves: {
+                    train_loss: generateCurve(30, 500, 1.60, 0.216, 2.7, 0.065, 131),
+                    val_vicreg_loss: generateCurve(30, 500, 1.68, 0.238, 2.5, 0.070, 149)
+                  }
+                },
+                {
+                  run_id: 'c9014e3a',
+                  run_name: 'genomic-jepa-1000g-zarr-set',
+                  started_at: '2026-12-18 11:20 UTC',
+                  duration_min: 118.5,
+                  params: {
+                    model_arch: 'GenomicJEPA-SetTx',
+                    modalities: 'gen',
+                    embed_dim: '384',
+                    jepa_ema: '0.992',
+                    lr: '1e-3',
+                    batch_size: '512',
+                    epochs: '50',
+                    predictor_depth: '3'
+                  },
+                  metrics: {
+                    train_loss: 0.25640,
+                    val_vicreg_loss: 0.27805,
+                    val_latent_mse: 0.06290
+                  },
+                  tags: { 'git.commit': '19fa08d2e771' },
+                  curves: {
+                    train_loss: generateCurve(30, 500, 1.72, 0.254, 2.5, 0.074, 181),
+                    val_vicreg_loss: generateCurve(30, 500, 1.80, 0.276, 2.3, 0.082, 211)
+                  }
+                }
+              ]
+            },
+            {
+              experiment_name: 'mulbio-longitudinal-outcomes',
+              run_count: 4,
+              runs: [
+                {
+                  run_id: 'f31b80d4',
+                  run_name: 'z-rollout-fourier-dt-survival-4mod',
+                  started_at: '2026-12-25 10:12 UTC',
+                  duration_min: 94.8,
+                  params: {
+                    model_arch: 'LatentWorldRollout-v2',
+                    modalities: 'im,ehr_txt,ehr_tab,gen',
+                    embed_dim: '768',
+                    jepa_ema: '0.996',
+                    lr: '1e-4',
+                    batch_size: '128',
+                    epochs: '40',
+                    predictor_depth: '6'
+                  },
+                  metrics: {
+                    c_index: 0.8642,
+                    brier_score: 0.0984,
+                    val_latent_mse: 0.0291,
+                    train_loss: 0.2145
+                  },
+                  tags: { 'git.commit': 'e4b19a7c2d10' },
+                  curves: {
+                    c_index: generateCurve(30, 200, 0.56, 0.866, 3.6, 0.018, 307),
+                    train_loss: generateCurve(30, 200, 0.98, 0.212, 3.4, 0.032, 313)
+                  }
+                },
+                {
+                  run_id: 'b72a49c0',
+                  run_name: 'z-rollout-ehr-im-bridge-mimic-adni',
+                  started_at: '2026-12-24 03:40 UTC',
+                  duration_min: 81.3,
+                  params: {
+                    model_arch: 'LatentWorldRollout-v2',
+                    modalities: 'im,ehr_txt,ehr_tab',
+                    embed_dim: '512',
+                    jepa_ema: '0.996',
+                    lr: '2e-4',
+                    batch_size: '128',
+                    epochs: '40',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    c_index: 0.8395,
+                    brier_score: 0.1128,
+                    val_latent_mse: 0.0357,
+                    train_loss: 0.2490
+                  },
+                  tags: { 'git.commit': '91c03f8b4a11' },
+                  curves: {
+                    c_index: generateCurve(30, 200, 0.55, 0.841, 3.2, 0.020, 401),
+                    train_loss: generateCurve(30, 200, 1.04, 0.248, 3.1, 0.035, 419)
+                  }
+                },
+                {
+                  run_id: '89e12d55',
+                  run_name: 'ehr-tab-jepa-mimic-icu-mortality',
+                  started_at: '2026-12-22 17:55 UTC',
+                  duration_min: 63.7,
+                  params: {
+                    model_arch: 'EHRTabularJEPA-Surv',
+                    modalities: 'ehr_tab,ehr_txt',
+                    embed_dim: '512',
+                    jepa_ema: '0.995',
+                    lr: '3e-4',
+                    batch_size: '256',
+                    epochs: '35',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    c_index: 0.8112,
+                    brier_score: 0.1264,
+                    val_latent_mse: 0.0439,
+                    train_loss: 0.2874
+                  },
+                  tags: { 'git.commit': '62d7a901bc4e' },
+                  curves: {
+                    c_index: generateCurve(30, 200, 0.53, 0.813, 2.9, 0.022, 503),
+                    train_loss: generateCurve(30, 200, 1.12, 0.285, 2.9, 0.038, 521)
+                  }
+                },
+                {
+                  run_id: '44a09f1e',
+                  run_name: 'unimodal-tab-cox-baseline',
+                  started_at: '2026-12-20 12:05 UTC',
+                  duration_min: 29.5,
+                  params: {
+                    model_arch: 'EHRTabularJEPA-LinearSurv',
+                    modalities: 'ehr_tab',
+                    embed_dim: '256',
+                    jepa_ema: '0.990',
+                    lr: '5e-4',
+                    batch_size: '512',
+                    epochs: '30',
+                    predictor_depth: '2'
+                  },
+                  metrics: {
+                    c_index: 0.7684,
+                    brier_score: 0.1492,
+                    val_latent_mse: 0.0588,
+                    train_loss: 0.3410
+                  },
+                  tags: { 'git.commit': '19fa08d2e771' },
+                  curves: {
+                    c_index: generateCurve(30, 200, 0.51, 0.770, 2.6, 0.025, 607),
+                    train_loss: generateCurve(30, 200, 1.25, 0.339, 2.5, 0.042, 619)
+                  }
+                }
+              ]
+            },
+            {
+              experiment_name: 'mulbio-crossmodal-synth',
+              run_count: 3,
+              runs: [
+                {
+                  run_id: 'd19c73b8',
+                  run_name: 'z-to-mri3d-flow-conditioned-gen-ehr',
+                  started_at: '2026-12-25 06:20 UTC',
+                  duration_min: 318.9,
+                  params: {
+                    model_arch: 'CrossModalFlowDecoder-L',
+                    modalities: 'im,ehr_txt,ehr_tab,gen',
+                    embed_dim: '768',
+                    jepa_ema: '0.996',
+                    lr: '2e-4',
+                    batch_size: '64',
+                    epochs: '75',
+                    predictor_depth: '6'
+                  },
+                  metrics: {
+                    synth_ssim: 0.8914,
+                    synth_r2: 0.8240,
+                    val_latent_mse: 0.0278,
+                    train_loss: 0.1632
+                  },
+                  tags: { 'git.commit': 'e4b19a7c2d10' },
+                  curves: {
+                    train_loss: generateCurve(30, 300, 1.18, 0.161, 3.5, 0.036, 701),
+                    val_vicreg_loss: generateCurve(30, 300, 1.24, 0.179, 3.3, 0.041, 733)
+                  }
+                },
+                {
+                  run_id: '9a52e01c',
+                  run_name: 'cxr-from-radnote-ehr-translator',
+                  started_at: '2026-12-23 22:10 UTC',
+                  duration_min: 224.0,
+                  params: {
+                    model_arch: 'CrossModalFlowDecoder-B',
+                    modalities: 'im,ehr_txt,ehr_tab',
+                    embed_dim: '512',
+                    jepa_ema: '0.996',
+                    lr: '3e-4',
+                    batch_size: '128',
+                    epochs: '60',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    synth_ssim: 0.8580,
+                    synth_r2: 0.7895,
+                    val_latent_mse: 0.0349,
+                    train_loss: 0.1984
+                  },
+                  tags: { 'git.commit': '91c03f8b4a11' },
+                  curves: {
+                    train_loss: generateCurve(30, 300, 1.27, 0.196, 3.1, 0.042, 809),
+                    val_vicreg_loss: generateCurve(30, 300, 1.35, 0.214, 2.9, 0.047, 827)
+                  }
+                },
+                {
+                  run_id: '60f41b29',
+                  run_name: 'ehr-trajectory-synth-from-gen-im',
+                  started_at: '2026-12-21 08:00 UTC',
+                  duration_min: 145.6,
+                  params: {
+                    model_arch: 'LatentTabSynthesizer',
+                    modalities: 'im,ehr_tab,gen',
+                    embed_dim: '512',
+                    jepa_ema: '0.995',
+                    lr: '4e-4',
+                    batch_size: '128',
+                    epochs: '50',
+                    predictor_depth: '4'
+                  },
+                  metrics: {
+                    synth_ssim: 0.8125,
+                    synth_r2: 0.7612,
+                    val_latent_mse: 0.0421,
+                    train_loss: 0.2318
+                  },
+                  tags: { 'git.commit': '62d7a901bc4e' },
+                  curves: {
+                    train_loss: generateCurve(30, 300, 1.34, 0.230, 2.8, 0.048, 907),
+                    val_vicreg_loss: generateCurve(30, 300, 1.41, 0.249, 2.7, 0.053, 919)
+                  }
+                }
+              ]
+            }
+          ]
+        };
+      }
+
+      // -----------------------------------------------------------------------
+      // 2. Utility Helpers (Metric Direction, Formatting, Validation, Toast)
+      // -----------------------------------------------------------------------
+      function isLowerBetter(metricKey) {
+        return /(loss|mse|mae|rmse|error|brier|nll|perplexity|drift)/i.test(metricKey);
+      }
+
+      function formatNumber(val) {
+        if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+        const num = Number(val);
+        if (num === 0) return '0.0000';
+        const abs = Math.abs(num);
+        if (abs < 0.0001 || abs >= 100000) return num.toExponential(3);
+        if (abs < 10) return num.toFixed(4);
+        if (abs < 1000) return num.toFixed(2);
+        return num.toFixed(1);
+      }
+
+      function escapeHtml(raw) {
+        return String(raw ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function showToast(msg) {
+        const banner = document.getElementById('toastBanner');
+        const text = document.getElementById('toastMessage');
+        text.textContent = msg;
+        banner.classList.remove('hidden');
+      }
+
+      function validatePayload(data) {
+        if (!data || typeof data !== 'object' || !Array.isArray(data.experiments)) {
+          throw new Error('Invalid runs.json schema: expected top-level "experiments" array.');
+        }
+        data.experiments.forEach((exp, idx) => {
+          if (typeof exp.experiment_name !== 'string' || !Array.isArray(exp.runs)) {
+            throw new Error(`Experiment at index ${idx} is missing "experiment_name" or "runs" array.`);
+          }
+        });
+        return data;
+      }
+
+      function getActiveExperiment() {
+        if (!state.payload || !state.payload.experiments.length) return null;
+        return state.payload.experiments[state.activeExpIndex] || state.payload.experiments[0];
+      }
+
+      // Dynamically discover metric keys, param keys, and curve keys in an experiment
+      function discoverSchema(exp) {
+        const metricSet = new Set();
+        const paramSet = new Set();
+        const curveSet = new Set();
+        if (!exp) return { metricKeys: [], paramKeys: [], curveKeys: [] };
+
+        exp.runs.forEach((r) => {
+          Object.keys(r.metrics || {}).forEach((k) => metricSet.add(k));
+          Object.keys(r.params || {}).forEach((k) => paramSet.add(k));
+          Object.keys(r.curves || {}).forEach((k) => {
+            if (Array.isArray(r.curves[k]) && r.curves[k].length > 0) curveSet.add(k);
+          });
+        });
+
+        // Prioritize key architecture/modality columns first if present
+        const paramPriority = ['model_arch', 'modalities', 'embed_dim', 'lr', 'batch_size', 'epochs', 'jepa_ema', 'predictor_depth'];
+        const paramKeys = Array.from(paramSet).sort((a, b) => {
+          const ia = paramPriority.indexOf(a);
+          const ib = paramPriority.indexOf(b);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return a.localeCompare(b);
+        });
+
+        return {
+          metricKeys: Array.from(metricSet),
+          paramKeys,
+          curveKeys: Array.from(curveSet)
+        };
+      }
+
+      // Assign stable palette colors per run within the active experiment
+      function assignRunColors(exp) {
+        state.runColorMap.clear();
+        if (!exp) return;
+        exp.runs.forEach((run, i) => {
+          state.runColorMap.set(run.run_id, RUN_PALETTE[i % RUN_PALETTE.length]);
+        });
+      }
+
+      // Initialize default sort, active curve key, and top-4 selected runs for an experiment
+      function resetExperimentViewState() {
+        const exp = getActiveExperiment();
+        state.expandedRunId = null;
+        state.hoverMouseX = null;
+        assignRunColors(exp);
+
+        if (!exp) {
+          state.activeCurveKey = null;
+          state.selectedRunIds.clear();
+          return;
+        }
+
+        const { metricKeys, curveKeys } = discoverSchema(exp);
+        state.activeCurveKey = curveKeys.length > 0 ? curveKeys[0] : null;
+
+        // Default sort: primary metric column if available, else started_at desc
+        if (metricKeys.length > 0) {
+          const firstMetric = metricKeys[0];
+          state.sortCol = { type: 'metric', key: firstMetric };
+          state.sortDir = isLowerBetter(firstMetric) ? 'asc' : 'desc';
+        } else {
+          state.sortCol = { type: 'meta', key: 'started_at' };
+          state.sortDir = 'desc';
+        }
+
+        // Auto-select top 4 runs after sorting
+        const sorted = getFilteredAndSortedRuns(exp);
+        state.selectedRunIds = new Set(sorted.slice(0, 4).map((r) => r.run_id));
+      }
+
+      // -----------------------------------------------------------------------
+      // 3. Filtering, Sorting & Best-Value Calculation
+      // -----------------------------------------------------------------------
+      function getFilteredAndSortedRuns(exp) {
+        if (!exp) return [];
+        const q = state.searchQuery.trim().toLowerCase();
+
+        const filtered = exp.runs.filter((run) => {
+          if (!q) return true;
+          const haystacks = [
+            run.run_name,
+            run.run_id,
+            run.params?.model_arch,
+            run.params?.modalities,
+            run.tags?.['git.commit'],
+            ...Object.values(run.params || {})
+          ];
+          return haystacks.some((val) => val && String(val).toLowerCase().includes(q));
+        });
+
+        if (!state.sortCol) return filtered;
+
+        const { type, key } = state.sortCol;
+        const dirMult = state.sortDir === 'asc' ? 1 : -1;
+
+        return filtered.slice().sort((a, b) => {
+          let va, vb;
+          if (type === 'metric') {
+            va = a.metrics?.[key];
+            vb = b.metrics?.[key];
+          } else if (type === 'param') {
+            va = a.params?.[key];
+            vb = b.params?.[key];
+          } else {
+            va = a[key];
+            vb = b[key];
+          }
+
+          // Always push missing values to the bottom regardless of sort direction
+          const aMissing = va === undefined || va === null || va === '';
+          const bMissing = vb === undefined || vb === null || vb === '';
+          if (aMissing && bMissing) return 0;
+          if (aMissing) return 1;
+          if (bMissing) return -1;
+
+          const numA = Number(va);
+          const numB = Number(vb);
+          if (!Number.isNaN(numA) && !Number.isNaN(numB)) {
+            return (numA - numB) * dirMult;
+          }
+          return String(va).localeCompare(String(vb)) * dirMult;
+        });
+      }
+
+      function computeBestMetrics(runs, metricKeys) {
+        const best = {};
+        metricKeys.forEach((mKey) => {
+          const lowerBetter = isLowerBetter(mKey);
+          let optVal = null;
+          runs.forEach((r) => {
+            const v = r.metrics?.[mKey];
+            if (typeof v !== 'number' || Number.isNaN(v)) return;
+            if (optVal === null) {
+              optVal = v;
+            } else if (lowerBetter && v < optVal) {
+              optVal = v;
+            } else if (!lowerBetter && v > optVal) {
+              optVal = v;
+            }
+          });
+          if (optVal !== null) best[mKey] = optVal;
+        });
+        return best;
+      }
+
+      // -----------------------------------------------------------------------
+      // 4. EMA Smoothing & High-DPI HTML5 Canvas Step-Curve Renderer
+      // -----------------------------------------------------------------------
+      function computeEmaSeries(points, weight) {
+        if (!points || !points.length) return [];
+        const sorted = points.slice().sort((a, b) => a.step - b.step);
+        let last = sorted[0].value;
+        return sorted.map((pt, idx) => {
+          if (idx === 0 || weight <= 0) {
+            last = pt.value;
+          } else {
+            last = last * weight + (1 - weight) * pt.value;
+          }
+          return { step: pt.step, raw: pt.value, smooth: last };
+        });
+      }
+
+      function renderChart() {
+        const canvas = document.getElementById('curveCanvas');
+        const container = document.getElementById('chartContainer');
+        const emptyOverlay = document.getElementById('chartEmptyOverlay');
+        const logWarn = document.getElementById('logWarningBadge');
+        const exp = getActiveExperiment();
+
+        const rect = container.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const width = Math.max(260, Math.floor(rect.width));
+        const height = Math.max(200, Math.floor(rect.height));
+
+        if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+          canvas.width = Math.floor(width * dpr);
+          canvas.height = Math.floor(height * dpr);
+        }
+
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, width, height);
+
+        const isDark = document.documentElement.classList.contains('dark');
+        const gridColor = isDark ? 'rgba(148, 163, 184, 0.13)' : 'rgba(100, 116, 139, 0.15)';
+        const axisTextColor = isDark ? '#94a3b8' : '#64748b';
+        const crosshairColor = isDark ? 'rgba(226, 232, 240, 0.45)' : 'rgba(51, 65, 85, 0.4)';
+
+        const activeKey = state.activeCurveKey;
+        const plottedSeries = [];
+        let skippedNonPositive = false;
+
+        if (exp && activeKey) {
+          exp.runs.forEach((run) => {
+            if (!state.selectedRunIds.has(run.run_id)) return;
+            const rawCurve = run.curves?.[activeKey];
+            if (!Array.isArray(rawCurve) || rawCurve.length === 0) return;
+
+            let series = computeEmaSeries(rawCurve, state.emaWeight);
+            if (state.yScale === 'log') {
+              const filtered = series.filter((p) => p.smooth > 0 && p.raw > 0);
+              if (filtered.length < series.length) skippedNonPositive = true;
+              series = filtered;
+            }
+            if (series.length > 0) {
+              plottedSeries.push({
+                run,
+                color: state.runColorMap.get(run.run_id) || RUN_PALETTE[0],
+                points: series
+              });
+            }
+          });
+        }
+
+        logWarn.classList.toggle('hidden', !skippedNonPositive);
+        document.getElementById('plottedCountLabel').textContent = String(plottedSeries.length);
+        renderChartLegend(plottedSeries, activeKey);
+
+        if (plottedSeries.length === 0) {
+          emptyOverlay.classList.remove('hidden');
+          emptyOverlay.classList.add('flex');
+          document.getElementById('chartTooltip').classList.add('hidden');
+          state.chartGeometry = null;
+          ctx.restore();
+          return;
+        }
+
+        emptyOverlay.classList.add('hidden');
+        emptyOverlay.classList.remove('flex');
+
+        // Compute X and Y domains
+        let xMin = Infinity, xMax = -Infinity;
+        let yMin = Infinity, yMax = -Infinity;
+        const yTransform = state.yScale === 'log' ? (v) => Math.log10(v) : (v) => v;
+        const yInverse = state.yScale === 'log' ? (v) => Math.pow(10, v) : (v) => v;
+
+        plottedSeries.forEach((s) => {
+          s.points.forEach((pt) => {
+            if (pt.step < xMin) xMin = pt.step;
+            if (pt.step > xMax) xMax = pt.step;
+            const ys = yTransform(pt.smooth);
+            const yr = state.emaWeight > 0 ? yTransform(pt.raw) : ys;
+            yMin = Math.min(yMin, ys, yr);
+            yMax = Math.max(yMax, ys, yr);
+          });
+        });
+
+        if (xMin === xMax) { xMin -= 1; xMax += 1; }
+        if (yMin === yMax) { yMin -= 0.1; yMax += 0.1; }
+        const yPad = (yMax - yMin) * 0.08;
+        yMin -= yPad;
+        yMax += yPad;
+
+        const pad = { top: 16, right: 18, bottom: 32, left: 60 };
+        const plotW = width - pad.left - pad.right;
+        const plotH = height - pad.top - pad.bottom;
+
+        const toX = (step) => pad.left + ((step - xMin) / (xMax - xMin)) * plotW;
+        const toY = (val) => pad.top + (1 - (yTransform(val) - yMin) / (yMax - yMin)) * plotH;
+
+        state.chartGeometry = { pad, plotW, plotH, xMin, xMax, yMin, yMax, toX, toY, plottedSeries };
+
+        // Draw Horizontal Y Gridlines & Tick Labels
+        ctx.font = '11px "JetBrains Mono", monospace';
+        ctx.lineWidth = 1;
+        const yTicks = 5;
+        for (let i = 0; i <= yTicks; i++) {
+          const frac = i / yTicks;
+          const yPx = pad.top + frac * plotH;
+          const rawTickVal = yInverse(yMax - frac * (yMax - yMin));
+
+          ctx.strokeStyle = gridColor;
+          ctx.beginPath();
+          ctx.moveTo(pad.left, yPx);
+          ctx.lineTo(pad.left + plotW, yPx);
+          ctx.stroke();
+
+          ctx.fillStyle = axisTextColor;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(formatNumber(rawTickVal), pad.left - 8, yPx);
+        }
+
+        // Draw Vertical X Gridlines & Step Labels
+        const xTicks = Math.min(6, Math.max(2, Math.floor(plotW / 100)));
+        for (let i = 0; i <= xTicks; i++) {
+          const frac = i / xTicks;
+          const xPx = pad.left + frac * plotW;
+          const stepVal = Math.round(xMin + frac * (xMax - xMin));
+
+          ctx.strokeStyle = gridColor;
+          ctx.beginPath();
+          ctx.moveTo(xPx, pad.top);
+          ctx.lineTo(xPx, pad.top + plotH);
+          ctx.stroke();
+
+          ctx.fillStyle = axisTextColor;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText(String(stepVal), xPx, pad.top + plotH + 8);
+        }
+
+        // Clip to plot region
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(pad.left, pad.top, plotW, plotH);
+        ctx.clip();
+
+        // Pass 1: Faint Raw Unsmoothed Traces (when EMA > 0)
+        if (state.emaWeight > 0.001) {
+          plottedSeries.forEach((s) => {
+            ctx.strokeStyle = s.color;
+            ctx.globalAlpha = isDark ? 0.22 : 0.20;
+            ctx.lineWidth = 1.15;
+            ctx.beginPath();
+            s.points.forEach((pt, idx) => {
+              const px = toX(pt.step);
+              const py = toY(pt.raw);
+              if (idx === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            });
+            ctx.stroke();
+          });
+        }
+
+        // Pass 2: Bold EMA Smoothed Curves
+        ctx.globalAlpha = 1.0;
+        plottedSeries.forEach((s) => {
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 2.15;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          s.points.forEach((pt, idx) => {
+            const px = toX(pt.step);
+            const py = toY(pt.smooth);
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        });
+
+        ctx.restore(); // Remove clip
+
+        // Pass 3: Interactive Hover Crosshair & Nearest-Step Dots
+        const tooltip = document.getElementById('chartTooltip');
+        if (
+          state.hoverMouseX !== null &&
+          state.hoverMouseX >= pad.left &&
+          state.hoverMouseX <= pad.left + plotW
+        ) {
+          const targetStep = xMin + ((state.hoverMouseX - pad.left) / plotW) * (xMax - xMin);
+
+          ctx.save();
+          ctx.strokeStyle = crosshairColor;
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(state.hoverMouseX, pad.top);
+          ctx.lineTo(state.hoverMouseX, pad.top + plotH);
+          ctx.stroke();
+          ctx.restore();
+
+          const tooltipRows = [];
+          let snappedStep = Math.round(targetStep);
+
+          plottedSeries.forEach((s) => {
+            // Find nearest point to targetStep
+            let nearest = s.points[0];
+            let bestDist = Math.abs(nearest.step - targetStep);
+            for (let i = 1; i < s.points.length; i++) {
+              const d = Math.abs(s.points[i].step - targetStep);
+              if (d < bestDist) {
+                bestDist = d;
+                nearest = s.points[i];
+              }
+            }
+            snappedStep = nearest.step;
+
+            const cx = toX(nearest.step);
+            const cy = toY(nearest.smooth);
+            ctx.beginPath();
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+            ctx.fillStyle = s.color;
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = isDark ? '#0f172a' : '#ffffff';
+            ctx.stroke();
+
+            tooltipRows.push({
+              name: s.run.run_name || s.run.run_id,
+              color: s.color,
+              smooth: nearest.smooth,
+              raw: nearest.raw,
+              step: nearest.step
+            });
+          });
+
+          // Sort tooltip rows by best value on top
+          const lowerBetter = isLowerBetter(activeKey);
+          tooltipRows.sort((a, b) => (lowerBetter ? a.smooth - b.smooth : b.smooth - a.smooth));
+
+          tooltip.innerHTML = `
+            <div class="mb-1.5 flex items-center justify-between border-b border-slate-200/80 pb-1 font-mono text-[10px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              <span>${escapeHtml(activeKey)}</span>
+              <span>step ${snappedStep}</span>
+            </div>
+            <div class="space-y-1">
+              ${tooltipRows.map((r) => `
+                <div class="flex items-center justify-between gap-3">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <span class="h-2 w-2 shrink-0 rounded-full" style="background:${r.color}"></span>
+                    <span class="truncate font-medium text-slate-800 dark:text-slate-200">${escapeHtml(r.name)}</span>
+                  </div>
+                  <div class="shrink-0 font-mono tabular-nums text-slate-900 dark:text-white">
+                    ${formatNumber(r.smooth)}
+                    ${state.emaWeight > 0 ? `<span class="text-[10px] text-slate-400">(${formatNumber(r.raw)})</span>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+          tooltip.classList.remove('hidden');
+
+          // Position tooltip left or right of cursor to stay inside container
+          const tipW = tooltip.offsetWidth || 220;
+          const placeLeft = state.hoverMouseX + tipW + 24 > width;
+          const leftPx = placeLeft
+            ? Math.max(8, state.hoverMouseX - tipW - 14)
+            : state.hoverMouseX + 14;
+          tooltip.style.left = `${leftPx}px`;
+          tooltip.style.top = '14px';
+        } else {
+          tooltip.classList.add('hidden');
+        }
+
+        ctx.restore();
+      }
+
+      function renderChartLegend(plottedSeries, activeKey) {
+        const list = document.getElementById('chartLegendList');
+        if (!plottedSeries.length) {
+          list.innerHTML = `<p class="text-[11px] text-slate-400 dark:text-slate-500">No active runs plotted.</p>`;
+          return;
+        }
+        list.innerHTML = plottedSeries.map((s) => {
+          const lastPt = s.points[s.points.length - 1];
+          const finalScalar = s.run.metrics?.[activeKey] ?? lastPt.raw;
+          return `
+            <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-200/70 bg-slate-50/70 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background:${s.color}"></span>
+                <div class="min-w-0">
+                  <div class="truncate font-medium text-slate-800 dark:text-slate-200" title="${escapeHtml(s.run.run_name)}">
+                    ${escapeHtml(s.run.run_name || s.run.run_id)}
+                  </div>
+                  <div class="font-mono text-[10px] text-slate-400">${escapeHtml(s.run.run_id)}</div>
+                </div>
+              </div>
+              <span class="shrink-0 font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-100">
+                ${formatNumber(finalScalar)}
+              </span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // -----------------------------------------------------------------------
+      // 5. Render UI Components (Header, Experiment Tabs, Curve Pills, Table)
+      // -----------------------------------------------------------------------
+      function renderHeaderAndTabs() {
+        const badge = document.getElementById('dataSourceBadge');
+        const dot = document.getElementById('dataSourceDot');
+        const text = document.getElementById('dataSourceText');
+
+        if (state.sourceMode === 'live') {
+          badge.className = 'inline-flex items-center gap-1.5 rounded-full border border-emerald-300/80 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300';
+          dot.className = 'h-1.5 w-1.5 rounded-full bg-emerald-500';
+          text.textContent = 'Live runs.json';
+        } else if (state.sourceMode === 'local') {
+          badge.className = 'inline-flex items-center gap-1.5 rounded-full border border-brand-300 bg-brand-50 px-2.5 py-0.5 text-[11px] font-medium text-brand-700 dark:border-brand-600/60 dark:bg-brand-600/20 dark:text-brand-100';
+          dot.className = 'h-1.5 w-1.5 rounded-full bg-brand-500';
+          text.textContent = `Local: ${state.sourceFilename}`;
+        } else {
+          badge.className = 'inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-300';
+          dot.className = 'h-1.5 w-1.5 rounded-full bg-amber-500';
+          text.textContent = 'Demo Data (runs.json not found)';
+        }
+
+        const genAt = state.payload?.generated_at || '—';
+        document.getElementById('generatedAtLabel').textContent = genAt;
+        document.getElementById('generatedAtMobile').textContent = genAt;
+
+        // Experiment Switcher Tabs
+        const tabsEl = document.getElementById('experimentTabs');
+        const exps = state.payload?.experiments || [];
+        tabsEl.innerHTML = exps.map((exp, idx) => {
+          const active = idx === state.activeExpIndex;
+          const count = exp.runs ? exp.runs.length : (exp.run_count || 0);
+          return `
+            <button
+              type="button"
+              data-exp-idx="${idx}"
+              class="group inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-semibold transition ${
+                active
+                  ? 'border-brand-600 text-brand-600 dark:border-brand-500 dark:text-brand-400'
+                  : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'
+              }"
+            >
+              <span>${escapeHtml(exp.experiment_name)}</span>
+              <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                active
+                  ? 'bg-brand-100 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              }">${count}</span>
+            </button>
+          `;
+        }).join('');
+      }
+
+      function renderCurvePills() {
+        const exp = getActiveExperiment();
+        const { curveKeys } = discoverSchema(exp);
+        const container = document.getElementById('curveMetricPills');
+
+        if (!curveKeys.includes(state.activeCurveKey)) {
+          state.activeCurveKey = curveKeys[0] || null;
+        }
+
+        if (curveKeys.length === 0) {
+          container.innerHTML = `<span class="text-xs text-slate-400">No step curves exported for this experiment</span>`;
+          return;
+        }
+
+        container.innerHTML = curveKeys.map((key) => {
+          const isActive = key === state.activeCurveKey;
+          const dirHint = isLowerBetter(key) ? '↓' : '↑';
+          return `
+            <button
+              type="button"
+              data-curve-key="${escapeHtml(key)}"
+              class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
+                isActive
+                  ? 'border-brand-600 bg-brand-600 text-white shadow-sm'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+              }"
+            >
+              <span>${escapeHtml(key)}</span>
+              <span class="text-[10px] opacity-75">${dirHint}</span>
+            </button>
+          `;
+        }).join('');
+      }
+
+      function renderModalityPills(rawStr) {
+        if (!rawStr) return '<span class="text-slate-400">—</span>';
+        const parts = String(rawStr).split(/[,+\s]+/).filter(Boolean);
+        return `<div class="flex flex-wrap gap-1">${parts.map((m) => {
+          const cls = MODALITY_STYLES[m] || 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+          return `<span class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${cls}">${escapeHtml(m)}</span>`;
+        }).join('')}</div>`;
+      }
+
+      function sortIndicator(type, key) {
+        if (!state.sortCol || state.sortCol.type !== type || state.sortCol.key !== key) {
+          return '<span class="ml-1 text-slate-300 dark:text-slate-600">↕</span>';
+        }
+        return state.sortDir === 'asc'
+          ? '<span class="ml-1 text-brand-600 dark:text-brand-400">▲</span>'
+          : '<span class="ml-1 text-brand-600 dark:text-brand-400">▼</span>';
+      }
+
+      function renderTable() {
+        const exp = getActiveExperiment();
+        const thead = document.getElementById('runsTableHead');
+        const tbody = document.getElementById('runsTableBody');
+        const summary = document.getElementById('tableCountSummary');
+
+        if (!exp) {
+          thead.innerHTML = '';
+          tbody.innerHTML = `<tr><td class="px-4 py-8 text-center text-slate-400">No experiments found in payload.</td></tr>`;
+          summary.textContent = '0 runs';
+          return;
+        }
+
+        const { metricKeys, paramKeys } = discoverSchema(exp);
+        const visibleParams = state.showParams ? paramKeys : [];
+        const runs = getFilteredAndSortedRuns(exp);
+        const bestMetrics = computeBestMetrics(exp.runs, metricKeys);
+
+        summary.textContent = runs.length === exp.runs.length
+          ? `${runs.length} runs`
+          : `${runs.length} of ${exp.runs.length} runs`;
+        document.getElementById('mobileRunSummary').textContent = summary.textContent;
+
+        // Build Table Header
+        thead.innerHTML = `
+          <tr>
+            <th class="w-10 px-3 py-2.5 text-center" title="Toggle curve visibility">Plot</th>
+            <th data-sort-type="meta" data-sort-key="run_name" class="cursor-pointer select-none whitespace-nowrap px-3 py-2.5 hover:text-slate-900 dark:hover:text-white">
+              Run ${sortIndicator('meta', 'run_name')}
+            </th>
+            <th data-sort-type="meta" data-sort-key="started_at" class="cursor-pointer select-none whitespace-nowrap px-3 py-2.5 hover:text-slate-900 dark:hover:text-white">
+              Started ${sortIndicator('meta', 'started_at')}
+            </th>
+            <th data-sort-type="meta" data-sort-key="duration_min" class="cursor-pointer select-none whitespace-nowrap px-3 py-2.5 text-right hover:text-slate-900 dark:hover:text-white">
+              Duration ${sortIndicator('meta', 'duration_min')}
+            </th>
+            ${metricKeys.map((mKey) => {
+              const dirTag = isLowerBetter(mKey) ? '↓' : '↑';
+              return `
+                <th data-sort-type="metric" data-sort-key="${escapeHtml(mKey)}" class="cursor-pointer select-none whitespace-nowrap bg-brand-50/40 px-3 py-2.5 text-right font-mono text-[11px] normal-case text-slate-700 hover:text-slate-950 dark:bg-brand-950/20 dark:text-slate-300 dark:hover:text-white">
+                  ${escapeHtml(mKey)} <span class="text-[10px] opacity-65">${dirTag}</span>${sortIndicator('metric', mKey)}
+                </th>
+              `;
+            }).join('')}
+            ${visibleParams.map((pKey) => `
+              <th data-sort-type="param" data-sort-key="${escapeHtml(pKey)}" class="cursor-pointer select-none whitespace-nowrap px-3 py-2.5 font-mono text-[11px] normal-case hover:text-slate-900 dark:hover:text-white">
+                ${escapeHtml(pKey)}${sortIndicator('param', pKey)}
+              </th>
+            `).join('')}
+            <th class="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] normal-case">Commit</th>
+          </tr>
+        `;
+
+        const totalCols = 5 + metricKeys.length + visibleParams.length;
+
+        if (runs.length === 0) {
+          tbody.innerHTML = `
+            <tr>
+              <td colspan="${totalCols}" class="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                No runs match "<span class="font-mono">${escapeHtml(state.searchQuery)}</span>".
+              </td>
+            </tr>
+          `;
+          return;
+        }
+
+        // Build Rows + Collapsible Detail Drawers
+        const rowsHtml = [];
+        runs.forEach((run) => {
+          const isChecked = state.selectedRunIds.has(run.run_id);
+          const isExpanded = state.expandedRunId === run.run_id;
+          const dotColor = state.runColorMap.get(run.run_id) || '#6366f1';
+          const commitHash = run.tags?.['git.commit'] ? String(run.tags['git.commit']).slice(0, 8) : '';
+
+          rowsHtml.push(`
+            <tr
+              data-run-row="${escapeHtml(run.run_id)}"
+              class="group cursor-pointer transition ${
+                isExpanded
+                  ? 'bg-brand-50/50 dark:bg-brand-950/25'
+                  : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
+              }"
+            >
+              <!-- Checkbox Column -->
+              <td class="px-3 py-2.5 text-center" data-stop-row-click="true">
+                <input
+                  type="checkbox"
+                  data-plot-checkbox="${escapeHtml(run.run_id)}"
+                  ${isChecked ? 'checked' : ''}
+                  aria-label="Plot ${escapeHtml(run.run_name || run.run_id)}"
+                  class="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                />
+              </td>
+
+              <!-- Run Name & 8-char ID -->
+              <td class="whitespace-nowrap px-3 py-2.5">
+                <div class="flex items-center gap-2">
+                  <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background:${dotColor}; opacity:${isChecked ? 1 : 0.28}"></span>
+                  <div>
+                    <div class="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                      <span>${escapeHtml(run.run_name || run.run_id)}</span>
+                      <svg class="h-3 w-3 text-slate-400 transition-transform ${isExpanded ? 'rotate-90 text-brand-500' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                      </svg>
+                    </div>
+                    <div class="font-mono text-[10px] text-slate-400 dark:text-slate-500">${escapeHtml(run.run_id)}</div>
+                  </div>
+                </div>
+              </td>
+
+              <!-- Started Timestamp -->
+              <td class="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+                ${escapeHtml(run.started_at || '—')}
+              </td>
+
+              <!-- Duration (minutes) -->
+              <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                ${run.duration_min !== undefined ? `${Number(run.duration_min).toFixed(1)}m` : '—'}
+              </td>
+
+              <!-- Dynamic Metric Columns with Automatic Best-Value Highlight -->
+              ${metricKeys.map((mKey) => {
+                const v = run.metrics?.[mKey];
+                const hasVal = typeof v === 'number' && !Number.isNaN(v);
+                const isBest = hasVal && bestMetrics[mKey] !== undefined && Math.abs(v - bestMetrics[mKey]) < 1e-12;
+                return `
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums ${
+                    isBest
+                      ? 'bg-emerald-50/90 font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }">
+                    ${hasVal ? (isBest ? `★ ${formatNumber(v)}` : formatNumber(v)) : '<span class="text-slate-400">—</span>'}
+                  </td>
+                `;
+              }).join('')}
+
+              <!-- Dynamic Hyperparameter Columns -->
+              ${visibleParams.map((pKey) => {
+                const pVal = run.params?.[pKey];
+                if (pKey === 'modalities') {
+                  return `<td class="whitespace-nowrap px-3 py-2.5">${renderModalityPills(pVal)}</td>`;
+                }
+                return `
+                  <td class="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    ${pVal !== undefined && pVal !== '' ? escapeHtml(pVal) : '<span class="text-slate-400">—</span>'}
+                  </td>
+                `;
+              }).join('')}
+
+              <!-- Git Commit Pill -->
+              <td class="whitespace-nowrap px-3 py-2.5">
+                ${commitHash
+                  ? `<span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">${escapeHtml(commitHash)}</span>`
+                  : '<span class="text-slate-400">—</span>'}
+              </td>
+            </tr>
+          `);
+
+          // Collapsible Run Detail Drawer
+          if (isExpanded) {
+            const allMetrics = Object.entries(run.metrics || {});
+            const allParams = Object.entries(run.params || {});
+            const allTags = Object.entries(run.tags || {});
+            const curveSummary = Object.entries(run.curves || {}).map(([k, arr]) => `${k} (${arr.length} pts)`);
+
+            rowsHtml.push(`
+              <tr class="bg-slate-50/90 dark:bg-slate-950/70">
+                <td colspan="${totalCols}" class="px-5 py-4">
+                  <div class="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 md:grid-cols-3">
+                    <!-- Column 1: Run Metadata & Tags -->
+                    <div class="space-y-2.5">
+                      <div class="flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Run Summary</span>
+                        <span class="font-mono text-[11px] text-brand-600 dark:text-brand-400">ID: ${escapeHtml(run.run_id)}</span>
+                      </div>
+                      <dl class="space-y-1.5 text-xs">
+                        <div class="flex justify-between gap-2">
+                          <dt class="text-slate-500 dark:text-slate-400">Run Name</dt>
+                          <dd class="font-medium text-slate-900 dark:text-slate-100">${escapeHtml(run.run_name || run.run_id)}</dd>
+                        </div>
+                        <div class="flex justify-between gap-2">
+                          <dt class="text-slate-500 dark:text-slate-400">Started At</dt>
+                          <dd class="font-mono tabular-nums text-slate-700 dark:text-slate-300">${escapeHtml(run.started_at || '—')}</dd>
+                        </div>
+                        <div class="flex justify-between gap-2">
+                          <dt class="text-slate-500 dark:text-slate-400">Duration</dt>
+                          <dd class="font-mono tabular-nums text-slate-700 dark:text-slate-300">${run.duration_min !== undefined ? `${run.duration_min} min` : '—'}</dd>
+                        </div>
+                        <div class="flex justify-between gap-2">
+                          <dt class="text-slate-500 dark:text-slate-400">Exported Curves</dt>
+                          <dd class="text-right font-mono text-[11px] text-slate-700 dark:text-slate-300">${curveSummary.length ? escapeHtml(curveSummary.join(', ')) : 'None'}</dd>
+                        </div>
+                        ${allTags.map(([tk, tv]) => `
+                          <div class="flex justify-between gap-2">
+                            <dt class="text-slate-500 dark:text-slate-400">${escapeHtml(tk)}</dt>
+                            <dd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">${escapeHtml(tv)}</dd>
+                          </div>
+                        `).join('')}
+                      </dl>
+                    </div>
+
+                    <!-- Column 2: All Scalar Metrics -->
+                    <div class="space-y-2.5">
+                      <div class="border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                        Scalar Metrics (${allMetrics.length})
+                      </div>
+                      <div class="grid grid-cols-2 gap-2">
+                        ${allMetrics.length ? allMetrics.map(([mk, mv]) => {
+                          const isBest = bestMetrics[mk] !== undefined && Math.abs(Number(mv) - bestMetrics[mk]) < 1e-12;
+                          return `
+                            <div class="rounded-lg border px-2.5 py-1.5 ${
+                              isBest
+                                ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/40'
+                                : 'border-slate-200/80 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/50'
+                            }">
+                              <div class="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">${escapeHtml(mk)}</div>
+                              <div class="mt-0.5 font-mono text-xs font-semibold tabular-nums ${
+                                isBest ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-900 dark:text-slate-100'
+                              }">${isBest ? '★ ' : ''}${formatNumber(mv)}</div>
+                            </div>
+                          `;
+                        }).join('') : '<p class="text-xs text-slate-400">No scalar metrics logged.</p>'}
+                      </div>
+                    </div>
+
+                    <!-- Column 3: Full Hyperparameters -->
+                    <div class="space-y-2.5">
+                      <div class="border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                        Hyperparameters (${allParams.length})
+                      </div>
+                      <dl class="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
+                        ${allParams.length ? allParams.map(([pk, pv]) => `
+                          <div class="rounded-lg border border-slate-200/80 bg-slate-50/60 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950/50">
+                            <dt class="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">${escapeHtml(pk)}</dt>
+                            <dd class="mt-0.5 truncate font-mono text-[11px] font-medium tabular-nums text-slate-800 dark:text-slate-200" title="${escapeHtml(pv)}">${escapeHtml(pv)}</dd>
+                          </div>
+                        `).join('') : '<p class="text-xs text-slate-400">No parameters allowlisted.</p>'}
+                      </dl>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            `);
+          }
+        });
+
+        tbody.innerHTML = rowsHtml.join('');
+      }
+
+      function renderAll() {
+        renderHeaderAndTabs();
+        renderCurvePills();
+        renderTable();
+        renderChart();
+      }
+
+      // -----------------------------------------------------------------------
+      // 6. Data Loading (`./runs.json` with `no-store` + Demo Fallback + Local File)
+      // -----------------------------------------------------------------------
+      function ingestPayload(rawPayload, mode, filename) {
+        const validated = validatePayload(rawPayload);
+        state.payload = validated;
+        state.sourceMode = mode;
+        state.sourceFilename = filename || 'runs.json';
+        state.activeExpIndex = 0;
+        resetExperimentViewState();
+        renderAll();
+      }
+
+      async function fetchRemoteRuns() {
+        try {
+          const resp = await fetch('./runs.json', { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const json = await resp.json();
+          ingestPayload(json, 'live', 'runs.json');
+        } catch (_err) {
+          // Graceful fallback to realistic MulBio demo dataset when runs.json is absent
+          ingestPayload(buildDemoPayload(), 'demo', 'demo');
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 7. Event Listeners & Interactive Bindings
+      // -----------------------------------------------------------------------
+      function bindEvents() {
+        // Theme toggle (persists in localStorage)
+        const savedTheme = localStorage.getItem('mulbio_exp_theme');
+        if (savedTheme === 'light') {
+          document.documentElement.classList.remove('dark');
+        }
+        document.getElementById('themeToggleBtn').addEventListener('click', () => {
+          const isDark = document.documentElement.classList.toggle('dark');
+          localStorage.setItem('mulbio_exp_theme', isDark ? 'dark' : 'light');
+          renderChart();
+        });
+
+        // Toast dismiss
+        document.getElementById('toastCloseBtn').addEventListener('click', () => {
+          document.getElementById('toastBanner').classList.add('hidden');
+        });
+
+        // Local runs.json file loader
+        const fileInput = document.getElementById('localJsonInput');
+        document.getElementById('loadJsonBtn').addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const parsed = JSON.parse(String(reader.result));
+              ingestPayload(parsed, 'local', file.name);
+            } catch (err) {
+              showToast(`Could not load ${file.name}: ${err.message}`);
+            } finally {
+              fileInput.value = '';
+            }
+          };
+          reader.readAsText(file);
+        });
+
+        // Reload remote ./runs.json
+        document.getElementById('reloadRemoteBtn').addEventListener('click', () => {
+          fetchRemoteRuns();
+        });
+
+        // Experiment switcher tabs
+        document.getElementById('experimentTabs').addEventListener('click', (e) => {
+          const btn = e.target.closest('button[data-exp-idx]');
+          if (!btn) return;
+          const idx = Number(btn.getAttribute('data-exp-idx'));
+          if (idx === state.activeExpIndex) return;
+          state.activeExpIndex = idx;
+          resetExperimentViewState();
+          renderAll();
+        });
+
+        // Curve metric switcher pills
+        document.getElementById('curveMetricPills').addEventListener('click', (e) => {
+          const btn = e.target.closest('button[data-curve-key]');
+          if (!btn) return;
+          state.activeCurveKey = btn.getAttribute('data-curve-key');
+          renderCurvePills();
+          renderChart();
+        });
+
+        // EMA smoothing slider
+        const emaSlider = document.getElementById('emaSlider');
+        const emaLabel = document.getElementById('emaValueLabel');
+        emaSlider.addEventListener('input', () => {
+          state.emaWeight = Number(emaSlider.value);
+          emaLabel.textContent = state.emaWeight.toFixed(2);
+          renderChart();
+        });
+
+        // Linear vs Log Y-axis buttons
+        const linBtn = document.getElementById('scaleLinearBtn');
+        const logBtn = document.getElementById('scaleLogBtn');
+        const updateScaleBtns = () => {
+          const activeCls = 'rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white';
+          const idleCls = 'rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white';
+          linBtn.className = state.yScale === 'linear' ? activeCls : idleCls;
+          logBtn.className = state.yScale === 'log' ? activeCls : idleCls;
+        };
+        linBtn.addEventListener('click', () => {
+          state.yScale = 'linear';
+          updateScaleBtns();
+          renderChart();
+        });
+        logBtn.addEventListener('click', () => {
+          state.yScale = 'log';
+          updateScaleBtns();
+          renderChart();
+        });
+
+        // Canvas pointer / touch hover crosshair
+        const canvas = document.getElementById('curveCanvas');
+        const updateHoverFromClientX = (clientX) => {
+          const rect = canvas.getBoundingClientRect();
+          state.hoverMouseX = clientX - rect.left;
+          renderChart();
+        };
+        canvas.addEventListener('mousemove', (e) => updateHoverFromClientX(e.clientX));
+        canvas.addEventListener('mouseleave', () => {
+          state.hoverMouseX = null;
+          renderChart();
+        });
+        canvas.addEventListener('touchstart', (e) => {
+          if (e.touches.length > 0) updateHoverFromClientX(e.touches[0].clientX);
+        }, { passive: true });
+        canvas.addEventListener('touchmove', (e) => {
+          if (e.touches.length > 0) updateHoverFromClientX(e.touches[0].clientX);
+        }, { passive: true });
+        canvas.addEventListener('touchend', () => {
+          state.hoverMouseX = null;
+          renderChart();
+        });
+
+        // Redraw responsive canvas on window resize
+        window.addEventListener('resize', () => renderChart());
+
+        // Search filter input
+        const searchInput = document.getElementById('searchInput');
+        const clearSearchBtn = document.getElementById('clearSearchBtn');
+        searchInput.addEventListener('input', () => {
+          state.searchQuery = searchInput.value;
+          clearSearchBtn.classList.toggle('hidden', !state.searchQuery);
+          renderTable();
+        });
+        clearSearchBtn.addEventListener('click', () => {
+          searchInput.value = '';
+          state.searchQuery = '';
+          clearSearchBtn.classList.add('hidden');
+          renderTable();
+        });
+
+        // Selection buttons (Plot Top 4, Select All, Clear)
+        document.getElementById('selectTopBtn').addEventListener('click', () => {
+          const runs = getFilteredAndSortedRuns(getActiveExperiment());
+          state.selectedRunIds = new Set(runs.slice(0, 4).map((r) => r.run_id));
+          renderTable();
+          renderChart();
+        });
+        document.getElementById('selectAllBtn').addEventListener('click', () => {
+          const runs = getFilteredAndSortedRuns(getActiveExperiment());
+          runs.forEach((r) => state.selectedRunIds.add(r.run_id));
+          renderTable();
+          renderChart();
+        });
+        document.getElementById('clearSelectionBtn').addEventListener('click', () => {
+          state.selectedRunIds.clear();
+          renderTable();
+          renderChart();
+        });
+
+        // Show/Hide Hyperparameters toggle
+        document.getElementById('toggleParamsCheckbox').addEventListener('change', (e) => {
+          state.showParams = e.target.checked;
+          renderTable();
+        });
+
+        // Table Header Click -> Sort Column
+        document.getElementById('runsTableHead').addEventListener('click', (e) => {
+          const th = e.target.closest('th[data-sort-key]');
+          if (!th) return;
+          const type = th.getAttribute('data-sort-type');
+          const key = th.getAttribute('data-sort-key');
+
+          if (state.sortCol && state.sortCol.type === type && state.sortCol.key === key) {
+            state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            state.sortCol = { type, key };
+            if (type === 'metric') {
+              state.sortDir = isLowerBetter(key) ? 'asc' : 'desc';
+            } else {
+              state.sortDir = key === 'started_at' || key === 'duration_min' ? 'desc' : 'asc';
+            }
+          }
+          renderTable();
+        });
+
+        // Table Body Click -> Plot Checkbox or Expandable Detail Drawer
+        document.getElementById('runsTableBody').addEventListener('click', (e) => {
+          const checkbox = e.target.closest('input[data-plot-checkbox]');
+          if (checkbox) {
+            const runId = checkbox.getAttribute('data-plot-checkbox');
+            if (checkbox.checked) state.selectedRunIds.add(runId);
+            else state.selectedRunIds.delete(runId);
+            renderTable();
+            renderChart();
+            return;
+          }
+
+          if (e.target.closest('[data-stop-row-click]')) return;
+
+          const row = e.target.closest('tr[data-run-row]');
+          if (!row) return;
+          const runId = row.getAttribute('data-run-row');
+          state.expandedRunId = state.expandedRunId === runId ? null : runId;
+          renderTable();
+        });
+      }
+
+      // Boot Dashboard on Window Load
+      window.addEventListener('load', () => {
+        bindEvents();
+        fetchRemoteRuns();
+      });
+    })();
+  </script>
+</body>
+</html>
