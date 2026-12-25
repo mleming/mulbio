@@ -4,25 +4,34 @@ Top-level MulBio JEPA trainer driven by a JSON configuration file, with optional
 MLflow experiment tracking (experiment name automatically set to the config stem,
 e.g. `python trainer.py example1.json` -> MLflow experiment `"example1"`).
 
+Supports:
+  1. Tier-3 longitudinal datasets (`data/<dataset>/3_tensor/`) with deterministic
+     stratified subject-level train/val/test splits (`mode`: `"subject"` or `"pair"`)
+     across `im`, `ehr_txt`, `ehr_tab`, and `gen`.
+  2. Legacy `PreprocessedDirectoryDataset` configs and `SyntheticSmokeDataset`
+     fallback (`"allow_synthetic_fallback": true`).
+
 Usage:
     python trainer.py example1.json
-    python trainer.py configs/ehr_mimic.json
+    python trainer.py configs/adni_im.json
+    python trainer.py configs/mimic_ehr_tab.json
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import logging
 import math
+from pathlib import Path
 import random
 import sys
 import time
-from contextlib import nullcontext
-from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
 try:
@@ -44,17 +53,36 @@ def save_checkpoint(model: torch.nn.Module, stem_path: Path) -> Path:
     torch.save(model.state_dict(), out)
     return out
 
-# Allow running `python trainer.py <config.json>` directly from repo root even without `pip install -e .`
+
+# Allow running `python trainer.py <config.json>` directly from repo root without `pip install -e .`
 REPO_ROOT = Path(__file__).resolve().parent
 SRC_DIR = REPO_ROOT / "src"
-if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+for _p in (SRC_DIR, REPO_ROOT):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-from mulbio.data.preprocessed import ModalityCode, PreprocessedDirectoryDataset  # noqa: E402
+from data.utils import get_tier_dir  # noqa: E402
+from mulbio.data.collate import (  # noqa: E402
+    collate_longitudinal_pairs,
+    collate_longitudinal_subjects,
+)
+from mulbio.data.splits import (  # noqa: E402
+    SubjectSplitAssignment,
+    build_pair_dataset_splits,
+    build_subject_dataset_splits,
+)
 from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
 from mulbio.training.loops import cosine_ema_momentum  # noqa: E402
+
+try:
+    from mulbio.data.preprocessed import PreprocessedDirectoryDataset  # noqa: E402
+
+    _HAS_LEGACY_PREPROCESSED = True
+except ImportError:
+    PreprocessedDirectoryDataset = None  # type: ignore[assignment,misc]
+    _HAS_LEGACY_PREPROCESSED = False
 
 try:
     import mlflow  # type: ignore[import-not-found]
@@ -63,6 +91,9 @@ try:
 except ImportError:
     mlflow = None
     _HAS_MLFLOW = False
+
+TrainerModality = Literal["gen", "im", "ehr", "ehr_tab", "ehr_txt"]
+VALID_TRAINER_MODALITIES: set[str] = {"gen", "im", "ehr", "ehr_tab", "ehr_txt"}
 
 
 def setup_logger(log_file: Path | None = None) -> logging.Logger:
@@ -109,10 +140,12 @@ def flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     """Flatten nested JSON config keys (`model.embed_dim`, `training.lr`) for MLflow param logging."""
     flat: dict[str, Any] = {}
     for k, v in d.items():
+        if k in {"split_file", "tier_root", "preprocessed_root"}:
+            continue
         key = f"{prefix}.{k}" if prefix else k
         if isinstance(v, dict):
             flat.update(flatten_config(v, prefix=key))
-        elif isinstance(v, list):
+        elif isinstance(v, (list, tuple)):
             flat[key] = ",".join(str(x) for x in v)
         else:
             flat[key] = v
@@ -124,7 +157,7 @@ class SyntheticSmokeDataset(Dataset[dict[str, torch.Tensor]]):
 
     def __init__(
         self,
-        modality: ModalityCode,
+        modality: str,
         num_samples: int = 32,
         genomic_window_size: int = 1024,
         patch_dim: int = 512,
@@ -155,6 +188,12 @@ class SyntheticSmokeDataset(Dataset[dict[str, torch.Tensor]]):
             return {
                 "patches": torch.randn((self.num_patches, self.patch_dim), generator=g, dtype=torch.float32),
             }
+        if self.modality == "ehr_txt":
+            toks = torch.randint(1, self.vocab_size, (self.ehr_max_events,), generator=g, dtype=torch.long)
+            return {
+                "input_ids": toks,
+                "attention_mask": torch.ones((self.ehr_max_events,), dtype=torch.bool),
+            }
         return {
             "code_ids": torch.randint(1, self.vocab_size, (self.ehr_max_events,), generator=g, dtype=torch.long),
             "values": torch.randn((self.ehr_max_events,), generator=g, dtype=torch.float32),
@@ -162,7 +201,7 @@ class SyntheticSmokeDataset(Dataset[dict[str, torch.Tensor]]):
         }
 
 
-def build_model(modality: ModalityCode, model_cfg: dict[str, Any]) -> torch.nn.Module:
+def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
     """Instantiate GenomicJEPA, ImagingJEPA, or EHRJEPA from the `model` JSON section."""
     embed_dim = int(model_cfg.get("embed_dim", 256))
     num_heads = int(model_cfg.get("num_heads", 4))
@@ -183,45 +222,178 @@ def build_model(modality: ModalityCode, model_cfg: dict[str, Any]) -> torch.nn.M
             num_heads=num_heads,
             depth=depth,
         )
-    if modality == "ehr":
+    if modality in {"ehr", "ehr_tab", "ehr_txt"}:
+        default_vocab = 32768 if modality == "ehr_txt" else 4096
         return EHRJEPA(
-            vocab_size=int(model_cfg.get("vocab_size", 4096)),
+            vocab_size=int(model_cfg.get("vocab_size", default_vocab)),
             embed_dim=embed_dim,
             num_heads=num_heads,
             depth=depth,
         )
-    raise ValueError(f"Unsupported modality '{modality}'. Expected one of: 'gen', 'im', 'ehr'.")
+    raise ValueError(
+        f"Unsupported modality '{modality}'. Expected one of: {sorted(VALID_TRAINER_MODALITIES)}."
+    )
 
 
-def build_dataset(
-    modality: ModalityCode,
+# ---------------------------------------------------------------------------
+# Tier-3 Longitudinal & Legacy DataLoader Builders
+# ---------------------------------------------------------------------------
+
+def _resolve_tier3_dataset_name(data_cfg: dict[str, Any]) -> str | None:
+    """Determine if `data_cfg` points to a populated `data/<dataset>/3_tensor/` cohort."""
+    explicit = data_cfg.get("dataset")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    datasets_list = data_cfg.get("datasets")
+    if isinstance(datasets_list, list) and len(datasets_list) == 1:
+        cand = str(datasets_list[0]).strip()
+        # Normalize common alias e.g. "mimic_iv" -> "mimic" if data/mimic/3_tensor exists
+        for alias in (cand, cand.replace("_iv", "")):
+            t3_dir = REPO_ROOT / "data" / alias / "3_tensor"
+            if t3_dir.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in t3_dir.iterdir()):
+                return alias
+    return None
+
+
+def build_dataloaders(
+    modality: str,
     data_cfg: dict[str, Any],
     model_cfg: dict[str, Any],
+    train_cfg: dict[str, Any],
+    seed: int,
+    device: torch.device,
     logger: logging.Logger,
-) -> Dataset[Any]:
-    """Build `PreprocessedDirectoryDataset`, falling back to synthetic data only if explicitly enabled."""
+) -> tuple[dict[str, DataLoader[Any]], SubjectSplitAssignment | None]:
+    """
+    Build `{"train": DataLoader, "val": DataLoader, "test": DataLoader}` from Tier-3
+    longitudinal tensors (`LongitudinalSubjectDataset` or `LongitudinalPairDataset`),
+    falling back to legacy `PreprocessedDirectoryDataset` or `SyntheticSmokeDataset`.
+    """
+    loader_sub = data_cfg.get("loader", {}) if isinstance(data_cfg.get("loader"), dict) else {}
+    batch_size = int(loader_sub.get("batch_size", train_cfg.get("batch_size", 8)))
+    num_workers = int(loader_sub.get("num_workers", train_cfg.get("num_workers", 0)))
+    pin_memory = bool(loader_sub.get("pin_memory", device.type == "cuda"))
+    drop_last_train = bool(loader_sub.get("drop_last_train", False))
+
+    tier3_dataset = _resolve_tier3_dataset_name(data_cfg)
+    tier_root = Path(data_cfg["tier_root"]) if data_cfg.get("tier_root") else None
+
+    if tier3_dataset is not None:
+        check_root = tier_root if tier_root is not None else get_tier_dir(tier3_dataset, "3_tensor")
+        tier_mods = ["ehr_tab", "ehr_txt"] if modality == "ehr" else [modality]
+        mode = str(data_cfg.get("mode", "subject")).lower()
+        index_source = data_cfg.get("index_source", "auto")
+
+        raw_ratios = data_cfg.get("ratios", [0.8, 0.1, 0.1])
+        if len(raw_ratios) != 3:
+            raise ValueError(f"`data.ratios` must have 3 floats [train, val, test], got {raw_ratios!r}")
+        ratios = (float(raw_ratios[0]), float(raw_ratios[1]), float(raw_ratios[2]))
+        split_file = Path(data_cfg["split_file"]) if data_cfg.get("split_file") else None
+        weights_only = bool(data_cfg.get("weights_only", True))
+
+        if mode == "subject":
+            splits_ds, assignment = build_subject_dataset_splits(
+                dataset=tier3_dataset,
+                tier_root=check_root,
+                index_source=index_source,
+                ratios=ratios,
+                seed=seed,
+                split_file=split_file,
+                modalities=data_cfg.get("modalities") or tier_mods,
+                min_dynamic_events=int(data_cfg.get("min_dynamic_events", 0 if modality == "gen" else 1)),
+                max_events_per_subject=data_cfg.get("max_events_per_subject"),
+                weights_only=weights_only,
+            )
+            collate_fn = collate_longitudinal_subjects
+        elif mode == "pair":
+            ctx_mods = tuple(data_cfg.get("context_modalities", tier_mods))
+            tgt_mods = tuple(data_cfg.get("target_modalities", tier_mods))
+            splits_ds, assignment = build_pair_dataset_splits(
+                dataset=tier3_dataset,
+                tier_root=check_root,
+                index_source=index_source,
+                ratios=ratios,
+                seed=seed,
+                split_file=split_file,
+                context_modalities=ctx_mods,
+                target_modalities=tgt_mods,
+                min_delta_days=float(data_cfg.get("min_delta_days", 0.0)),
+                max_delta_days=float(data_cfg.get("max_delta_days", 3650.0)),
+                allow_same_event=bool(data_cfg.get("allow_same_event", False)),
+                weights_only=weights_only,
+            )
+            collate_fn = collate_longitudinal_pairs
+        else:
+            raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject' or 'pair'.")
+
+        total_items = sum(len(ds) for ds in splits_ds.values())
+        if total_items > 0 and len(splits_ds["train"]) > 0:
+            backend = getattr(splits_ds["train"], "resolved_index_source", index_source)
+            logger.info(
+                "Loaded Tier-3 longitudinal dataset='%s' (mode=%s, index=%s) | "
+                "train=%d, val=%d, test=%d | strata=%s",
+                tier3_dataset,
+                mode,
+                backend,
+                len(splits_ds["train"]),
+                len(splits_ds["val"]),
+                len(splits_ds["test"]),
+                assignment.stratum_counts,
+            )
+            loaders: dict[str, DataLoader[Any]] = {}
+            for split_name, ds in splits_ds.items():
+                is_train = split_name == "train"
+                n_items = len(ds)
+                eff_bs = min(batch_size, n_items) if n_items > 0 else batch_size
+                loaders[split_name] = DataLoader(
+                    ds,
+                    batch_size=max(1, eff_bs),
+                    shuffle=(is_train and n_items > 0),
+                    num_workers=num_workers if n_items > 0 else 0,
+                    pin_memory=pin_memory,
+                    drop_last=(drop_last_train and is_train and n_items > eff_bs),
+                    collate_fn=collate_fn,
+                )
+            return loaders, assignment
+
+        logger.warning(
+            "Tier-3 directory %s contained 0 eligible '%s' samples (mode=%s).",
+            check_root,
+            modality,
+            mode,
+        )
+
+    # Legacy PreprocessedDirectoryDataset fallback (if configured and populated)
     preprocessed_root = Path(data_cfg.get("preprocessed_root", "data/preprocessed"))
-    datasets = data_cfg.get("datasets")  # e.g. ["1000_genomes"] or ["mimic_iv", "eicu"]
+    datasets_filter = data_cfg.get("datasets")
     genomic_window_size = int(data_cfg.get("genomic_window_size", 1024))
     ehr_max_events = int(data_cfg.get("ehr_max_events", 128))
 
-    ds = PreprocessedDirectoryDataset(
-        modality=modality,
-        preprocessed_root=preprocessed_root,
-        datasets=datasets,
-        genomic_window_size=genomic_window_size,
-        ehr_max_events=ehr_max_events,
-    )
-
-    if len(ds) > 0:
-        logger.info(
-            "Discovered %d preprocessed '%s' subject(s) in %s (datasets=%s)",
-            len(ds),
-            modality,
-            preprocessed_root,
-            datasets or "ALL",
+    if _HAS_LEGACY_PREPROCESSED and PreprocessedDirectoryDataset is not None and modality in {"gen", "im", "ehr"}:
+        legacy_ds = PreprocessedDirectoryDataset(
+            modality=modality,  # type: ignore[arg-type]
+            preprocessed_root=preprocessed_root,
+            datasets=datasets_filter,
+            genomic_window_size=genomic_window_size,
+            ehr_max_events=ehr_max_events,
         )
-        return ds
+        if len(legacy_ds) > 0:
+            logger.info(
+                "Loaded %d legacy preprocessed '%s' sample(s) from %s",
+                len(legacy_ds),
+                modality,
+                preprocessed_root,
+            )
+            train_loader = DataLoader(
+                legacy_ds,
+                batch_size=min(batch_size, len(legacy_ds)),
+                shuffle=True,
+                num_workers=num_workers,
+                pin_memory=pin_memory,
+                drop_last=(len(legacy_ds) > batch_size),
+            )
+            return {"train": train_loader}, None
 
     if bool(data_cfg.get("allow_synthetic_fallback", False)):
         n_syn = int(data_cfg.get("synthetic_num_samples", 32))
@@ -230,49 +402,264 @@ def build_dataset(
         grid_size = int(data_cfg.get("grid_size", 64))
         num_patches = max(8, (grid_size // patch_size) ** 3)
         logger.warning(
-            "No preprocessed subjects found in %s for modality='%s' (datasets=%s). "
+            "No Tier-3 or legacy preprocessed tensors found for modality='%s'. "
             "Using SyntheticSmokeDataset (%d samples) because allow_synthetic_fallback=true.",
-            preprocessed_root,
             modality,
-            datasets,
             n_syn,
         )
-        return SyntheticSmokeDataset(
+        syn_ds = SyntheticSmokeDataset(
             modality=modality,
             num_samples=n_syn,
             genomic_window_size=genomic_window_size,
             patch_dim=in_ch * (patch_size**3),
             num_patches=num_patches,
             ehr_max_events=ehr_max_events,
-            vocab_size=int(model_cfg.get("vocab_size", 4096)),
+            vocab_size=int(model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 4096)),
         )
+        syn_loader = DataLoader(
+            syn_ds,
+            batch_size=min(batch_size, len(syn_ds)),
+            shuffle=True,
+            num_workers=0,
+            pin_memory=pin_memory,
+            drop_last=(len(syn_ds) > batch_size),
+        )
+        return {"train": syn_loader}, None
 
+    target_desc = f"data/{tier3_dataset}/3_tensor" if tier3_dataset else str(preprocessed_root)
     raise FileNotFoundError(
-        f"No preprocessed subjects found under '{preprocessed_root}/{modality}' for datasets={datasets}. "
-        f"Run the cohort download.py & preprocess.py scripts first, or set "
-        f'"allow_synthetic_fallback": true in your config JSON to run a smoke test.'
+        f"No Tier-3 or preprocessed subjects found under '{target_desc}' for modality='{modality}'. "
+        "Run `2_preprocess.py` and `3_tensorize.py` first, or set "
+        '"allow_synthetic_fallback": true in your config JSON to run a smoke test.'
     )
 
 
+# ---------------------------------------------------------------------------
+# Payload Adapters: Tier-3 Collated Tensors -> JEPA `forward_jepa` Inputs
+# ---------------------------------------------------------------------------
+
+def _extract_modality_payload(modality: str, batch: dict[str, Any]) -> dict[str, Any]:
+    """
+    Unwrap packed payloads from `collate_longitudinal_subjects` (`batch["modalities"]`
+    or `batch["static"]`), `collate_longitudinal_pairs` (`context_by_modality`), or
+    return flat legacy/synthetic dicts unchanged.
+    """
+    candidates = ("ehr_tab", "ehr_txt") if modality == "ehr" else (modality,)
+
+    if "modalities" in batch and isinstance(batch["modalities"], dict):
+        for cand in candidates:
+            if cand in batch["modalities"]:
+                return batch["modalities"][cand]["data"]
+    if "static" in batch and isinstance(batch["static"], dict):
+        for cand in candidates:
+            if cand in batch["static"]:
+                return batch["static"][cand]["data"]
+    if "context_by_modality" in batch and isinstance(batch["context_by_modality"], dict):
+        for cand in candidates:
+            if cand in batch["context_by_modality"]:
+                return batch["context_by_modality"][cand]["data"]
+
+    return batch
+
+
+def _volume_to_patches(
+    volume: torch.Tensor,
+    patch_size: int,
+    in_channels: int,
+    max_patches: int | None = None,
+) -> torch.Tensor:
+    """
+    Convert Tier-3 `"volume"` tensors (`[N, C, D, H, W]` for 3D ADNI MRI or
+    `[N, C, 1, H, W]` / `[N, C, H, W]` for 2D MIMIC CXR) into `[N, N_patches, C * p^3]`
+    patch tokens expected by `ImagingJEPA.forward_jepa`.
+    """
+    if volume.ndim == 4:
+        volume = volume.unsqueeze(2)  # [N, C, H, W] -> [N, C, 1, H, W]
+    if volume.ndim != 5:
+        raise ValueError(f"Expected 4D or 5D imaging volume, got shape={tuple(volume.shape)}")
+
+    n_b, c, d, h, w = volume.shape
+    pd = 1 if d < patch_size else patch_size
+    ph = min(h, patch_size)
+    pw = min(w, patch_size)
+
+    # Trim spatial dimensions cleanly to multiples of (pd, ph, pw)
+    d_trim = max(pd, (d // pd) * pd)
+    h_trim = max(ph, (h // ph) * ph)
+    w_trim = max(pw, (w // pw) * pw)
+    vol = volume[:, :in_channels, :d_trim, :h_trim, :w_trim].float()
+
+    patches = (
+        vol.unfold(2, pd, pd)
+        .unfold(3, ph, ph)
+        .unfold(4, pw, pw)
+        .contiguous()
+        .view(n_b, vol.shape[1], -1, pd * ph * pw)
+        .permute(0, 2, 1, 3)
+        .reshape(n_b, -1, vol.shape[1] * pd * ph * pw)
+    )
+
+    target_patch_dim = in_channels * (patch_size**3)
+    if patches.shape[-1] < target_patch_dim:
+        # Repeat or zero-pad 2D slice patches (D=1) up to 3D patch_dim (C * p^3)
+        repeats = target_patch_dim // patches.shape[-1]
+        if repeats > 1 and repeats * patches.shape[-1] == target_patch_dim:
+            patches = patches.repeat(1, 1, repeats)
+        else:
+            patches = F.pad(patches, (0, target_patch_dim - patches.shape[-1]))
+    elif patches.shape[-1] > target_patch_dim:
+        patches = patches[:, :, :target_patch_dim]
+
+    if max_patches is not None and patches.shape[1] > max_patches:
+        stride = max(1, patches.shape[1] // max_patches)
+        patches = patches[:, ::stride, :][:, :max_patches, :]
+
+    return patches
+
+
+def _binned_tab_to_event_sequences(
+    values: torch.Tensor,
+    obs_mask: torch.Tensor,
+    step_days: torch.Tensor | None,
+    max_events: int,
+    vocab_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    Unpack Tier-3 MIMIC `ehr_tab` binned matrices (`values [N, T, F]`, `obs_mask [N, T, F]`)
+    into flat `(code_ids [N, L], values [N, L], timestamps_hours [N, L])` for `EHRJEPA`.
+    """
+    n_b, t_steps, n_feat = values.shape
+    device = values.device
+
+    code_ids = torch.zeros((n_b, max_events), dtype=torch.long, device=device)
+    flat_vals = torch.zeros((n_b, max_events), dtype=torch.float32, device=device)
+    timestamps = torch.zeros((n_b, max_events), dtype=torch.float32, device=device)
+
+    for b in range(n_b):
+        t_idx, f_idx = torch.nonzero(obs_mask[b], as_tuple=True)
+        if t_idx.numel() == 0:
+            # Ensure at least 1 valid dummy event so attention pooling never divides by 0
+            code_ids[b, 0] = 1
+            continue
+        if t_idx.numel() > max_events:
+            t_idx = t_idx[-max_events:]
+            f_idx = f_idx[-max_events:]
+        k = t_idx.numel()
+        # Feature IDs shifted by +1 (reserve 0 for padding) and clamped into vocab_size
+        code_ids[b, :k] = (f_idx + 1).clamp(min=1, max=max(1, vocab_size - 1))
+        flat_vals[b, :k] = values[b, t_idx, f_idx].float()
+        if step_days is not None:
+            t_days = step_days[b, t_idx].float()
+            timestamps[b, :k] = (t_days - t_days[0]) * 24.0
+        else:
+            timestamps[b, :k] = t_idx.float()
+
+    return code_ids, flat_vals, timestamps
+
+
 def forward_modality_batch(
-    modality: ModalityCode,
+    modality: str,
     model: torch.nn.Module,
     batch: dict[str, Any],
     device: torch.device,
     mask_ratio: float,
-):
-    """Route a batch dictionary to the matching JEPA `forward_jepa` signature."""
+    model_cfg: dict[str, Any],
+    data_cfg: dict[str, Any],
+) -> Any:
+    """Route Tier-3 collated or legacy batches into the matching JEPA `forward_jepa` signature."""
+    payload = _extract_modality_payload(modality, batch)
+
     if modality == "gen":
-        pos = batch["positions"].to(device, non_blocking=True)
-        dos = batch["dosages"].to(device, non_blocking=True)
+        pos = payload["positions"].to(device, non_blocking=True)
+        dos = payload["dosages"].to(device, non_blocking=True).float()
         return model.forward_jepa(pos, dos, mask_ratio=mask_ratio)  # type: ignore[operator]
+
     if modality == "im":
-        patches = batch["patches"].to(device, non_blocking=True)
+        if "patches" in payload:
+            patches = payload["patches"].to(device, non_blocking=True).float()
+        elif "volume" in payload:
+            vol = payload["volume"].to(device, non_blocking=True)
+            patches = _volume_to_patches(
+                vol,
+                patch_size=int(model_cfg.get("patch_size", 16)),
+                in_channels=int(model_cfg.get("in_channels", 1)),
+                max_patches=int(data_cfg["max_patches"]) if data_cfg.get("max_patches") else 512,
+            )
+        else:
+            raise KeyError(f"Imaging payload missing 'volume' or 'patches'; keys={list(payload.keys())}")
         return model.forward_jepa(patches, mask_ratio=mask_ratio)  # type: ignore[operator]
-    codes = batch["code_ids"].to(device, non_blocking=True)
-    vals = batch["values"].to(device, non_blocking=True)
-    times = batch["timestamps"].to(device, non_blocking=True)
+
+    # EHR modalities: ehr_txt, ehr_tab, or legacy ehr
+    vocab_size = int(model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 4096))
+    max_events = int(data_cfg.get("ehr_max_events", 256))
+
+    if "code_ids" in payload:
+        codes = payload["code_ids"].to(device, non_blocking=True).clamp(0, vocab_size - 1)
+        vals = payload["values"].to(device, non_blocking=True).float()
+        times = payload["timestamps"].to(device, non_blocking=True).float()
+    elif "input_ids" in payload:
+        codes = payload["input_ids"].to(device, non_blocking=True)[:, :max_events].clamp(0, vocab_size - 1)
+        attn = payload.get("attention_mask")
+        vals = (
+            attn.to(device, non_blocking=True)[:, : codes.shape[1]].float()
+            if isinstance(attn, torch.Tensor)
+            else (codes > 0).float()
+        )
+        seq_pos = torch.arange(codes.shape[1], device=device, dtype=torch.float32)
+        times = seq_pos.unsqueeze(0).expand(codes.shape[0], -1)
+    elif "values" in payload and "obs_mask" in payload:
+        v_mat = payload["values"].to(device, non_blocking=True)
+        m_mat = payload["obs_mask"].to(device, non_blocking=True)
+        s_days = payload.get("step_days_from_t0")
+        s_days_dev = s_days.to(device, non_blocking=True) if isinstance(s_days, torch.Tensor) else None
+        codes, vals, times = _binned_tab_to_event_sequences(
+            v_mat, m_mat, s_days_dev, max_events=max_events, vocab_size=vocab_size
+        )
+    else:
+        raise KeyError(
+            f"Unsupported EHR payload keys={list(payload.keys())}; expected "
+            "('input_ids'), ('values', 'obs_mask'), or ('code_ids', 'values', 'timestamps')."
+        )
+
     return model.forward_jepa(codes, vals, times, forecast_horizon_ratio=mask_ratio)  # type: ignore[operator]
+
+
+@torch.no_grad()
+def evaluate_loader(
+    modality: str,
+    model: torch.nn.Module,
+    val_loader: DataLoader[Any] | None,
+    device: torch.device,
+    mask_ratio: float,
+    use_amp: bool,
+    amp_dtype: torch.dtype,
+    model_cfg: dict[str, Any],
+    data_cfg: dict[str, Any],
+) -> float | None:
+    """Compute mean JEPA validation loss on held-out subjects when `val_loader` is non-empty."""
+    if val_loader is None or len(val_loader.dataset) == 0:  # type: ignore[arg-type]
+        return None
+
+    model.eval()
+    loss_sum = 0.0
+    n_batches = 0
+    for batch in val_loader:
+        amp_ctx = (
+            torch.autocast(device_type="cuda", dtype=amp_dtype)
+            if use_amp
+            else nullcontext()
+        )
+        with amp_ctx:
+            try:
+                out = forward_modality_batch(
+                    modality, model, batch, device, mask_ratio, model_cfg, data_cfg
+                )
+            except KeyError:
+                continue
+        loss_sum += float(out.loss.detach().cpu().item())
+        n_batches += 1
+
+    return (loss_sum / n_batches) if n_batches > 0 else None
 
 
 def train_from_config(config_path: Path) -> Path:
@@ -281,36 +668,45 @@ def train_from_config(config_path: Path) -> Path:
         raise FileNotFoundError(f"Config file not found: {config_path}")
 
     cfg: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
-    experiment_name = config_path.stem  # e.g. "example1.json" -> "example1"
+    experiment_name = str(cfg.get("experiment_name") or config_path.stem)
 
     model_cfg: dict[str, Any] = cfg.get("model", {})
     data_cfg: dict[str, Any] = cfg.get("data", {})
-    train_cfg: dict[str, Any] = cfg.get("training", {})
+    train_cfg: dict[str, Any] = cfg.get("training", cfg.get("optim", {}))
     mlflow_cfg: dict[str, Any] = cfg.get("mlflow", {})
 
-    modality: ModalityCode = model_cfg.get("modality", "gen")
-    output_dir = Path(train_cfg.get("output_dir", f"checkpoints/{experiment_name}"))
+    modality = str(model_cfg.get("modality") or (data_cfg.get("modalities") or ["gen"])[0])
+    if modality not in VALID_TRAINER_MODALITIES:
+        raise ValueError(
+            f"Invalid modality {modality!r}; expected one of {sorted(VALID_TRAINER_MODALITIES)}."
+        )
+
+    output_dir = Path(train_cfg.get("output_dir", f"checkpoints/{config_path.stem}"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
     logger = setup_logger(output_dir / "train.log")
     logger.info("Loaded config '%s' -> experiment='%s'", config_path, experiment_name)
 
-    seed = int(train_cfg.get("seed", 42))
+    seed = int(train_cfg.get("seed", cfg.get("seed", 42)))
     seed_everything(seed)
     device = resolve_device(str(train_cfg.get("device", "auto")))
     logger.info("Using device: %s | Modality: %s", device, modality)
 
-    dataset = build_dataset(modality, data_cfg, model_cfg, logger)
-    batch_size = int(train_cfg.get("batch_size", 8))
-    num_workers = int(train_cfg.get("num_workers", 0))
-    loader = DataLoader(
-        dataset,
-        batch_size=min(batch_size, len(dataset)),
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=(device.type == "cuda"),
-        drop_last=(len(dataset) > batch_size),
+    loaders, split_assignment = build_dataloaders(
+        modality=modality,
+        data_cfg=data_cfg,
+        model_cfg=model_cfg,
+        train_cfg=train_cfg,
+        seed=seed,
+        device=device,
+        logger=logger,
     )
+    train_loader = loaders["train"]
+    val_loader = loaders.get("val")
+
+    if split_assignment is not None:
+        split_snapshot = output_dir / f"splits_seed{seed}.json"
+        split_assignment.save_json(split_snapshot)
 
     model = build_model(modality, model_cfg).to(device)
     trainable_params = [p for p in model.parameters() if p.requires_grad]
@@ -321,22 +717,25 @@ def train_from_config(config_path: Path) -> Path:
     weight_decay = float(train_cfg.get("weight_decay", 1e-2))
     epochs = int(train_cfg.get("epochs", 5))
     grad_clip = float(train_cfg.get("grad_clip_norm", 1.0))
-    base_ema = float(train_cfg.get("ema_momentum", 0.996))
+    base_ema = float(train_cfg.get("ema_momentum", model_cfg.get("jepa_ema", 0.996)))
     mask_ratio = float(train_cfg.get("mask_ratio", 0.25))
     log_every = max(1, int(train_cfg.get("log_every_steps", 5)))
     save_every = max(1, int(train_cfg.get("save_every_epochs", 1)))
+
     use_amp = bool(train_cfg.get("amp", True)) and (device.type == "cuda")
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+    # GradScaler is only required for fp16; bf16 does not use loss scaling
+    use_scaler = use_amp and (amp_dtype == torch.float16)
 
     optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=weight_decay)
-    total_steps = max(1, epochs * len(loader))
+    total_steps = max(1, epochs * len(train_loader))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_steps, eta_min=lr * 0.05)
     scaler = (
-        torch.amp.GradScaler("cuda", enabled=use_amp)
+        torch.amp.GradScaler("cuda", enabled=use_scaler)
         if hasattr(torch.amp, "GradScaler")
-        else torch.cuda.amp.GradScaler(enabled=use_amp)
+        else torch.cuda.amp.GradScaler(enabled=use_scaler)
     )
 
-    # Optional MLflow setup: experiment name is strictly derived from config_path.stem
     mlflow_enabled = bool(mlflow_cfg.get("enabled", True))
     use_mlflow = False
     if mlflow_enabled:
@@ -360,7 +759,11 @@ def train_from_config(config_path: Path) -> Path:
     else:
         logger.info("MLflow logging disabled via config (`mlflow.enabled = false`).")
 
-    run_name = mlflow_cfg.get("run_name") or f"{modality}-{time.strftime('%Y%m%d-%H%M%S')}"
+    run_name = (
+        mlflow_cfg.get("run_name")
+        or cfg.get("run_name")
+        or f"{modality}-{time.strftime('%Y%m%d-%H%M%S')}"
+    )
     run_ctx = mlflow.start_run(run_name=run_name) if use_mlflow else nullcontext()
 
     global_step = 0
@@ -370,9 +773,13 @@ def train_from_config(config_path: Path) -> Path:
     with run_ctx:
         if use_mlflow:
             mlflow.log_params(flatten_config(cfg))
+            mlflow.log_param("model_arch", model.__class__.__name__)
+            mlflow.log_param("modalities", modality)
             mlflow.log_param("num_trainable_params", num_trainable)
             mlflow.log_param("resolved_device", str(device))
-            mlflow.log_param("dataset_size", len(dataset))
+            mlflow.log_param("train_size", len(train_loader.dataset))  # type: ignore[arg-type]
+            if val_loader is not None:
+                mlflow.log_param("val_size", len(val_loader.dataset))  # type: ignore[arg-type]
             mlflow.log_artifact(str(config_path))
 
         for epoch in range(1, epochs + 1):
@@ -381,19 +788,27 @@ def train_from_config(config_path: Path) -> Path:
             epoch_batches = 0
             t0 = time.time()
 
-            for batch in loader:
-                global_step += 1
+            for batch in train_loader:
                 optimizer.zero_grad(set_to_none=True)
 
                 amp_ctx = (
-                    torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+                    torch.autocast(device_type="cuda", dtype=amp_dtype)
                     if use_amp
                     else nullcontext()
                 )
                 with amp_ctx:
-                    out = forward_modality_batch(modality, model, batch, device=device, mask_ratio=mask_ratio)
+                    out = forward_modality_batch(
+                        modality,
+                        model,
+                        batch,
+                        device=device,
+                        mask_ratio=mask_ratio,
+                        model_cfg=model_cfg,
+                        data_cfg=data_cfg,
+                    )
                     loss = out.loss
 
+                global_step += 1
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
                 grad_norm = float(torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=grad_clip).item())
@@ -405,7 +820,8 @@ def train_from_config(config_path: Path) -> Path:
                 model.step_ema(momentum=ema_m)  # type: ignore[operator]
 
                 loss_val = float(loss.detach().cpu().item())
-                emb_std = float(out.pooled_embedding.detach().std(dim=0).mean().cpu().item())
+                emb = out.pooled_embedding.detach()
+                emb_std = float(emb.std(dim=0).mean().cpu().item()) if emb.shape[0] > 1 else 0.0
                 cur_lr = float(scheduler.get_last_lr()[0])
 
                 epoch_loss_sum += loss_val
@@ -436,22 +852,49 @@ def train_from_config(config_path: Path) -> Path:
                         )
 
             mean_epoch_loss = epoch_loss_sum / max(1, epoch_batches)
-            elapsed = time.time() - t0
-            logger.info(
-                "==> Epoch %d/%d complete in %.1fs | mean_loss=%.5f",
-                epoch,
-                epochs,
-                elapsed,
-                mean_epoch_loss,
+            val_loss = evaluate_loader(
+                modality=modality,
+                model=model,
+                val_loader=val_loader,
+                device=device,
+                mask_ratio=mask_ratio,
+                use_amp=use_amp,
+                amp_dtype=amp_dtype,
+                model_cfg=model_cfg,
+                data_cfg=data_cfg,
             )
-            if use_mlflow:
-                mlflow.log_metrics(
-                    {"epoch_loss": mean_epoch_loss, "epoch_seconds": elapsed},
-                    step=epoch,
+            elapsed = time.time() - t0
+
+            if val_loss is not None:
+                logger.info(
+                    "==> Epoch %d/%d complete in %.1fs | train_loss=%.5f | val_loss=%.5f",
+                    epoch,
+                    epochs,
+                    elapsed,
+                    mean_epoch_loss,
+                    val_loss,
+                )
+            else:
+                logger.info(
+                    "==> Epoch %d/%d complete in %.1fs | mean_loss=%.5f",
+                    epoch,
+                    epochs,
+                    elapsed,
+                    mean_epoch_loss,
                 )
 
-            if mean_epoch_loss < best_loss:
-                best_loss = mean_epoch_loss
+            if use_mlflow:
+                epoch_metrics: dict[str, float] = {
+                    "epoch_loss": mean_epoch_loss,
+                    "epoch_seconds": elapsed,
+                }
+                if val_loss is not None:
+                    epoch_metrics["val_loss"] = val_loss
+                mlflow.log_metrics(epoch_metrics, step=epoch)
+
+            tracked_loss = val_loss if val_loss is not None else mean_epoch_loss
+            if tracked_loss < best_loss:
+                best_loss = tracked_loss
                 save_checkpoint(model, output_dir / "model_best")
 
             if epoch % save_every == 0 or epoch == epochs:

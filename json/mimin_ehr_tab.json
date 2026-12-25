@@ -1,0 +1,31 @@
+{
+  "model": {
+    "modality": "ehr_tab",
+    "vocab_size": 512,
+    "embed_dim": 256,
+    "num_heads": 4,
+    "depth": 4
+  },
+  "data": {
+    "dataset": "mimic",
+    "mode": "subject",
+    "index_source": "auto",
+    "ratios": [0.8, 0.1, 0.1],
+    "split_file": "data/mimic/3_tensor/splits_seed42.json",
+    "ehr_max_events": 256,
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 8,
+    "num_workers": 2,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 20,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996
+  },
+  "mlflow": {
+    "enabled": true
+  }
+}

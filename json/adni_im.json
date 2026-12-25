@@ -1,0 +1,32 @@
+{
+  "model": {
+    "modality": "im",
+    "in_channels": 1,
+    "patch_size": 16,
+    "embed_dim": 256,
+    "num_heads": 4,
+    "depth": 4
+  },
+  "data": {
+    "dataset": "adni",
+    "mode": "subject",
+    "index_source": "auto",
+    "ratios": [0.8, 0.1, 0.1],
+    "split_file": "data/adni/3_tensor/splits_seed42.json",
+    "max_patches": 512,
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 2,
+    "num_workers": 2,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 10,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996
+  },
+  "mlflow": {
+    "enabled": true
+  }
+}
