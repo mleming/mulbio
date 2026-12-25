@@ -1,27 +1,49 @@
 # ==============================================================================
-# Dataset Payloads (track only pipeline scripts & docs under data/)
+# Python, Virtual Environments & Build Artifacts
 # ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# 1. Numbered tier directories across all datasets: data/<dataset>/{1_raw,2_preprocessed,3_tensor}/
-/data/*/1_raw/
-/data/*/2_preprocessed/
-/data/*/3_tensor/
+# ==============================================================================
+# Dataset Tier Directories — Ignore EVERY file & script inside 1_raw, 2_preprocessed, 3_tensor
+# ==============================================================================
+/data/**/1_raw/
+/data/**/1_raw/**
+/data/**/2_preprocessed/
+/data/**/2_preprocessed/**
+/data/**/3_tensor/
+/data/**/3_tensor/**
 
-# Legacy unnumbered tier paths (safeguard if an older script creates them)
-/data/*/raw/
-/data/*/preprocessed/
-/data/*/tensor/
-/data/raw/
-/data/preprocessed/
-/data/tensors/
-/data/tensor/
+# Legacy unnumbered tier directories (if created by older scripts)
+/data/**/raw/
+/data/**/raw/**
+/data/**/preprocessed/
+/data/**/preprocessed/**
+/data/**/tensor/
+/data/**/tensor/**
+/data/**/tensors/
+/data/**/tensors/**
 
 # Atomic staging & temporary scratch folders/files
 .tmp_*
 .scratch_*
 *.part
 
-# Local MLflow & Cloud Run credential scratch files / generated Pages payload
+# ==============================================================================
+# Local Credentials, MLflow Scratch & Generated GitHub Pages Artifacts
+# ==============================================================================
+.env
+.env.*
 .env_mlflow
 *.env.yaml
 .mlflow_cloudrun_env.yaml
@@ -29,8 +51,11 @@ mlflow.db*
 mlruns/
 mlartifacts/
 /web/experiments/runs.json
+/web/api/
 
-# 2. Biomedical, archive & tensor file-extension failsafes anywhere in the repo
+# ==============================================================================
+# Biomedical, Archive & Tensor Extension Failsafes (Anywhere in Repo)
+# ==============================================================================
 *.pt
 *.pth
 *.safetensors
