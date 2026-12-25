@@ -2,12 +2,15 @@
 # Dataset Payloads (track only pipeline scripts & docs under data/)
 # ==============================================================================
 
-# 1. Tier directories across all datasets: data/<dataset>/{raw,preprocessed,tensor}/
+# 1. Numbered tier directories across all datasets: data/<dataset>/{1_raw,2_preprocessed,3_tensor}/
+/data/*/1_raw/
+/data/*/2_preprocessed/
+/data/*/3_tensor/
+
+# Legacy unnumbered tier paths (safeguard if an older script creates them)
 /data/*/raw/
 /data/*/preprocessed/
 /data/*/tensor/
-
-# Legacy tier paths (safe guard if an older script creates them)
 /data/raw/
 /data/preprocessed/
 /data/tensors/
@@ -17,6 +20,15 @@
 .tmp_*
 .scratch_*
 *.part
+
+# Local MLflow & Cloud Run credential scratch files / generated Pages payload
+.env_mlflow
+*.env.yaml
+.mlflow_cloudrun_env.yaml
+mlflow.db*
+mlruns/
+mlartifacts/
+/web/experiments/runs.json
 
 # 2. Biomedical, archive & tensor file-extension failsafes anywhere in the repo
 *.pt

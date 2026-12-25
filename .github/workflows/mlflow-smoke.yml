@@ -1,56 +1,50 @@
-# ==============================================================================
-# Dataset Payloads (track only pipeline scripts & docs under data/)
-# ==============================================================================
+name: MLflow Tracking Smoke Test
 
-# 1. Tier directories across all datasets: data/<dataset>/{raw,preprocessed,tensor}/
-/data/*/raw/
-/data/*/preprocessed/
-/data/*/tensor/
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/mlflow-smoke.yml"
+      - "mlflow_server/**"
 
-# Legacy tier paths (safe guard if an older script creates them)
-/data/raw/
-/data/preprocessed/
-/data/tensors/
-/data/tensor/
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-# Atomic staging & temporary scratch folders/files
-.tmp_*
-.scratch_*
-*.part
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-# 2. Biomedical, archive & tensor file-extension failsafes anywhere in the repo
-*.pt
-*.pth
-*.safetensors
-*.ckpt
-*.onnx
-*.nii
-*.nii.gz
-*.dcm
-*.ima
-*.mgh
-*.mgz
-*.vcf
-*.vcf.gz
-*.vcf.gz.tbi
-*.bcf
-*.csi
-*.bed
-*.bim
-*.fam
-*.zarr/
-*.zarr.tar
-*.parquet
-*.feather
-*.arrow
-*.h5
-*.hdf5
-*.csv.gz
-*.tsv.gz
-*.zip
-*.tar
-*.tar.gz
-*.tgz
-*.7z
-*.log
-nohup.out
+      - name: Install lightweight MLflow client
+        run: pip install --no-cache-dir "mlflow-skinny>=2.20,<3.0"
+
+      - name: Verify Cloud Run MLflow connection and run logging
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+        run: |
+          python3 - << 'PY'
+          import os
+          import mlflow
+
+          uri = os.environ.get("MLFLOW_TRACKING_URI", "").strip()
+          if not uri:
+              raise RuntimeError(
+                  "MLFLOW_TRACKING_URI repository secret is empty. "
+                  "Add MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME, and MLFLOW_TRACKING_PASSWORD "
+                  "under GitHub Settings -> Secrets and variables -> Actions."
+              )
+
+          mlflow.set_tracking_uri(uri)
+          mlflow.set_experiment("mulbio-ci-smoke")
+          with mlflow.start_run(run_name="github-actions-smoke") as run:
+              mlflow.set_tag("private", "true")
+              mlflow.set_tag("git.commit", os.environ.get("GITHUB_SHA", "")[:12])
+              mlflow.log_param("source", "github-actions")
+              mlflow.log_metric("smoke_ok", 1.0)
+              print(f"Successfully logged CI smoke run {run.info.run_id} to {uri}")
+          PY
