@@ -430,3 +430,59 @@ def build_tensor_manifest(dataset: str) -> Path:
             writer.writeheader()
             writer.writerows(rows)
         return csv_path
+
+
+def rebase_subject_t0_if_earlier(
+    dataset: str,
+    tier: TierName,
+    subject_id: str,
+    candidate_t0_iso: str,
+) -> str:
+    """
+    If `candidate_t0_iso` predates the `t0_iso` recorded in `subject_timeline.json`,
+    shift existing temporally prefixed filenames across `{im, ehr_txt, ehr_tab, gen}`
+    to stay consistent with the new earlier `t0_iso`.
+    """
+    existing_tl = read_subject_timeline(dataset, tier, subject_id)
+    if not existing_tl or not isinstance(existing_tl.get("t0_iso"), str):
+        return candidate_t0_iso
+
+    old_t0_iso = str(existing_tl["t0_iso"])
+    if parse_iso_timestamp(candidate_t0_iso) >= parse_iso_timestamp(old_t0_iso):
+        return old_t0_iso
+
+    subj_root = get_subject_root(dataset, tier, subject_id)
+    for mod in VALID_MODALITIES:
+        mod_dir = subj_root / mod
+        if not mod_dir.is_dir():
+            continue
+        for fpath in sorted(mod_dir.iterdir()):
+            if not fpath.is_file() or fpath.name.startswith("."):
+                continue
+            m = TEMPORAL_PREFIX_RE.match(fpath.name)
+            if not m:
+                continue
+            raw_d = m.group("date")
+            include_hm = "T" in raw_d
+            acq_iso = (
+                f"{raw_d[:10]}T{raw_d[11:13]}:{raw_d[13:15]}:00"
+                if include_hm and len(raw_d) == 15
+                else raw_d
+            )
+            tail = m.group("desc")
+            if tail.endswith(".nii.gz"):
+                desc, ext = tail[:-7], ".nii.gz"
+            else:
+                p_tail = Path(tail)
+                desc, ext = p_tail.stem, p_tail.suffix
+            new_name = format_temporal_filename(
+                acq_iso=acq_iso,
+                t0_iso=candidate_t0_iso,
+                descriptor=desc,
+                ext=ext,
+                include_time_hm=include_hm,
+            )
+            if new_name != fpath.name:
+                fpath.replace(mod_dir / new_name)
+
+    return candidate_t0_iso

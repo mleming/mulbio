@@ -45,7 +45,7 @@ from data.utils import (
     write_subject_timeline,
 )
 
-DATASET_NAME = "mimic"
+DATASET_NAME = "mimic_iv"
 MIMIC_MODALITIES = ("ehr_txt", "ehr_tab", "im")
 NOTE_CATEGORY_TO_ID = {"discharge": 0, "radiology": 1, "ecg": 2}
 CXR_VIEW_TO_ID = {"PA": 0, "AP": 1, "LATERAL": 2, "LL": 2, "UNK": 3}

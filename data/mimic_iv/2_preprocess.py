@@ -49,7 +49,7 @@ from data.utils import (
     write_subject_timeline,
 )
 
-DATASET_NAME = "mimic"
+DATASET_NAME = "mimic_iv"
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
 MIMIC_MODALITIES = ("ehr_txt", "ehr_tab", "im")
 
