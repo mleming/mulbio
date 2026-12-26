@@ -1,34 +1,45 @@
 #!/usr/bin/env python3
 """
-data/mimic/2_preprocess.py
+data/mimic_iv/2_preprocess.py
 
 Step 2 (1_raw -> 2_preprocessed):
-Streams MIMIC-IV (`hosp/`, `icu/`), MIMIC-IV-Note (`note/`), and optional linked
-MIMIC-CXR-JPG / MIMIC-IV-ECG (`machine_measurements.csv`) tables from
-`data/mimic/1_raw/`, mapping everything cleanly into the canonical MulBio
-modalities (`ehr_txt`, `ehr_tab`, `im`) anchored on `subject_timeline.json`:
+Memory-bounded, single-pass external-spill preprocessor for full MIMIC-IV
+(~365k subjects, 400M+ lab/ICU rows), MIMIC-IV-Note, MIMIC-CXR-JPG, and
+MIMIC-IV-ECG (`machine_measurements.csv`).
 
-  - `ehr_txt`: discharge summaries, radiology reports, + optional ECG report text
-  - `ehr_tab`: hospital labs, ICU vitals, + optional ECG quantitative intervals/axes
-  - `im`     : MIMIC-CXR-JPG chest radiographs (when present in `1_raw/`)
+Architecture:
+  - Pass 1 (Streaming & Hash-Bucket Spill): Streams `.csv.gz` / `.csv` tables
+    (accelerated via `pigz -dc` or `gzip -dc` subprocess pipes when available),
+    logs heartbeat telemetry + RSS memory every `--log-every-rows` (default 5M),
+    updates per-subject `earliest_iso` (`t0_iso`) and Welford feature stats in
+    O(N_subjects + N_items) RAM, and spills records into `num_buckets` (256)
+    partition files on disk.
+  - Pass 2 (Bucket-by-Bucket Atomic Commit): Loads one bucket (~1,400 subjects)
+    at a time into RAM, sorts timestamps, computes exact `days_from_t0`, writes
+    Tier-2 `ehr_txt`, `ehr_tab`, `im`, and `subject_timeline.json` atomically,
+    and unlinks the processed spill bucket immediately to reclaim disk space.
 
 Run from repo root:
-    python3 -m data.mimic.2_preprocess --max-subjects 50 --dry-run
-    python3 -m data.mimic.2_preprocess --modalities ehr_txt ehr_tab --max-subjects 500
+    python3 -m data.mimic_iv.2_preprocess --max-subjects 50 --dry-run
+    python3 -m data.mimic_iv.2_preprocess --max-subjects 0
 """
 from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import gzip
+import hashlib
 import json
 import math
 from pathlib import Path
 import re
+import resource
 import shutil
+import subprocess
 import sys
+import time
 from typing import Any, Iterator, TextIO
 
 if __package__ in (None, ""):
@@ -53,6 +64,10 @@ DATASET_NAME = "mimic_iv"
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
 MIMIC_MODALITIES = ("ehr_txt", "ehr_tab", "im")
 
+MOD_BIT_TXT = 1
+MOD_BIT_TAB = 2
+MOD_BIT_IM = 4
+
 # Quantitative columns in MIMIC-IV-ECG `machine_measurements.csv` folded into `ehr_tab`
 ECG_NUMERIC_COLS: tuple[tuple[str, str, str], ...] = (
     ("rr_interval", "ECG RR Interval", "msec"),
@@ -65,8 +80,25 @@ ECG_NUMERIC_COLS: tuple[tuple[str, str, str], ...] = (
     ("qrs_axis", "ECG QRS Axis", "deg"),
     ("t_axis", "ECG T-Wave Axis", "deg"),
 )
-# Sentinel values used by ECG carts when an axis/interval cannot be measured
 ECG_SENTINEL_ABS_MAX = 25000.0
+
+_DECOMPRESS_BIN: str | None = shutil.which("pigz") or shutil.which("gzip")
+
+
+def current_rss_mb() -> float:
+    """Return current resident set size (RSS) in MiB on Linux/macOS."""
+    try:
+        status = Path("/proc/self/status")
+        if status.is_file():
+            for line in status.read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    kb = float(line.split()[1])
+                    return kb / 1024.0
+    except OSError:
+        pass
+    ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Linux reports ru_maxrss in KiB; macOS reports bytes
+    return (ru / (1024.0 * 1024.0)) if sys.platform == "darwin" else (ru / 1024.0)
 
 
 @dataclass
@@ -92,8 +124,10 @@ class RunningMoments:
         return val if val > 1e-6 else 1.0
 
 
-@dataclass
+@dataclass(slots=True)
 class SubjectMeta:
+    """Compact slots dataclass (~88 bytes/subject -> ~32 MB for 365k subjects)."""
+
     gender: str = "U"
     anchor_age: int | None = None
     anchor_year: int | None = None
@@ -101,17 +135,107 @@ class SubjectMeta:
     dod_iso: str | None = None
     deathtime_iso: str | None = None
     earliest_iso: str | None = None
-    modalities: set[str] = field(default_factory=set)
+    mod_mask: int = 0
 
     def observe_time(self, iso_str: str | None) -> None:
+        """
+        Compare normalized ISO strings (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`).
+        Fixed-width zero-padded ISO-8601 compares identically lexicographically
+        except when mixing date-only (`YYYY-MM-DD`) and datetime on the same day,
+        where `YYYY-MM-DD` (00:00:00) is <= `YYYY-MM-DDTHH:MM:SS` in both ASCII and time.
+        """
         if not iso_str:
             return
-        if self.earliest_iso is None or parse_iso_timestamp(iso_str) < parse_iso_timestamp(self.earliest_iso):
+        if self.earliest_iso is None or iso_str < self.earliest_iso:
             self.earliest_iso = iso_str
+
+    def modalities_set(self) -> set[str]:
+        out: set[str] = set()
+        if self.mod_mask & MOD_BIT_TXT:
+            out.add("ehr_txt")
+        if self.mod_mask & MOD_BIT_TAB:
+            out.add("ehr_tab")
+        if self.mod_mask & MOD_BIT_IM:
+            out.add("im")
+        return out
+
+
+class HashBucketSpiller:
+    """
+    Manages `num_buckets` buffered disk-spill partitions for `ehr_tab`, `ehr_txt`,
+    and `im` so 300M+ rows stream straight to disk with flat RAM.
+    """
+
+    def __init__(self, spill_dir: Path, num_buckets: int = 256) -> None:
+        self.spill_dir = spill_dir
+        self.num_buckets = num_buckets
+        if self.spill_dir.exists():
+            shutil.rmtree(self.spill_dir)
+        self.spill_dir.mkdir(parents=True, exist_ok=True)
+
+        self._tab_handles: dict[int, TextIO] = {}
+        self._txt_handles: dict[int, TextIO] = {}
+        self._im_handles: dict[int, TextIO] = {}
+
+    def bucket_for(self, sid: str) -> int:
+        # Deterministic fast hash mod num_buckets
+        h = hashlib.md5(sid.encode("ascii", errors="ignore"), usedforsecurity=False).digest()
+        return ((h[0] << 8) | h[1]) % self.num_buckets
+
+    def tab_path(self, b_idx: int) -> Path:
+        return self.spill_dir / f"tab_{b_idx:03d}.tsv"
+
+    def txt_path(self, b_idx: int) -> Path:
+        return self.spill_dir / f"txt_{b_idx:03d}.jsonl"
+
+    def im_path(self, b_idx: int) -> Path:
+        return self.spill_dir / f"im_{b_idx:03d}.jsonl"
+
+    def write_tab(
+        self, sid: str, enc_key: str, ts_iso: str, feat_key: str, val: float, uom: str, flag: str
+    ) -> None:
+        b = self.bucket_for(sid)
+        fh = self._tab_handles.get(b)
+        if fh is None:
+            fh = open(self.tab_path(b), "a", encoding="utf-8", buffering=256 * 1024)
+            self._tab_handles[b] = fh
+        clean_uom = uom.replace("\t", " ").replace("\n", " ")
+        clean_flag = flag.replace("\t", " ").replace("\n", " ")
+        fh.write(f"{sid}\t{enc_key}\t{ts_iso}\t{feat_key}\t{val:.6g}\t{clean_uom}\t{clean_flag}\n")
+
+    def write_txt(self, sid: str, record: dict[str, str]) -> None:
+        b = self.bucket_for(sid)
+        fh = self._txt_handles.get(b)
+        if fh is None:
+            fh = open(self.txt_path(b), "a", encoding="utf-8", buffering=256 * 1024)
+            self._txt_handles[b] = fh
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def write_im(self, sid: str, record: dict[str, str]) -> None:
+        b = self.bucket_for(sid)
+        fh = self._im_handles.get(b)
+        if fh is None:
+            fh = open(self.im_path(b), "a", encoding="utf-8", buffering=128 * 1024)
+            self._im_handles[b] = fh
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def close_all(self) -> None:
+        for mapping in (self._tab_handles, self._txt_handles, self._im_handles):
+            for fh in mapping.values():
+                try:
+                    fh.flush()
+                    fh.close()
+                except OSError:
+                    pass
+            mapping.clear()
+
+    def cleanup_dir(self) -> None:
+        self.close_all()
+        if self.spill_dir.exists():
+            shutil.rmtree(self.spill_dir, ignore_errors=True)
 
 
 def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
-    """Locate MIMIC-IV, Note, CXR-JPG, and ECG measurement CSVs anywhere under `1_raw/`."""
     exact_known = {
         "patients",
         "admissions",
@@ -122,7 +246,7 @@ def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
         "d_items",
         "discharge",
         "radiology",
-        "machine_measurements",  # MIMIC-IV-ECG structured intervals + machine report text
+        "machine_measurements",
     }
     found: dict[str, Path] = {}
     for p in sorted(raw_root.rglob("*")):
@@ -148,24 +272,79 @@ def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
     return found
 
 
-def open_csv_rows(path: Path) -> Iterator[dict[str, str]]:
-    fh: TextIO
-    if path.name.lower().endswith(".gz"):
-        fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
-    else:
-        fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
+def open_csv_reader(path: Path) -> Iterator[tuple[list[str], Iterator[list[str]]]]:
+    """
+    Context-safe fast CSV row reader yielding `(header_cols, row_lists_iterator)`.
+    Uses `csv.reader` (2.5x faster than `csv.DictReader` over 300M rows) and
+    offloads `.gz` decompression to `pigz -dc` / `gzip -dc` when available.
+    """
+    is_gz = path.name.lower().endswith(".gz")
+    proc: subprocess.Popen[str] | None = None
+    fh: TextIO | None = None
+
     try:
-        yield from csv.DictReader(fh)
+        if is_gz and _DECOMPRESS_BIN is not None:
+            proc = subprocess.Popen(
+                [_DECOMPRESS_BIN, "-dc", str(path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1024 * 1024,
+            )
+            assert proc.stdout is not None
+            reader = csv.reader(proc.stdout)
+        elif is_gz:
+            fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
+            reader = csv.reader(fh)
+        else:
+            fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
+            reader = csv.reader(fh)
+
+        header = next(reader, [])
+        yield header, reader
     finally:
-        fh.close()
+        if fh is not None:
+            fh.close()
+        if proc is not None:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait()
+
+
+def open_csv_dicts(path: Path) -> Iterator[dict[str, str]]:
+    """Convenience dict wrapper for small dimension tables (`patients`, `d_items`, etc.)."""
+    for header, rows in open_csv_reader(path):
+        if not header:
+            return
+        n_cols = len(header)
+        for r in rows:
+            if len(r) == n_cols:
+                yield dict(zip(header, r))
+            else:
+                yield {header[i]: (r[i] if i < len(r) else "") for i in range(n_cols)}
+
+
+_FAST_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?$")
 
 
 def normalize_mimic_ts(raw_ts: str | None) -> str | None:
+    """Fast-path ISO normalizer avoiding full `datetime.strptime` overhead on 400M rows."""
     if not raw_ts:
         return None
     s = raw_ts.strip()
     if not s:
         return None
+    if len(s) == 19 and s[10] == " " and _FAST_TS_RE.match(s):
+        if s[11:] == "00:00:00":
+            return f"{s[:10]}T00:00:00"
+        return f"{s[:10]}T{s[11:]}"
+    if len(s) == 10 and _FAST_TS_RE.match(s):
+        return s
+
     s = s.replace(" ", "T", 1)
     try:
         dt = parse_iso_timestamp(s)
@@ -208,13 +387,13 @@ def is_modality_complete(mod_dir: Path, ext: str) -> bool:
 def load_item_labels(tables: dict[str, Path]) -> dict[str, str]:
     labels: dict[str, str] = {f"ecg:{col}": desc for col, desc, _ in ECG_NUMERIC_COLS}
     if "d_labitems" in tables:
-        for row in open_csv_rows(tables["d_labitems"]):
+        for row in open_csv_dicts(tables["d_labitems"]):
             iid = (row.get("itemid") or "").strip()
             lbl = (row.get("label") or "").strip()
             if iid and lbl:
                 labels[f"lab:{iid}"] = lbl
     if "d_items" in tables:
-        for row in open_csv_rows(tables["d_items"]):
+        for row in open_csv_dicts(tables["d_items"]):
             iid = (row.get("itemid") or "").strip()
             lbl = (row.get("label") or "").strip()
             if iid and lbl:
@@ -226,7 +405,7 @@ def select_cohort_and_metadata(
     tables: dict[str, Path],
     requested_mods: set[str],
     allowed_subjects: set[str] | None,
-    max_subjects: int,
+    max_subjects: int | None,
     overwrite: bool,
     dataset: str,
 ) -> dict[str, SubjectMeta]:
@@ -238,83 +417,117 @@ def select_cohort_and_metadata(
         "im": "cxr_metadata" in tables,
     }
     active_check_mods = [m for m in requested_mods if mod_available.get(m, False)]
+    tier2_root = get_tier_dir(dataset, "2_preprocessed")
+    has_existing_tier2 = tier2_root.is_dir() and any(
+        p.is_dir() and not p.name.startswith(".") for p in tier2_root.iterdir()
+    )
 
     def _needs_work(sid: str) -> bool:
-        if overwrite or not active_check_mods:
+        if overwrite or not active_check_mods or not has_existing_tier2:
             return True
-        return any(
-            not is_modality_complete(get_subject_dir(dataset, "2_preprocessed", sid, m), mod_ext[m])  # type: ignore[arg-type]
-            for m in active_check_mods
-        )
+        subj_dir = tier2_root / sid
+        if not subj_dir.is_dir():
+            return True
+        return any(not is_modality_complete(subj_dir / m, mod_ext[m]) for m in active_check_mods)
 
     if "patients" in tables:
-        for row in open_csv_rows(tables["patients"]):
+        print(f"[COHORT] Scanning {tables['patients'].name} (RSS={current_rss_mb():.0f} MB)...")
+        for row in open_csv_dicts(tables["patients"]):
             sid = (row.get("subject_id") or "").strip()
             if not sid or (allowed_subjects is not None and sid not in allowed_subjects):
                 continue
             if not _needs_work(sid):
                 continue
+            age_s = (row.get("anchor_age") or "").strip()
+            yr_s = (row.get("anchor_year") or "").strip()
             cohort[sid] = SubjectMeta(
                 gender=(row.get("gender") or "U").strip() or "U",
-                anchor_age=int(row["anchor_age"]) if (row.get("anchor_age") or "").strip().isdigit() else None,
-                anchor_year=int(row["anchor_year"]) if (row.get("anchor_year") or "").strip().isdigit() else None,
+                anchor_age=int(age_s) if age_s.isdigit() else None,
+                anchor_year=int(yr_s) if yr_s.isdigit() else None,
                 anchor_year_group=(row.get("anchor_year_group") or "").strip(),
                 dod_iso=normalize_mimic_ts(row.get("dod")),
             )
-            if len(cohort) >= max_subjects:
+            if max_subjects is not None and len(cohort) >= max_subjects:
                 break
     else:
         for fallback_tbl in ("admissions", "cxr_metadata", "machine_measurements", "discharge", "radiology"):
-            if fallback_tbl not in tables or len(cohort) >= max_subjects:
+            if fallback_tbl not in tables:
                 continue
-            for row in open_csv_rows(tables[fallback_tbl]):
+            if max_subjects is not None and len(cohort) >= max_subjects:
+                break
+            for row in open_csv_dicts(tables[fallback_tbl]):
                 sid = (row.get("subject_id") or "").strip()
                 if not sid or sid in cohort or (allowed_subjects is not None and sid not in allowed_subjects):
                     continue
                 if not _needs_work(sid):
                     continue
                 cohort[sid] = SubjectMeta()
-                if len(cohort) >= max_subjects:
+                if max_subjects is not None and len(cohort) >= max_subjects:
                     break
 
     if "admissions" in tables and cohort:
-        for row in open_csv_rows(tables["admissions"]):
-            sid = (row.get("subject_id") or "").strip()
-            if sid not in cohort:
-                continue
-            meta = cohort[sid]
-            meta.observe_time(normalize_mimic_ts(row.get("admittime")))
-            death_iso = normalize_mimic_ts(row.get("deathtime"))
-            if death_iso and (
-                meta.deathtime_iso is None
-                or parse_iso_timestamp(death_iso) < parse_iso_timestamp(meta.deathtime_iso)
-            ):
-                meta.deathtime_iso = death_iso
+        print(f"[COHORT] Indexing admission/death anchors across {len(cohort):,} subject(s)...")
+        for header, rows in open_csv_reader(tables["admissions"]):
+            col = {name: i for i, name in enumerate(header)}
+            i_sid = col.get("subject_id", -1)
+            i_adm = col.get("admittime", -1)
+            i_dth = col.get("deathtime", -1)
+            if i_sid < 0:
+                break
+            for r in rows:
+                sid = r[i_sid].strip()
+                meta = cohort.get(sid)
+                if meta is None:
+                    continue
+                if i_adm >= 0 and i_adm < len(r):
+                    meta.observe_time(normalize_mimic_ts(r[i_adm]))
+                if i_dth >= 0 and i_dth < len(r) and r[i_dth]:
+                    d_iso = normalize_mimic_ts(r[i_dth])
+                    if d_iso and (meta.deathtime_iso is None or d_iso < meta.deathtime_iso):
+                        meta.deathtime_iso = d_iso
 
+    print(f"[COHORT] Ready with {len(cohort):,} target subject(s) (RSS={current_rss_mb():.0f} MB).")
     return cohort
 
 
-def extract_notes_for_cohort(
+def spill_notes_for_cohort(
     tables: dict[str, Path],
     cohort: dict[str, SubjectMeta],
-) -> dict[str, list[dict[str, str]]]:
-    notes_by_sid: dict[str, list[dict[str, str]]] = defaultdict(list)
+    spiller: HashBucketSpiller,
+    log_every_rows: int,
+) -> int:
+    total_spilled = 0
     for note_table in ("discharge", "radiology"):
         if note_table not in tables:
             continue
-        print(f"[TXT] Streaming {tables[note_table].name} for {len(cohort)} subject(s)...")
-        for row in open_csv_rows(tables[note_table]):
+        path = tables[note_table]
+        print(f"[TXT] Streaming {path.name} for {len(cohort):,} subject(s)...")
+        t_start = time.monotonic()
+        scanned = 0
+        kept = 0
+        for row in open_csv_dicts(path):
+            scanned += 1
+            if log_every_rows > 0 and scanned % log_every_rows == 0:
+                dt_s = max(1e-3, time.monotonic() - t_start)
+                print(
+                    f"  [PROGRESS:{note_table}] scanned={scanned:,} rows | kept={kept:,} | "
+                    f"rate={scanned / dt_s:,.0f} rows/s | elapsed={dt_s:.1f}s | RSS={current_rss_mb():.0f} MB"
+                )
             sid = (row.get("subject_id") or "").strip()
-            if sid not in cohort:
+            meta = cohort.get(sid)
+            if meta is None:
                 continue
             text = (row.get("text") or "").strip()
             ts_iso = normalize_mimic_ts(row.get("charttime")) or normalize_mimic_ts(row.get("storetime"))
             if not text or not ts_iso:
                 continue
-            cohort[sid].observe_time(ts_iso)
-            cohort[sid].modalities.add("ehr_txt")
-            note_id = (row.get("note_id") or f"{note_table}_{len(notes_by_sid[sid]) + 1}").strip()
-            notes_by_sid[sid].append(
+
+            meta.observe_time(ts_iso)
+            meta.mod_mask |= MOD_BIT_TXT
+            kept += 1
+            note_id = (row.get("note_id") or f"{note_table}_{kept}").strip()
+            spiller.write_txt(
+                sid,
                 {
                     "note_id": note_id,
                     "subject_id": sid,
@@ -324,94 +537,152 @@ def extract_notes_for_cohort(
                     "note_seq": (row.get("note_seq") or "0").strip(),
                     "charttime_iso": ts_iso,
                     "text": text,
-                }
+                },
             )
-    return notes_by_sid
+        dt_s = max(1e-3, time.monotonic() - t_start)
+        print(
+            f"[TXT] Finished {path.name}: scanned={scanned:,}, spilled={kept:,} notes in {dt_s:.1f}s "
+            f"(RSS={current_rss_mb():.0f} MB)."
+        )
+        total_spilled += kept
+    return total_spilled
 
 
-def extract_tabular_events_for_cohort(
+def spill_tabular_events_for_cohort(
     tables: dict[str, Path],
     cohort: dict[str, SubjectMeta],
+    spiller: HashBucketSpiller,
+    log_every_rows: int,
     max_events_per_table: int | None = None,
-) -> tuple[
-    dict[str, dict[str, list[tuple[str, str, float, str, str]]]],
-    Counter[str],
-    dict[str, RunningMoments],
-]:
-    events_by_sid: dict[str, dict[str, list[tuple[str, str, float, str, str]]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+) -> tuple[Counter[str], dict[str, RunningMoments], int]:
+    """
+    Stream `labevents` and `chartevents` directly to hash-bucket TSV files on disk
+    with O(1) event RAM overhead and 5M-row heartbeat telemetry.
+    """
     item_freq: Counter[str] = Counter()
     item_moments: dict[str, RunningMoments] = defaultdict(RunningMoments)
+    total_spilled = 0
+
+    decomp_label = Path(_DECOMPRESS_BIN).name if _DECOMPRESS_BIN else "python-gzip"
 
     for tbl_name, prefix in (("labevents", "lab"), ("chartevents", "icu")):
         if tbl_name not in tables:
             continue
-        print(f"[TAB] Streaming {tables[tbl_name].name} for {len(cohort)} subject(s)...")
+        path = tables[tbl_name]
+        print(
+            f"[TAB] Streaming {path.name} ({decomp_label}) for {len(cohort):,} subject(s) "
+            f"(heartbeat every {log_every_rows:,} rows)..."
+        )
+        t_start = time.monotonic()
+        scanned = 0
         kept = 0
-        for row in open_csv_rows(tables[tbl_name]):
-            sid = (row.get("subject_id") or "").strip()
-            if sid not in cohort:
-                continue
-            raw_val = (row.get("valuenum") or "").strip()
-            if not raw_val:
-                continue
-            try:
-                val = float(raw_val)
-            except ValueError:
-                continue
-            if not math.isfinite(val):
-                continue
 
-            ts_iso = normalize_mimic_ts(row.get("charttime"))
-            iid = (row.get("itemid") or "").strip()
-            if not ts_iso or not iid:
-                continue
+        for header, rows in open_csv_reader(path):
+            col = {name: i for i, name in enumerate(header)}
+            i_sid = col.get("subject_id", -1)
+            i_hadm = col.get("hadm_id", -1)
+            i_item = col.get("itemid", -1)
+            i_time = col.get("charttime", -1)
+            i_val = col.get("valuenum", -1)
+            i_uom = col.get("valueuom", -1)
+            i_flag = col.get("flag", col.get("warning", -1))
 
-            feat_key = f"{prefix}:{iid}"
-            hadm_id = (row.get("hadm_id") or "").strip()
-            enc_key = f"hadm-{hadm_id}" if hadm_id else f"outpt-{ts_iso[:10]}"
-            uom = (row.get("valueuom") or "").strip()
-            flag = (row.get("flag") or row.get("warning") or "").strip()
-
-            cohort[sid].observe_time(ts_iso)
-            cohort[sid].modalities.add("ehr_tab")
-            events_by_sid[sid][enc_key].append((ts_iso, feat_key, val, uom, flag))
-
-            item_freq[feat_key] += 1
-            item_moments[feat_key].update(val)
-            kept += 1
-            if max_events_per_table is not None and kept >= max_events_per_table:
+            if min(i_sid, i_item, i_time, i_val) < 0:
+                print(f"  [WARN] Skipping {path.name}: missing required columns in {header}", file=sys.stderr)
                 break
 
-    return events_by_sid, item_freq, item_moments
+            req_len = max(i_sid, i_item, i_time, i_val) + 1
+
+            for r in rows:
+                scanned += 1
+                if log_every_rows > 0 and scanned % log_every_rows == 0:
+                    dt_s = max(1e-3, time.monotonic() - t_start)
+                    print(
+                        f"  [PROGRESS:{tbl_name}] scanned={scanned:,} rows | kept={kept:,} | "
+                        f"rate={scanned / dt_s:,.0f} rows/s | elapsed={dt_s / 60.0:.1f}m | "
+                        f"RSS={current_rss_mb():.0f} MB"
+                    )
+
+                if len(r) < req_len:
+                    continue
+                raw_val = r[i_val]
+                if not raw_val:
+                    continue
+                sid = r[i_sid]
+                meta = cohort.get(sid)
+                if meta is None:
+                    continue
+
+                try:
+                    val = float(raw_val)
+                except ValueError:
+                    continue
+                if not math.isfinite(val):
+                    continue
+
+                iid = r[i_item]
+                ts_iso = normalize_mimic_ts(r[i_time])
+                if not iid or not ts_iso:
+                    continue
+
+                feat_key = f"{prefix}:{iid}"
+                hadm_id = r[i_hadm].strip() if (0 <= i_hadm < len(r)) else ""
+                enc_key = f"hadm-{hadm_id}" if hadm_id else f"outpt-{ts_iso[:10]}"
+                uom = r[i_uom].strip() if (0 <= i_uom < len(r)) else ""
+                flag = r[i_flag].strip() if (0 <= i_flag < len(r)) else ""
+
+                meta.observe_time(ts_iso)
+                meta.mod_mask |= MOD_BIT_TAB
+                spiller.write_tab(sid, enc_key, ts_iso, feat_key, val, uom, flag)
+
+                item_freq[feat_key] += 1
+                item_moments[feat_key].update(val)
+                kept += 1
+                if max_events_per_table is not None and kept >= max_events_per_table:
+                    break
+
+        dt_s = max(1e-3, time.monotonic() - t_start)
+        print(
+            f"[TAB] Finished {path.name}: scanned={scanned:,} rows, spilled={kept:,} numeric events "
+            f"in {dt_s / 60.0:.1f}m ({scanned / dt_s:,.0f} rows/s, RSS={current_rss_mb():.0f} MB)."
+        )
+        total_spilled += kept
+
+    return item_freq, item_moments, total_spilled
 
 
-def fold_ecg_machine_measurements(
+def spill_ecg_machine_measurements(
     tables: dict[str, Path],
     cohort: dict[str, SubjectMeta],
     want_txt: bool,
     want_tab: bool,
-    notes_by_sid: dict[str, list[dict[str, str]]],
-    events_by_sid: dict[str, dict[str, list[tuple[str, str, float, str, str]]]],
+    spiller: HashBucketSpiller,
     item_freq: Counter[str],
     item_moments: dict[str, RunningMoments],
-) -> None:
-    """
-    Fold MIMIC-IV-ECG `machine_measurements.csv` into existing modalities:
-      - report_0..report_17 -> `ehr_txt` (note_category='ecg')
-      - RR/P/QRS/T intervals & axes -> `ehr_tab` (`ecg:<col>`)
-    """
+    log_every_rows: int,
+) -> tuple[int, int]:
     if "machine_measurements" not in tables or not (want_txt or want_tab):
-        return
+        return 0, 0
 
     mm_path = tables["machine_measurements"]
     print(f"[ECG->TXT/TAB] Streaming {mm_path.name} into ehr_txt / ehr_tab...")
     report_cols = [f"report_{i}" for i in range(18)]
+    t_start = time.monotonic()
+    scanned = 0
+    txt_kept = 0
+    tab_kept = 0
 
-    for row in open_csv_rows(mm_path):
+    for row in open_csv_dicts(mm_path):
+        scanned += 1
+        if log_every_rows > 0 and scanned % log_every_rows == 0:
+            dt_s = max(1e-3, time.monotonic() - t_start)
+            print(
+                f"  [PROGRESS:ecg_mm] scanned={scanned:,} | txt={txt_kept:,} | tab={tab_kept:,} | "
+                f"rate={scanned / dt_s:,.0f} rows/s | RSS={current_rss_mb():.0f} MB"
+            )
         sid = (row.get("subject_id") or "").strip()
-        if sid not in cohort:
+        meta = cohort.get(sid)
+        if meta is None:
             continue
         ts_iso = normalize_mimic_ts(row.get("ecg_time"))
         study_id = (row.get("study_id") or "").strip()
@@ -419,15 +690,12 @@ def fold_ecg_machine_measurements(
             continue
 
         if want_txt:
-            phrases = [
-                (row.get(c) or "").strip()
-                for c in report_cols
-                if (row.get(c) or "").strip()
-            ]
+            phrases = [(row.get(c) or "").strip() for c in report_cols if (row.get(c) or "").strip()]
             if phrases:
-                cohort[sid].observe_time(ts_iso)
-                cohort[sid].modalities.add("ehr_txt")
-                notes_by_sid[sid].append(
+                meta.observe_time(ts_iso)
+                meta.mod_mask |= MOD_BIT_TXT
+                spiller.write_txt(
+                    sid,
                     {
                         "note_id": f"ecg-{study_id}",
                         "subject_id": sid,
@@ -437,8 +705,9 @@ def fold_ecg_machine_measurements(
                         "note_seq": "0",
                         "charttime_iso": ts_iso,
                         "text": "; ".join(phrases),
-                    }
+                    },
                 )
+                txt_kept += 1
 
         if want_tab:
             enc_key = f"outpt-{ts_iso[:10]}"
@@ -453,30 +722,37 @@ def fold_ecg_machine_measurements(
                 if not math.isfinite(val) or abs(val) >= ECG_SENTINEL_ABS_MAX:
                     continue
                 feat_key = f"ecg:{col_name}"
-                cohort[sid].observe_time(ts_iso)
-                cohort[sid].modalities.add("ehr_tab")
-                events_by_sid[sid][enc_key].append((ts_iso, feat_key, val, uom, ""))
+                meta.observe_time(ts_iso)
+                meta.mod_mask |= MOD_BIT_TAB
+                spiller.write_tab(sid, enc_key, ts_iso, feat_key, val, uom, "")
                 item_freq[feat_key] += 1
                 item_moments[feat_key].update(val)
+                tab_kept += 1
+
+    print(
+        f"[ECG->TXT/TAB] Finished {mm_path.name}: txt={txt_kept:,}, tab={tab_kept:,} "
+        f"(RSS={current_rss_mb():.0f} MB)."
+    )
+    return txt_kept, tab_kept
 
 
-def extract_cxr_for_cohort(
+def spill_cxr_for_cohort(
     tables: dict[str, Path],
     raw_root: Path,
     cohort: dict[str, SubjectMeta],
-) -> dict[str, list[dict[str, Any]]]:
-    """Resolve MIMIC-CXR-JPG radiographs into `im`."""
-    cxr_by_sid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    spiller: HashBucketSpiller,
+) -> int:
     if "cxr_metadata" not in tables:
-        return cxr_by_sid
-
+        return 0
     meta_csv = tables["cxr_metadata"]
     cxr_base = meta_csv.parent
-    print(f"[CXR->IM] Streaming {meta_csv.name} for {len(cohort)} subject(s)...")
+    print(f"[CXR->IM] Streaming {meta_csv.name} for {len(cohort):,} subject(s)...")
+    kept = 0
 
-    for row in open_csv_rows(meta_csv):
+    for row in open_csv_dicts(meta_csv):
         sid = (row.get("subject_id") or "").strip()
-        if sid not in cohort:
+        meta = cohort.get(sid)
+        if meta is None:
             continue
         study_id = (row.get("study_id") or "").strip()
         dicom_id = (row.get("dicom_id") or "").strip()
@@ -494,19 +770,23 @@ def extract_cxr_for_cohort(
                 continue
 
         view = (row.get("ViewPosition") or "UNK").strip().upper() or "UNK"
-        cohort[sid].observe_time(ts_iso)
-        cohort[sid].modalities.add("im")
-        cxr_by_sid[sid].append(
+        meta.observe_time(ts_iso)
+        meta.mod_mask |= MOD_BIT_IM
+        spiller.write_im(
+            sid,
             {
                 "subject_id": sid,
                 "study_id": study_id,
                 "dicom_id": dicom_id,
                 "view_position": view,
                 "acq_date_iso": ts_iso,
-                "src_jpg": jpg_path,
-            }
+                "src_jpg": str(jpg_path),
+            },
         )
-    return cxr_by_sid
+        kept += 1
+
+    print(f"[CXR->IM] Spilled {kept:,} radiograph record(s) (RSS={current_rss_mb():.0f} MB).")
+    return kept
 
 
 def write_feature_spec(
@@ -543,10 +823,13 @@ def persist_subject_tier2(
     sid: str,
     meta: SubjectMeta,
     notes: list[dict[str, str]],
-    encounters: dict[str, list[tuple[str, str, float, str, str]]],
+    encounters: dict[str, list[tuple[str, str, str, str, str]]],
     cxr_records: list[dict[str, Any]],
-    min_free_gb: float,
 ) -> dict[str, int]:
+    """
+    Atomically write Tier-2 files for a single subject.
+    `encounters[enc_key]` holds `(ts_iso, feat_key, val_str, uom, flag)`.
+    """
     counts = {"ehr_txt": 0, "ehr_tab": 0, "im": 0}
     existing_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
     candidates = [s for s in (meta.earliest_iso, existing_tl.get("t0_iso")) if isinstance(s, str) and s]
@@ -558,7 +841,6 @@ def persist_subject_tier2(
 
     if notes:
         txt_dir = get_subject_dir(dataset, "2_preprocessed", sid, "ehr_txt")
-        ensure_free_space(txt_dir.parent, extra_bytes=16 * (1024**2), min_free_gb=min_free_gb)
         with atomic_subject_dir(txt_dir) as staging_txt:
             used_txt: set[str] = set()
             for idx, note in enumerate(sorted(notes, key=lambda d: (d["charttime_iso"], d["note_id"])), start=1):
@@ -577,7 +859,6 @@ def persist_subject_tier2(
 
     if encounters:
         tab_dir = get_subject_dir(dataset, "2_preprocessed", sid, "ehr_tab")
-        ensure_free_space(tab_dir.parent, extra_bytes=32 * (1024**2), min_free_gb=min_free_gb)
         with atomic_subject_dir(tab_dir) as staging_tab:
             used_tab: set[str] = set()
             for enc_idx, (enc_key, rows) in enumerate(sorted(encounters.items()), start=1):
@@ -595,14 +876,13 @@ def persist_subject_tier2(
                 with open(staging_tab / fname, "w", newline="", encoding="utf-8") as f_csv:
                     writer = csv.writer(f_csv)
                     writer.writerow(["charttime_iso", "days_from_t0", "feature_key", "valuenum", "valueuom", "flag"])
-                    for ts_iso, feat_key, val, uom, flag in rows_sorted:
+                    for ts_iso, feat_key, val_str, uom, flag in rows_sorted:
                         d_rel = round(compute_days_from_t0(ts_iso, t0_iso), 6)
-                        writer.writerow([ts_iso, f"{d_rel:.6f}", feat_key, f"{val:.6g}", uom, flag])
+                        writer.writerow([ts_iso, f"{d_rel:.6f}", feat_key, val_str, uom, flag])
                 counts["ehr_tab"] += 1
 
     if cxr_records:
         im_dir = get_subject_dir(dataset, "2_preprocessed", sid, "im")
-        ensure_free_space(im_dir.parent, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb)
         with atomic_subject_dir(im_dir) as staging_im:
             used_im: set[str] = set()
             for idx, cxr in enumerate(sorted(cxr_records, key=lambda d: (d["acq_date_iso"], d["dicom_id"])), start=1):
@@ -667,16 +947,131 @@ def persist_subject_tier2(
     return counts
 
 
+def commit_spill_buckets_to_tier2(
+    dataset: str,
+    cohort: dict[str, SubjectMeta],
+    spiller: HashBucketSpiller,
+    tier2_root: Path,
+    min_free_gb: float,
+) -> tuple[int, Counter[str]]:
+    """
+    Pass 2: Load one hash partition at a time (~1/256th of subjects), write
+    their Tier-2 directories atomically, and delete the partition spill files.
+    """
+    spiller.close_all()
+    totals = Counter[str]()
+    written_subjects = 0
+    t_commit_start = time.monotonic()
+
+    print(
+        f"[COMMIT] Assembling Tier-2 subject directories across {spiller.num_buckets} "
+        f"hash buckets (RSS={current_rss_mb():.0f} MB)..."
+    )
+
+    for b_idx in range(spiller.num_buckets):
+        # Periodic disk guardrail check once per bucket (instead of per file)
+        ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb)
+
+        tab_file = spiller.tab_path(b_idx)
+        txt_file = spiller.txt_path(b_idx)
+        im_file = spiller.im_path(b_idx)
+
+        if not tab_file.is_file() and not txt_file.is_file() and not im_file.is_file():
+            continue
+
+        b_notes: dict[str, list[dict[str, str]]] = defaultdict(list)
+        b_encounters: dict[str, dict[str, list[tuple[str, str, str, str, str]]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        b_cxr: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        active_sids: set[str] = set()
+
+        if txt_file.is_file():
+            with open(txt_file, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    sid = rec["subject_id"]
+                    b_notes[sid].append(rec)
+                    active_sids.add(sid)
+
+        if tab_file.is_file():
+            with open(tab_file, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) < 5:
+                        continue
+                    sid, enc_key, ts_iso, feat_key, val_str = parts[0], parts[1], parts[2], parts[3], parts[4]
+                    uom = parts[5] if len(parts) > 5 else ""
+                    flag = parts[6] if len(parts) > 6 else ""
+                    b_encounters[sid][enc_key].append((ts_iso, feat_key, val_str, uom, flag))
+                    active_sids.add(sid)
+
+        if im_file.is_file():
+            with open(im_file, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    sid = rec["subject_id"]
+                    b_cxr[sid].append(rec)
+                    active_sids.add(sid)
+
+        for sid in sorted(active_sids):
+            meta = cohort.get(sid)
+            if meta is None:
+                continue
+            c_map = persist_subject_tier2(
+                dataset=dataset,
+                sid=sid,
+                meta=meta,
+                notes=b_notes.get(sid, []),
+                encounters=b_encounters.get(sid, {}),
+                cxr_records=b_cxr.get(sid, []),
+            )
+            if sum(c_map.values()) > 0:
+                written_subjects += 1
+                totals.update(c_map)
+
+        # Immediately reclaim temporary spill disk space for this bucket
+        for p in (tab_file, txt_file, im_file):
+            if p.is_file():
+                p.unlink()
+
+        if (b_idx + 1) % 16 == 0 or (b_idx + 1) == spiller.num_buckets:
+            dt_s = max(1e-3, time.monotonic() - t_commit_start)
+            print(
+                f"  [COMMIT-PROGRESS] bucket={b_idx + 1}/{spiller.num_buckets} | "
+                f"subjects_written={written_subjects:,} | elapsed={dt_s / 60.0:.1f}m | "
+                f"RSS={current_rss_mb():.0f} MB"
+            )
+
+    return written_subjects, totals
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="MIMIC-IV Step 2 (1_raw -> 2_preprocessed/<sid>/{ehr_txt,ehr_tab,im})."
+        description="MIMIC-IV Step 2 (Memory-bounded 1_raw -> 2_preprocessed/<sid>/{ehr_txt,ehr_tab,im})."
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--modalities", nargs="+", choices=MIMIC_MODALITIES, default=list(MIMIC_MODALITIES))
     parser.add_argument("--subjects", nargs="+", default=None)
-    parser.add_argument("--max-subjects", type=int, default=200)
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=0,
+        help="Max subjects to preprocess (default: 0 = ALL ~365k subjects).",
+    )
     parser.add_argument("--top-k-items", type=int, default=128)
+    parser.add_argument("--num-buckets", type=int, default=256, help="Number of disk spill hash partitions.")
+    parser.add_argument(
+        "--log-every-rows",
+        type=int,
+        default=5_000_000,
+        help="Print heartbeat progress + RSS memory every N streamed rows (default: 5,000,000).",
+    )
     parser.add_argument("--max-events-per-table", type=int, default=None)
     parser.add_argument("--min-free-gb", type=float, default=25.0)
     parser.add_argument("--overwrite", action="store_true")
@@ -694,15 +1089,19 @@ def main() -> int:
     if not tables:
         sys.exit(f"Error: No MIMIC CSV/CSV.GZ tables found under {source}.")
 
-    print(f"[DISCOVER] Found {len(tables)} MIMIC table(s): {', '.join(sorted(tables))}")
+    print(
+        f"[DISCOVER] Found {len(tables)} MIMIC table(s): {', '.join(sorted(tables))} | "
+        f"decompressor={Path(_DECOMPRESS_BIN).name if _DECOMPRESS_BIN else 'python-gzip'}"
+    )
     requested_mods = set(args.modalities)
     allowed = {str(s) for s in args.subjects} if args.subjects else None
+    max_subj: int | None = args.max_subjects if args.max_subjects > 0 else None
 
     cohort = select_cohort_and_metadata(
         tables=tables,
         requested_mods=requested_mods,
         allowed_subjects=allowed,
-        max_subjects=args.max_subjects,
+        max_subjects=max_subj,
         overwrite=args.overwrite,
         dataset=args.dataset,
     )
@@ -710,69 +1109,76 @@ def main() -> int:
         print("[SUMMARY] 0 eligible new MIMIC subjects to preprocess (use --overwrite to rebuild).")
         return 0
 
+    tier2_root = get_tier_dir(args.dataset, "2_preprocessed")
     if args.dry_run:
-        out_root = get_tier_dir(args.dataset, "2_preprocessed")
         sample_sids = list(cohort.keys())[:5]
         print(
-            f"[DRY-RUN] Selected {len(cohort)} MIMIC subject(s) (e.g. {sample_sids}) -> "
-            f"{out_root}/<subject_id>/{{{','.join(sorted(requested_mods))}}}/"
+            f"[DRY-RUN] Selected {len(cohort):,} MIMIC subject(s) (e.g. {sample_sids}) -> "
+            f"{tier2_root}/<subject_id>/{{{','.join(sorted(requested_mods))}}}/ "
+            f"using {args.num_buckets} disk spill buckets."
         )
         return 0
+
+    tier2_root.mkdir(parents=True, exist_ok=True)
+    ensure_free_space(tier2_root, extra_bytes=512 * (1024**2), min_free_gb=args.min_free_gb)
+    spiller = HashBucketSpiller(tier2_root / ".tmp_spill_buckets", num_buckets=args.num_buckets)
 
     try:
         want_txt = "ehr_txt" in requested_mods
         want_tab = "ehr_tab" in requested_mods
         want_im = "im" in requested_mods
 
-        notes_by_sid = extract_notes_for_cohort(tables, cohort) if want_txt else defaultdict(list)
+        if want_txt:
+            spill_notes_for_cohort(tables, cohort, spiller, log_every_rows=args.log_every_rows)
+
         if want_tab:
-            events_by_sid, item_freq, item_moments = extract_tabular_events_for_cohort(
-                tables, cohort, max_events_per_table=args.max_events_per_table
+            item_freq, item_moments, _ = spill_tabular_events_for_cohort(
+                tables=tables,
+                cohort=cohort,
+                spiller=spiller,
+                log_every_rows=args.log_every_rows,
+                max_events_per_table=args.max_events_per_table,
             )
         else:
-            events_by_sid, item_freq, item_moments = defaultdict(lambda: defaultdict(list)), Counter(), defaultdict(RunningMoments)
+            item_freq, item_moments = Counter(), defaultdict(RunningMoments)
 
-        fold_ecg_machine_measurements(
+        spill_ecg_machine_measurements(
             tables=tables,
             cohort=cohort,
             want_txt=want_txt,
             want_tab=want_tab,
-            notes_by_sid=notes_by_sid,
-            events_by_sid=events_by_sid,
+            spiller=spiller,
             item_freq=item_freq,
             item_moments=item_moments,
+            log_every_rows=args.log_every_rows,
         )
-        cxr_by_sid = extract_cxr_for_cohort(tables, source, cohort) if want_im else {}
 
-        tier2_root = get_tier_dir(args.dataset, "2_preprocessed")
+        if want_im:
+            spill_cxr_for_cohort(tables, source, cohort, spiller)
+
         if item_freq:
             labels = load_item_labels(tables)
             spec_path = write_feature_spec(tier2_root, args.top_k_items, item_freq, item_moments, labels)
             print(f"[SPEC] Wrote {len(item_freq.most_common(args.top_k_items))}-feature spec to {spec_path}")
 
-        totals = Counter[str]()
-        written_subjects = 0
-        for sid, meta in sorted(cohort.items()):
-            c_map = persist_subject_tier2(
-                dataset=args.dataset,
-                sid=sid,
-                meta=meta,
-                notes=notes_by_sid.get(sid, []),
-                encounters=events_by_sid.get(sid, {}),
-                cxr_records=cxr_by_sid.get(sid, []),
-                min_free_gb=args.min_free_gb,
-            )
-            if sum(c_map.values()) > 0:
-                written_subjects += 1
-                totals.update(c_map)
+        written_subjects, totals = commit_spill_buckets_to_tier2(
+            dataset=args.dataset,
+            cohort=cohort,
+            spiller=spiller,
+            tier2_root=tier2_root,
+            min_free_gb=args.min_free_gb,
+        )
 
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
         return 2
+    finally:
+        spiller.cleanup_dir()
 
     print(
-        f"\n[SUMMARY] Preprocessed {written_subjects} MIMIC subject(s): "
-        f"ehr_txt={totals['ehr_txt']}, ehr_tab={totals['ehr_tab']}, im(CXR)={totals['im']}."
+        f"\n[SUMMARY] Preprocessed {written_subjects:,} MIMIC subject(s): "
+        f"ehr_txt={totals['ehr_txt']:,}, ehr_tab={totals['ehr_tab']:,}, im(CXR)={totals['im']:,} "
+        f"(final RSS={current_rss_mb():.0f} MB)."
     )
     return 0
 
