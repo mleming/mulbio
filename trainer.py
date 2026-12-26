@@ -209,10 +209,13 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
 
     if modality == "gen":
         return GenomicJEPA(
-            embed_dim=embed_dim,
-            block_size=int(model_cfg.get("block_size", 64)),
-            num_heads=num_heads,
-            depth=depth,
+        embed_dim=embed_dim,
+        block_size=int(model_cfg.get("block_size", 64)),
+        num_heads=num_heads,
+        depth=depth,
+        predictor_depth=int(model_cfg.get("predictor_depth", 2)),
+        vocab_size=int(model_cfg.get("vocab_size", 65536)),
+        ntv3_dim=int(model_cfg.get("ntv3_dim", 64)),
         )
     if modality == "im":
         return ImagingJEPA(
@@ -305,6 +308,29 @@ def build_dataloaders(
                 max_events_per_subject=data_cfg.get("max_events_per_subject"),
                 weights_only=weights_only,
             )
+            if modality == "gen":
+                from mulbio.data.genomic_views import GenomicWindowViewConfig, StochasticGenomicViewCompiler
+
+                grammar_pt = check_root / "gen_grammar_compiled.pt"
+                view_cfg = GenomicWindowViewConfig(
+                    num_windows=int(data_cfg.get("num_windows", 256)),
+                    max_tokens_per_window=int(data_cfg.get("max_tokens_per_window", 16)),
+                    ntv3_dim=int(model_cfg.get("ntv3_dim", 64)),
+                    student_p_split=float(data_cfg.get("student_p_split", 0.25)),
+                    student_p_ntv3=float(data_cfg.get("student_p_ntv3", 0.15)),
+                    teacher_p_split=float(data_cfg.get("teacher_p_split", 0.05)),
+                    teacher_p_ntv3=float(data_cfg.get("teacher_p_ntv3", 0.0)),
+                )
+                for sp_name, sp_ds in splits_ds.items():
+                    compiler = StochasticGenomicViewCompiler(
+                        grammar_pt_path=grammar_pt,
+                        cfg=view_cfg,
+                        is_train=(sp_name == "train"),
+                    )
+                    sp_ds.transform = compiler
+                    if grammar_pt.is_file():
+                        model_cfg.setdefault("vocab_size", max(4096, compiler.vocab_size + 16))
+                        model_cfg["ntv3_dim"] = compiler.k_dim
             collate_fn = collate_longitudinal_subjects
         elif mode == "pair":
             ctx_mods = tuple(data_cfg.get("context_modalities", tier_mods))
@@ -570,10 +596,25 @@ def forward_modality_batch(
     payload = _extract_modality_payload(modality, batch)
 
     if modality == "gen":
+        if "student_token_ids" in payload:
+            return model.forward_window_jepa(  # type: ignore[operator]
+                window_coords=payload["window_coords"].to(device, non_blocking=True),
+                window_valid_mask=payload["window_valid_mask"].to(device, non_blocking=True),
+                student_token_ids=payload["student_token_ids"].to(device, non_blocking=True),
+                student_dosages=payload["student_dosages"].to(device, non_blocking=True),
+                student_ntv3_deltas=payload["student_ntv3_deltas"].to(device, non_blocking=True),
+                student_is_ntv3_only=payload["student_is_ntv3_only"].to(device, non_blocking=True),
+                student_token_mask=payload["student_token_mask"].to(device, non_blocking=True),
+                teacher_token_ids=payload["teacher_token_ids"].to(device, non_blocking=True),
+                teacher_dosages=payload["teacher_dosages"].to(device, non_blocking=True),
+                teacher_ntv3_deltas=payload["teacher_ntv3_deltas"].to(device, non_blocking=True),
+                teacher_is_ntv3_only=payload["teacher_is_ntv3_only"].to(device, non_blocking=True),
+                teacher_token_mask=payload["teacher_token_mask"].to(device, non_blocking=True),
+                mask_ratio=mask_ratio,
+            )
         pos = payload["positions"].to(device, non_blocking=True)
         dos = payload["dosages"].to(device, non_blocking=True).float()
         return model.forward_jepa(pos, dos, mask_ratio=mask_ratio)  # type: ignore[operator]
-
     if modality == "im":
         if "patches" in payload:
             patches = payload["patches"].to(device, non_blocking=True).float()

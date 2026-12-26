@@ -1,273 +1,436 @@
+#!/usr/bin/env python3
 """
-Splits 1000 Genomes panel VCFs in data/raw/1000_genomes/data/vcf_all/ by subject,
-concatenates chromosomes, converts genotypes + positions into Zarr, and writes directly to:
-    data/preprocessed/gen/1000_genomes/<subject_id>/whole_genome.zarr
+data/1000_genomes/2_preprocess.py
 
-Includes:
-  - Optional rclone Drive backup & 0-KB uploaded chromosome repair
-  - Offline local cache fallback if Google Drive hits rate limits
-  - 25 GB free disk space guardrail
+Step 2 (1_raw -> 2_preprocessed):
+Ingests 1000 Genomes `.vcf.gz` / `.vcf` files from `data/1000_genomes/1_raw/`.
+Auto-detects both:
+  - Per-subject VCFs (1 sample column per file, e.g. `HG00096.vcf.gz`)
+  - Multi-sample chromosome/panel VCFs (e.g. `ALL.chr22.*.vcf.gz`), extracting
+    up to `--max-subjects` subjects in a single streaming pass without splitting
+    raw archives in `1_raw/`.
 
-Usage (on GCP VM):
-    python data/raw/1000_genomes/data/preprocess.py --num-samples 3
-    python data/raw/1000_genomes/data/preprocess.py --batch-size 25 --alt-only
+Outputs per subject:
+  - `data/1000_genomes/2_preprocessed/<sid>/gen/static_variants.npz`
+  - `data/1000_genomes/2_preprocessed/<sid>/subject_timeline.json`
+
+Outputs cohort-level variant catalog (for set-compression & optional NTv3 scoring):
+  - `data/1000_genomes/2_preprocessed/unique_variants.tsv.gz`
+
+Run from repo root:
+    python3 data/1000_genomes/2_preprocess.py --max-subjects 50 --dry-run
+    python3 data/1000_genomes/2_preprocess.py --max-subjects 200 --max-variants-per-file 250000
 """
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
 from collections import defaultdict
+import gzip
+import hashlib
 from pathlib import Path
+import struct
+import sys
+from typing import Iterator
 
-import allel
+import numpy as np
 
-MODALITY = "gen"
-RAW_DATA_DIR = Path(__file__).resolve().parent                  # .../data/raw/1000_genomes/data
-DATASET_NAME = RAW_DATA_DIR.parent.name                         # 1000_genomes
-DATA_ROOT = RAW_DATA_DIR.parents[2]                             # .../data
-PREPROCESSED_ROOT = DATA_ROOT / "preprocessed" / MODALITY / DATASET_NAME
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-VCF_ALL_DIR = RAW_DATA_DIR / "vcf_all"
-SCRATCH_SUBJECT_DIR = RAW_DATA_DIR / "_scratch_per_subject"
-CACHE_DIR = Path(os.environ.get("MULBIO_CACHE_DIR", str(RAW_DATA_DIR / "_drive_cache")))
-RCLONE_REMOTE = os.environ.get(
-    "MULBIO_RCLONE_REMOTE",
-    "gdrive:colab_files/science_datasets/genetic_data/1000_genomes",
+from data.utils import (
+    DiskSpaceError,
+    atomic_subject_dir,
+    ensure_free_space,
+    get_subject_dir,
+    get_tier_dir,
+    read_subject_timeline,
+    write_subject_timeline,
 )
 
-CHROMOSOMES = [f"chr{i}" for i in range(1, 23)] + ["chrX"]
-MIN_VCF_BYTES = 1024
-MIN_TBI_BYTES = 64
-MIN_LOCAL_FREE_GB = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
+DATASET_NAME = "1000_genomes"
+DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
+SYNTHETIC_STATIC_T0 = "2000-01-01"
 
-RCLONE_FLAGS = (
-    "--drive-chunk-size 128M --transfers 4 --checkers 8 --tpslimit 8 "
-    "--retries 2 --low-level-retries 3 --retries-sleep 5s "
-    "--stats 30s --stats-one-line --log-level NOTICE"
-)
-
-PER_CHR_VCF_RE = re.compile(
-    r"^(?P<sid>[A-Za-z0-9]+)_(?P<chrom>chr(?:[1-9]|1\d|2[0-2]|X))\.vcf\.gz(?P<tbi>\.tbi)?$"
-)
-
-
-class DiskSpaceError(RuntimeError):
-    """Raised when free disk space drops below MIN_LOCAL_FREE_GB."""
-
-
-def panel_filename(chrom: str) -> str:
-    if chrom == "chrX":
-        return "1kGP_high_coverage_Illumina.chrX.filtered.SNV_INDEL_SV_phased_panel.v2.vcf.gz"
-    return f"1kGP_high_coverage_Illumina.{chrom}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+CHROM_TO_ID: dict[str, int] = {
+    **{str(i): i for i in range(1, 23)},
+    **{f"chr{i}": i for i in range(1, 23)},
+    "X": 23,
+    "chrX": 23,
+    "Y": 24,
+    "chrY": 24,
+    "MT": 25,
+    "M": 25,
+    "chrM": 25,
+    "chrMT": 25,
+}
+ID_TO_CHROM: dict[int, str] = {
+    **{i: f"chr{i}" for i in range(1, 23)},
+    23: "chrX",
+    24: "chrY",
+    25: "chrM",
+}
 
 
-def ensure_local_space(extra_bytes: int = 0, target: Path | None = None, context: str = "") -> None:
-    check_path = target or RAW_DATA_DIR
-    check_path.mkdir(parents=True, exist_ok=True)
-    free_gb = shutil.disk_usage(check_path).free / (1024**3)
-    needed_gb = (extra_bytes / (1024**3)) + MIN_LOCAL_FREE_GB
-    if free_gb < needed_gb:
-        prefix = f"[{context}] " if context else ""
-        raise DiskSpaceError(
-            f"{prefix}Stopping automatically to prevent filling disk '{check_path}'.\n"
-            f"  Available: {free_gb:.2f} GB | Required (with {MIN_LOCAL_FREE_GB:.1f} GB buffer): {needed_gb:.2f} GB"
-        )
+def hash_variant_id(chrom_id: int, pos: int, ref: str, alt: str) -> int:
+    """Deterministic unsigned 64-bit integer hash for `(chrom_id, pos, ref, alt)`."""
+    payload = f"{chrom_id}:{pos}:{ref}:{alt}".encode("ascii", errors="ignore")
+    digest = hashlib.blake2b(payload, digest_size=8).digest()
+    return struct.unpack("<Q", digest)[0]
 
 
-def run(cmd: str) -> None:
-    subprocess.run(cmd, shell=True, check=True)
+def discover_vcf_files(raw_root: Path) -> list[Path]:
+    """Find all `.vcf.gz` and `.vcf` files under `1_raw/` (ignoring `.tbi`/`.csi` indexes)."""
+    vcfs: list[Path] = []
+    for p in sorted(raw_root.rglob("*")):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        lower = p.name.lower()
+        if lower.endswith(".vcf.gz") or lower.endswith(".vcf"):
+            vcfs.append(p)
+    return vcfs
 
 
-def is_valid_vcf(path: Path) -> bool:
-    tbi = Path(str(path) + ".tbi")
-    return (
-        path.is_file()
-        and path.stat().st_size >= MIN_VCF_BYTES
-        and tbi.is_file()
-        and tbi.stat().st_size >= MIN_TBI_BYTES
-    )
+def peek_vcf_samples(vcf_path: Path) -> list[str]:
+    """Read `#CHROM` header line from `.vcf` or `.vcf.gz` to inspect sample IDs."""
+    opener = gzip.open if vcf_path.name.lower().endswith(".gz") else open
+    with opener(vcf_path, "rt", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("#CHROM"):
+                cols = line.rstrip("\r\n").split("\t")
+                return cols[9:] if len(cols) > 9 else []
+            if not line.startswith("#"):
+                break
+    return []
 
 
-def subject_zarr_path(sid: str) -> Path:
-    """Target path: data/preprocessed/gen/1000_genomes/<subject_id>/whole_genome.zarr"""
-    return PREPROCESSED_ROOT / sid / "whole_genome.zarr"
+def _parse_gt_alt_dosages(gt_str: str, n_alts: int) -> list[tuple[int, int]]:
+    """
+    Parse a VCF GT field (e.g. `0|1`, `1/1`, `1|2`, `./.`) into a list of
+    `(alt_1based_idx, dosage)` pairs for non-reference alleles.
+    """
+    gt_core = gt_str.split(":", 1)[0]
+    if not gt_core or "." in gt_core:
+        return []
+    sep = "|" if "|" in gt_core else ("/" if "/" in gt_core else None)
+    alleles = gt_core.split(sep) if sep else [gt_core]
+
+    counts: dict[int, int] = {}
+    for a in alleles:
+        if not a.isdigit():
+            continue
+        idx = int(a)
+        if 1 <= idx <= n_alts:
+            counts[idx] = counts.get(idx, 0) + 1
+    return list(counts.items())
 
 
-def is_subject_preprocessed(sid: str) -> bool:
-    zpath = subject_zarr_path(sid)
-    return (zpath / "calldata" / "GT").exists() and (zpath / "variants" / "POS").exists()
-
-
-def audit_and_purge_empty_drive_files(use_drive: bool) -> None:
-    """Deletes 0-KB per-chromosome or whole-genome stubs on Google Drive."""
-    if not use_drive:
-        return
-    target = f"{RCLONE_REMOTE.rstrip('/')}/per_subject"
-    res = subprocess.run(
-        ["rclone", "lsjson", "--files-only", "--tpslimit", "8", target],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        return
-    items = json.loads(res.stdout)
-    empty = [
-        it["Name"]
-        for it in items
-        if it["Name"].endswith(".tmp")
-        or int(it.get("Size", 0)) < (MIN_TBI_BYTES if it["Name"].endswith(".tbi") else MIN_VCF_BYTES)
-    ]
-    if empty:
-        print(f"[DRIVE AUDIT] Removing {len(empty)} empty (0-KB) / .tmp file(s) from Drive per_subject/...")
-        for fname in empty:
-            subprocess.run(
-                ["rclone", "deletefile", "--tpslimit", "8", f"{target}/{fname}"],
-                capture_output=True,
-            )
-
-
-def get_sample_ids(chroms: list[str]) -> list[str]:
-    samples_file = RAW_DATA_DIR / "sample_ids.txt"
-    if not samples_file.is_file() or samples_file.stat().st_size == 0:
-        ref_vcf = VCF_ALL_DIR / panel_filename(chroms[0])
-        if not ref_vcf.is_file():
-            raise FileNotFoundError(
-                f"Missing panel VCF {ref_vcf}. Run download.py first!"
-            )
-        run(f'bcftools query -l "{ref_vcf}" > "{samples_file}"')
-    return [line.strip() for line in samples_file.read_text().splitlines() if line.strip()]
-
-
-def split_chromosome(chrom: str, sample_ids: list[str], out_dir: Path, alt_only: bool) -> None:
-    multi_vcf = VCF_ALL_DIR / panel_filename(chrom)
-    if not multi_vcf.is_file():
-        raise FileNotFoundError(f"Panel VCF missing: {multi_vcf}. Run download.py first.")
-
-    per_subj_est = (20 if alt_only else 200) * (1024**2)
-    ensure_local_space(extra_bytes=len(sample_ids) * per_subj_est, context=f"split {chrom}")
-
-    temp_out = out_dir / f"temp_{chrom}"
-    samples_txt = out_dir / f"batch_samples_{chrom}.txt"
-    shutil.rmtree(temp_out, ignore_errors=True)
-    temp_out.mkdir(parents=True, exist_ok=True)
-    samples_txt.write_text("\n".join(sample_ids) + "\n")
-
-    alt_flag = "-i 'GT=\"alt\"'" if alt_only else ""
-    print(f"[SPLIT] {chrom} for {len(sample_ids)} subject(s)...")
+def stream_vcf_nonref_calls(
+    vcf_path: Path,
+    target_subjects: set[str],
+    snps_only: bool = False,
+    max_variants: int | None = None,
+) -> Iterator[tuple[int, int, str, str, list[tuple[str, int]]]]:
+    """
+    Yield `(chrom_id, pos, ref, alt, [(subject_id, dosage), ...])` for PASS variants
+    carried (`dosage >= 1`) by at least one subject in `target_subjects`.
+    Uses `cyvcf2` C parser when installed, otherwise falls back to stdlib `gzip`.
+    """
+    # Fast path: cyvcf2 (htslib C wrapper) if available
     try:
-        run(f'bcftools +split -O z -o "{temp_out}" -S "{samples_txt}" {alt_flag} "{multi_vcf}"')
-        for sid in sample_ids:
-            produced = temp_out / f"{sid}.vcf.gz"
-            if not produced.is_file() or produced.stat().st_size < MIN_VCF_BYTES:
-                raise RuntimeError(f"bcftools +split wrote empty output for {sid} {chrom}")
-            final_chr = out_dir / f"{sid}_{chrom}.vcf.gz"
-            produced.replace(final_chr)
-            run(f'bcftools index -f -t "{final_chr}"')
-    finally:
-        shutil.rmtree(temp_out, ignore_errors=True)
-        samples_txt.unlink(missing_ok=True)
+        from cyvcf2 import VCF  # type: ignore[import-not-found]
 
+        vcf = VCF(str(vcf_path), samples=sorted(target_subjects))
+        active_samples = list(vcf.samples)
+        if not active_samples:
+            return
 
-def backup_zarr_tar_to_drive(sid: str, zarr_dir: Path, use_drive: bool) -> None:
-    if not use_drive:
+        seen_rows = 0
+        for var in vcf:
+            if var.FILTER is not None and var.FILTER not in ("PASS", "."):
+                continue
+            chrom_id = CHROM_TO_ID.get(str(var.CHROM))
+            if chrom_id is None:
+                continue
+            ref = str(var.REF).upper()
+            alts = [str(a).upper() for a in var.ALT if a and not str(a).startswith("<")]
+            if not alts:
+                continue
+
+            seen_rows += 1
+            if len(alts) == 1:
+                alt = alts[0]
+                if snps_only and (len(ref) != 1 or len(alt) != 1):
+                    if max_variants and seen_rows >= max_variants:
+                        break
+                    continue
+                # gt_types in cyvcf2: 0=HOM_REF, 1=HET, 2=UNKNOWN, 3=HOM_ALT ( verify on older cyvcf2 )
+                carriers: list[tuple[str, int]] = []
+                for sid, gt in zip(active_samples, var.genotypes):
+                    a1, a2 = gt[0], gt[1]
+                    dos = (1 if a1 == 1 else 0) + (1 if a2 == 1 else 0)
+                    if dos > 0:
+                        carriers.append((sid, dos))
+                if carriers:
+                    yield chrom_id, int(var.POS), ref, alt, carriers
+            else:
+                # Multiallelic split
+                per_alt: dict[int, list[tuple[str, int]]] = defaultdict(list)
+                for sid, gt in zip(active_samples, var.genotypes):
+                    for allele_idx in (gt[0], gt[1]):
+                        if 1 <= allele_idx <= len(alts):
+                            per_alt[allele_idx].append((sid, 1))
+                for alt_idx, raw_pairs in per_alt.items():
+                    alt = alts[alt_idx - 1]
+                    if snps_only and (len(ref) != 1 or len(alt) != 1):
+                        continue
+                    merged_counts: dict[str, int] = {}
+                    for sid, c in raw_pairs:
+                        merged_counts[sid] = merged_counts.get(sid, 0) + c
+                    yield chrom_id, int(var.POS), ref, alt, list(merged_counts.items())
+
+            if max_variants is not None and seen_rows >= max_variants:
+                break
         return
-    tar_path = SCRATCH_SUBJECT_DIR / f"{sid}_whole_genome.zarr.tar"
-    ensure_local_space(extra_bytes=250 * (1024**2), context=f"tar {sid}")
-    run(f'tar -cf "{tar_path}" -C "{zarr_dir.parent}" "{zarr_dir.name}"')
-    dst = f"{RCLONE_REMOTE.rstrip('/')}/zarr/{sid}_whole_genome.zarr.tar"
-    res = subprocess.run(f'rclone copyto "{tar_path}" "{dst}" {RCLONE_FLAGS}', shell=True)
-    if res.returncode == 0:
-        tar_path.unlink(missing_ok=True)
-    else:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        tar_path.replace(CACHE_DIR / tar_path.name)
-        print(f"[DRIVE WARNING] Staged {tar_path.name} in {CACHE_DIR} (Drive rate-limited/offline).")
+    except ImportError:
+        pass
+
+    # Pure-Python fallback (zero C dependencies)
+    opener = gzip.open if vcf_path.name.lower().endswith(".gz") else open
+    with opener(vcf_path, "rt", encoding="utf-8", errors="replace") as fh:
+        col_indices: list[tuple[int, str]] = []
+        seen_rows = 0
+
+        for line in fh:
+            if line.startswith("##"):
+                continue
+            if line.startswith("#CHROM"):
+                header = line.rstrip("\r\n").split("\t")
+                col_indices = [
+                    (idx, sid)
+                    for idx, sid in enumerate(header[9:], start=9)
+                    if sid in target_subjects
+                ]
+                if not col_indices:
+                    return
+                continue
+
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) < 10:
+                continue
+            flt = parts[6]
+            if flt not in ("PASS", "."):
+                continue
+            chrom_id = CHROM_TO_ID.get(parts[0])
+            if chrom_id is None:
+                continue
+
+            pos = int(parts[1])
+            ref = parts[3].upper()
+            raw_alts = [a.upper() for a in parts[4].split(",") if a and not a.startswith("<")]
+            if not raw_alts:
+                continue
+
+            seen_rows += 1
+            n_alts = len(raw_alts)
+            if n_alts == 1:
+                alt = raw_alts[0]
+                if not (snps_only and (len(ref) != 1 or len(alt) != 1)):
+                    carriers = []
+                    for col_i, sid in col_indices:
+                        gt_field = parts[col_i]
+                        if gt_field.startswith(("0|0", "0/0", "./.", ".|.")):
+                            continue
+                        for _, dos in _parse_gt_alt_dosages(gt_field, 1):
+                            carriers.append((sid, dos))
+                    if carriers:
+                        yield chrom_id, pos, ref, alt, carriers
+            else:
+                per_alt_carriers: dict[int, list[tuple[str, int]]] = defaultdict(list)
+                for col_i, sid in col_indices:
+                    gt_field = parts[col_i]
+                    if gt_field.startswith(("0|0", "0/0", "./.", ".|.")):
+                        continue
+                    for alt_idx, dos in _parse_gt_alt_dosages(gt_field, n_alts):
+                        per_alt_carriers[alt_idx].append((sid, dos))
+                for alt_idx, carrier_list in per_alt_carriers.items():
+                    alt = raw_alts[alt_idx - 1]
+                    if snps_only and (len(ref) != 1 or len(alt) != 1):
+                        continue
+                    yield chrom_id, pos, ref, alt, carrier_list
+
+            if max_variants is not None and seen_rows >= max_variants:
+                break
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Preprocess 1000 Genomes raw VCFs into per-subject Zarr stores.")
-    parser.add_argument("--num-samples", type=int, default=3, help="Number of subjects (0 = all 3,202).")
-    parser.add_argument("--batch-size", type=int, default=25, help="Subjects processed per scratch batch.")
-    parser.add_argument("--chroms", nargs="*", default=CHROMOSOMES, help="Chromosomes to include.")
-    parser.add_argument("--alt-only", action="store_true", help="Keep only ALT-carrying sites per subject.")
-    parser.add_argument("--sync-drive", action="store_true", help="Audit Drive & back up .zarr.tar via rclone.")
-    args = parser.parse_args()
+def is_gen_subject_complete(dataset: str, sid: str) -> bool:
+    gen_dir = get_subject_dir(dataset, "2_preprocessed", sid, "gen")
+    return (gen_dir / "static_variants.npz").is_file()
 
-    use_drive = args.sync_drive and (shutil.which("rclone") is not None)
-    PREPROCESSED_ROOT.mkdir(parents=True, exist_ok=True)
-    SCRATCH_SUBJECT_DIR.mkdir(parents=True, exist_ok=True)
-    ensure_local_space(context="startup")
 
-    audit_and_purge_empty_drive_files(use_drive)
-
-    all_sids = get_sample_ids(args.chroms)
-    target_sids = all_sids[: args.num_samples] if args.num_samples > 0 else all_sids
-    pending = [sid for sid in target_sids if not is_subject_preprocessed(sid)]
-    print(
-        f"[{MODALITY}/{DATASET_NAME}] {len(pending)}/{len(target_sids)} subjects need preprocessing "
-        f"-> {PREPROCESSED_ROOT}/<subject_id>/whole_genome.zarr"
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="1000 Genomes Step 2 (1_raw VCFs -> 2_preprocessed/<sid>/gen/static_variants.npz)."
     )
+    parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
+    parser.add_argument("--dataset", type=str, default=DATASET_NAME)
+    parser.add_argument("--subjects", nargs="+", default=None)
+    parser.add_argument("--max-subjects", type=int, default=200)
+    parser.add_argument(
+        "--max-variants-per-file",
+        type=int,
+        default=None,
+        help="Optional cap on VCF rows per file for rapid smoke-testing.",
+    )
+    parser.add_argument("--snps-only", action="store_true", help="Restrict to biallelic/split SNVs (len(ref)==len(alt)==1).")
+    parser.add_argument("--min-free-gb", type=float, default=20.0)
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    return parser
 
-    for start in range(0, len(pending), args.batch_size):
-        batch = pending[start : start + args.batch_size]
-        print(f"\n=== Batch {start + 1}-{start + len(batch)} of {len(pending)} ===")
 
-        for chrom in args.chroms:
-            missing = [
-                sid
-                for sid in batch
-                if not is_valid_vcf(SCRATCH_SUBJECT_DIR / f"{sid}_{chrom}.vcf.gz")
-                and not is_valid_vcf(SCRATCH_SUBJECT_DIR / f"{sid}_whole_genome.vcf.gz")
-            ]
-            if missing:
-                split_chromosome(chrom, missing, SCRATCH_SUBJECT_DIR, alt_only=args.alt_only)
+def main() -> int:
+    args = build_parser().parse_args()
+    source = args.source.resolve()
+    if not source.is_dir():
+        sys.exit(f"Error: 1000 Genomes raw source directory not found: {source}")
 
-        for sid in batch:
-            wg_vcf = SCRATCH_SUBJECT_DIR / f"{sid}_whole_genome.vcf.gz"
-            chr_files = [SCRATCH_SUBJECT_DIR / f"{sid}_{chrom}.vcf.gz" for chrom in args.chroms]
+    vcfs = discover_vcf_files(source)
+    if not vcfs:
+        sys.exit(f"Error: No .vcf or .vcf.gz files found under {source}.")
 
-            if not is_valid_vcf(wg_vcf):
-                est_bytes = sum(f.stat().st_size for f in chr_files)
-                ensure_local_space(extra_bytes=est_bytes, context=f"concat {sid}")
-                joined = " ".join(f'"{f}"' for f in chr_files)
-                run(f'bcftools concat {joined} -O z -o "{wg_vcf}"')
-                run(f'bcftools index -f -t "{wg_vcf}"')
+    print(f"[DISCOVER] Found {len(vcfs)} VCF file(s) under {source}.")
+    allowed = {str(s) for s in args.subjects} if args.subjects else None
 
-            # Convert directly into data/preprocessed/gen/1000_genomes/<sid>/whole_genome.zarr
-            subj_dir = PREPROCESSED_ROOT / sid
-            subj_dir.mkdir(parents=True, exist_ok=True)
-            zarr_out = subject_zarr_path(sid)
-            tmp_zarr = subj_dir / "whole_genome.zarr.tmp"
-            shutil.rmtree(tmp_zarr, ignore_errors=True)
+    # Map which samples live in which VCF files (handles both per-subject and multi-sample VCFs)
+    discovered_subjects: list[str] = []
+    seen_set: set[str] = set()
+    vcf_sample_map: dict[Path, list[str]] = {}
 
-            ensure_local_space(extra_bytes=wg_vcf.stat().st_size, target=PREPROCESSED_ROOT, context=f"zarr {sid}")
-            print(f"[ZARR] Converting {sid} -> {zarr_out}")
-            allel.vcf_to_zarr(
-                str(wg_vcf),
-                str(tmp_zarr),
-                fields=["calldata/GT", "variants/POS", "variants/CHROM"],
+    for vcf_path in vcfs:
+        samples = peek_vcf_samples(vcf_path)
+        if not samples:
+            # Fallback if sample header lacks ID: derive from filename stem
+            stem = vcf_path.name[:-7] if vcf_path.name.lower().endswith(".vcf.gz") else vcf_path.stem
+            samples = [stem]
+        vcf_sample_map[vcf_path] = samples
+        for sid in samples:
+            if allowed is not None and sid not in allowed:
+                continue
+            if not args.overwrite and is_gen_subject_complete(args.dataset, sid):
+                continue
+            if sid not in seen_set:
+                seen_set.add(sid)
+                discovered_subjects.append(sid)
+                if len(discovered_subjects) >= args.max_subjects:
+                    break
+        if len(discovered_subjects) >= args.max_subjects:
+            break
+
+    target_set = set(discovered_subjects)
+    if not target_set:
+        print("[SUMMARY] 0 new 1000 Genomes subjects to preprocess (use --overwrite to rebuild).")
+        return 0
+
+    if args.dry_run:
+        out_root = get_tier_dir(args.dataset, "2_preprocessed")
+        print(
+            f"[DRY-RUN] Selected {len(target_set)} subject(s) (e.g. {discovered_subjects[:5]}) "
+            f"across {len(vcfs)} VCF(s) -> {out_root}/<subject_id>/gen/static_variants.npz"
+        )
+        return 0
+
+    # Accumulate per-subject sparse buffers: sid -> list of (chrom_id, pos, allele_hash, dosage)
+    per_subj_calls: dict[str, list[tuple[int, int, int, int]]] = defaultdict(list)
+    # Union catalog: allele_hash -> [chrom_id, pos, ref, alt, carrier_count]
+    unique_catalog: dict[int, list[object]] = {}
+
+    try:
+        for vcf_path in vcfs:
+            file_samples = set(vcf_sample_map.get(vcf_path, []))
+            overlap = target_set & file_samples
+            if not overlap:
+                continue
+            print(f"[VCF] Streaming {vcf_path.name} for {len(overlap)} target subject(s)...")
+            for chrom_id, pos, ref, alt, carriers in stream_vcf_nonref_calls(
+                vcf_path=vcf_path,
+                target_subjects=overlap,
+                snps_only=args.snps_only,
+                max_variants=args.max_variants_per_file,
+            ):
+                v_hash = hash_variant_id(chrom_id, pos, ref, alt)
+                entry = unique_catalog.get(v_hash)
+                if entry is None:
+                    unique_catalog[v_hash] = [chrom_id, pos, ref, alt, len(carriers)]
+                else:
+                    entry[4] = int(entry[4]) + len(carriers)  # type: ignore[arg-type]
+
+                for sid, dosage in carriers:
+                    per_subj_calls[sid].append((chrom_id, pos, v_hash, min(2, dosage)))
+
+        tier2_root = get_tier_dir(args.dataset, "2_preprocessed")
+        tier2_root.mkdir(parents=True, exist_ok=True)
+
+        written_subjects = 0
+        for sid in sorted(target_set):
+            calls = per_subj_calls.get(sid, [])
+            if not calls:
+                continue
+            calls.sort(key=lambda t: (t[0], t[1], t[2]))
+
+            chrom_arr = np.array([c[0] for c in calls], dtype=np.uint8)
+            pos_arr = np.array([c[1] for c in calls], dtype=np.int32)
+            hash_arr = np.array([c[2] for c in calls], dtype=np.uint64)
+            dos_arr = np.array([c[3] for c in calls], dtype=np.uint8)
+
+            gen_dir = get_subject_dir(args.dataset, "2_preprocessed", sid, "gen")
+            ensure_free_space(gen_dir.parent, extra_bytes=32 * (1024**2), min_free_gb=args.min_free_gb)
+            with atomic_subject_dir(gen_dir) as staging_gen:
+                np.savez_compressed(
+                    staging_gen / "static_variants.npz",
+                    chrom_id=chrom_arr,
+                    pos=pos_arr,
+                    allele_hash=hash_arr,
+                    dosage=dos_arr,
+                )
+
+            existing_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid) or {}
+            t0_iso = str(existing_tl.get("t0_iso") or SYNTHETIC_STATIC_T0)
+            mods = sorted(set(existing_tl.get("modalities_present", [])) | {"gen"})
+            write_subject_timeline(
+                dataset=args.dataset,
+                tier="2_preprocessed",
+                subject_id=sid,
+                t0_iso=t0_iso,
+                t0_source=str(existing_tl.get("t0_source") or "static_germline_cohort"),
+                static_covariates={
+                    **existing_tl.get("static_covariates", {}),
+                    "num_nonref_variants": int(len(calls)),
+                },
+                censoring=existing_tl.get("censoring", {}),
+                modalities_present=mods,
             )
-            shutil.rmtree(zarr_out, ignore_errors=True)
-            tmp_zarr.replace(zarr_out)
+            written_subjects += 1
 
-            backup_zarr_tar_to_drive(sid, zarr_out, use_drive=use_drive)
+        # Write deduplicated union variant catalog for set-compression & optional offline NTv3 scoring
+        if unique_catalog:
+            cat_path = tier2_root / "unique_variants.tsv.gz"
+            tmp_cat = tier2_root / ".tmp_unique_variants.tsv.gz"
+            ordered_cat = sorted(unique_catalog.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))  # type: ignore[index]
+            with gzip.open(tmp_cat, "wt", encoding="utf-8") as gz_out:
+                gz_out.write("allele_hash\tchrom\tpos\tref\talt\tcarrier_count\n")
+                for v_hash, meta in ordered_cat:
+                    chrom_str = ID_TO_CHROM.get(int(meta[0]), f"chr{meta[0]}")  # type: ignore[arg-type]
+                    gz_out.write(f"{v_hash}\t{chrom_str}\t{meta[1]}\t{meta[2]}\t{meta[3]}\t{meta[4]}\n")
+            tmp_cat.replace(cat_path)
+            print(f"[CATALOG] Wrote {len(unique_catalog):,} unique variants to {cat_path}")
 
-            # Free per-subject scratch VCFs immediately
-            for f in chr_files + [wg_vcf]:
-                f.unlink(missing_ok=True)
-                Path(str(f) + ".tbi").unlink(missing_ok=True)
+    except DiskSpaceError as err:
+        print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
+        return 2
 
-    print(f"[DONE] Preprocessed 1000 Genomes subjects written under {PREPROCESSED_ROOT}")
+    print(f"\n[SUMMARY] Preprocessed {written_subjects} 1000 Genomes subject(s) into Tier-2 `gen/`.")
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except DiskSpaceError as err:
-        print(f"\n[DISK SPACE GUARDRAIL]\n{err}", file=sys.stderr)
-        sys.exit(2)
+    sys.exit(main())

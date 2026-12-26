@@ -1,0 +1,38 @@
+{
+  "model": {
+    "modality": "gen",
+    "embed_dim": 256,
+    "num_heads": 4,
+    "depth": 4,
+    "predictor_depth": 2,
+    "ntv3_dim": 64
+  },
+  "data": {
+    "dataset": "1000_genomes",
+    "mode": "subject",
+    "index_source": "auto",
+    "min_dynamic_events": 0,
+    "ratios": [0.8, 0.1, 0.1],
+    "split_file": "data/1000_genomes/3_tensor/splits_seed42.json",
+    "num_windows": 256,
+    "max_tokens_per_window": 16,
+    "student_p_split": 0.25,
+    "student_p_ntv3": 0.15,
+    "teacher_p_split": 0.05,
+    "teacher_p_ntv3": 0.0,
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 16,
+    "num_workers": 2,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 30,
+    "mask_ratio": 0.35,
+    "ema_momentum": 0.996
+  },
+  "mlflow": {
+    "enabled": true
+  }
+}
