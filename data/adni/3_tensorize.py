@@ -11,8 +11,6 @@ continuous `days_from_t0`, and writes:
     data/adni/3_tensor/<subject_id>/subject_timeline.json
     data/adni/3_tensor/<subject_id>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt
 
-Also refreshes `data/adni/3_tensor/manifest.parquet` on completion.
-
 Run from repo root:
     python3 -m data.adni.3_tensorize --max-subjects 10 --dry-run
     python3 -m data.adni.3_tensorize --target-shape 128 128 128 --dtype float16
@@ -38,14 +36,15 @@ from data.utils import (
     TEMPORAL_PREFIX_RE,
     build_tensor_manifest,
     compute_days_from_t0,
+    current_rss_mb,
     format_temporal_filename,
     get_subject_dir,
     get_tier_dir,
     iter_subject_modality_dirs,
-    parse_iso_timestamp,
     read_subject_timeline,
+    resolve_subject_limit,
     save_tensor_atomic,
-    write_subject_timeline,
+    sync_tier3_timeline,
 )
 
 DATASET_NAME = "adni"
@@ -65,9 +64,6 @@ def resolve_volume_timing(
     metadata: dict[str, object],
     tier2_t0_iso: str | None,
 ) -> tuple[str, str, float, str]:
-    """
-    Return `(acq_date_iso, t0_iso, days_from_t0, output_pt_filename)` for a Tier-2 NIfTI.
-    """
     stem = strip_nii_ext(nii_path.name)
     acq_iso = metadata.get("mulbio_acq_date_iso")
     t0_iso = tier2_t0_iso or metadata.get("mulbio_t0_iso")
@@ -76,10 +72,11 @@ def resolve_volume_timing(
     if not isinstance(acq_iso, str) or not acq_iso:
         if m_pref:
             raw_date = m_pref.group("date")
-            if "T" in raw_date and len(raw_date) == 15:
-                acq_iso = f"{raw_date[:10]}T{raw_date[11:13]}:{raw_date[13:15]}:00"
-            else:
-                acq_iso = raw_date
+            acq_iso = (
+                f"{raw_date[:10]}T{raw_date[11:13]}:{raw_date[13:15]}:00"
+                if ("T" in raw_date and len(raw_date) == 15)
+                else raw_date
+            )
         else:
             raise ValueError(
                 f"{nii_path} lacks both a YYYY-MM-DD_d+NNNNN filename prefix and mulbio_acq_date_iso metadata. "
@@ -91,7 +88,6 @@ def resolve_volume_timing(
 
     days_val = compute_days_from_t0(acq_iso, t0_iso)
 
-    # Re-use existing temporal stem if t0 matches; otherwise recompute prefix cleanly
     if m_pref and metadata.get("mulbio_t0_iso") == t0_iso:
         pt_filename = f"{stem}.pt"
     else:
@@ -116,10 +112,6 @@ def nifti_to_tensor_dict(
     out_dtype: torch.dtype,
     tier2_t0_iso: str | None,
 ) -> tuple[dict[str, object], str, str]:
-    """
-    Load a NIfTI volume, canonicalize to RAS+, normalize foreground, resize,
-    and return `(tensor_payload_dict, output_pt_filename, t0_iso)`.
-    """
     sidecar_json = nii_path.with_name(strip_nii_ext(nii_path.name) + ".json")
     metadata: dict[str, object] = {}
     if sidecar_json.is_file():
@@ -137,6 +129,10 @@ def nifti_to_tensor_dict(
     img = nib.load(str(nii_path))
     canonical_img = nib.as_closest_canonical(img)
     raw_arr = np.asarray(canonical_img.dataobj, dtype=np.float32)
+    affine_arr = np.asarray(canonical_img.affine, dtype=np.float32).copy()
+    voxel_zooms = tuple(float(z) for z in canonical_img.header.get_zooms()[:3])
+    canonical_img.uncache()
+    img.uncache()
 
     if raw_arr.ndim == 4:
         raw_arr = raw_arr[..., 0]
@@ -145,7 +141,6 @@ def nifti_to_tensor_dict(
 
     raw_arr = np.nan_to_num(raw_arr, nan=0.0, posinf=0.0, neginf=0.0)
     orig_shape = tuple(int(x) for x in raw_arr.shape)
-    voxel_zooms = tuple(float(z) for z in canonical_img.header.get_zooms()[:3])
 
     fg_mask = raw_arr > 0
     if int(fg_mask.sum()) > 100:
@@ -170,7 +165,7 @@ def nifti_to_tensor_dict(
 
     payload: dict[str, object] = {
         "volume": resized_4d.to(dtype=out_dtype).contiguous(),
-        "affine": torch.from_numpy(np.asarray(canonical_img.affine, dtype=np.float32)),
+        "affine": torch.from_numpy(affine_arr),
         "orig_shape": torch.tensor(orig_shape, dtype=torch.int32),
         "voxel_spacing_mm": torch.tensor(voxel_zooms, dtype=torch.float32),
         "acq_date_iso": acq_iso,
@@ -181,57 +176,23 @@ def nifti_to_tensor_dict(
     return payload, pt_filename, t0_iso
 
 
-def sync_tier3_timeline(dataset: str, sid: str, fallback_t0_iso: str) -> None:
-    """Propagate/merge Tier-2 `subject_timeline.json` into Tier 3."""
-    t2_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
-    t3_tl = read_subject_timeline(dataset, "3_tensor", sid) or {}
-
-    candidates = [
-        s for s in (t2_tl.get("t0_iso"), t3_tl.get("t0_iso"), fallback_t0_iso)
-        if isinstance(s, str) and s
-    ]
-    t0_iso = min(candidates, key=lambda s: parse_iso_timestamp(s))
-
-    mods = set(t2_tl.get("modalities_present", [])) | set(t3_tl.get("modalities_present", [])) | {MODALITY}
-    write_subject_timeline(
-        dataset=dataset,
-        tier="3_tensor",
-        subject_id=sid,
-        t0_iso=t0_iso,
-        t0_source=str(t2_tl.get("t0_source") or t3_tl.get("t0_source") or "earliest_adni_mri_acquisition"),
-        date_shift_note=str(
-            t2_tl.get("date_shift_note")
-            or "ADNI calendar acquisition dates (study-specific de-identification)."
-        ),
-        static_covariates={**t3_tl.get("static_covariates", {}), **t2_tl.get("static_covariates", {})},
-        censoring={**t3_tl.get("censoring", {}), **t2_tl.get("censoring", {})},
-        modalities_present=sorted(mods),
-    )
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="ADNI Step 3 (2_preprocessed/<sid>/im -> 3_tensor/<sid>/im): convert dated .nii.gz to .pt."
     )
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
-    parser.add_argument("--max-subjects", type=int, default=1000)
+    parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
     parser.add_argument(
         "--target-shape",
         type=int,
         nargs=3,
         default=(128, 128, 128),
         metavar=("D", "H", "W"),
-        help="Resampled 3D volume dimensions (default: 128 128 128).",
     )
-    parser.add_argument(
-        "--dtype",
-        choices=("float16", "bfloat16", "float32"),
-        default="float16",
-        help="Output tensor precision (default: float16).",
-    )
+    parser.add_argument("--dtype", choices=("float16", "bfloat16", "float32"), default="float16")
     parser.add_argument("--min-free-gb", type=float, default=25.0)
-    parser.add_argument("--skip-manifest", action="store_true", help="Skip refreshing 3_tensor/manifest.parquet.")
+    parser.add_argument("--skip-manifest", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -252,12 +213,13 @@ def main() -> int:
         sys.exit(f"Error: Preprocessed directory not found: {preprocessed_root}")
 
     allowed = set(args.subjects) if args.subjects else None
+    limit = resolve_subject_limit(args.max_subjects)
     subjects_done = 0
     tensors_written = 0
 
     try:
         for sid, subj_im_dir in iter_subject_modality_dirs(args.dataset, "2_preprocessed", MODALITY):
-            if subjects_done >= args.max_subjects:
+            if limit is not None and subjects_done >= limit:
                 break
             if allowed is not None and sid not in allowed:
                 continue
@@ -267,7 +229,12 @@ def main() -> int:
                 continue
 
             t2_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid)
-            tier2_t0_iso = str(t2_tl["t0_iso"]) if (t2_tl and t2_tl.get("t0_iso")) else None
+            t2_src = str((t2_tl or {}).get("t0_source") or "")
+            tier2_t0_iso = (
+                str(t2_tl["t0_iso"])
+                if (t2_tl and t2_tl.get("t0_iso") and t2_src != "static_germline_cohort")
+                else None
+            )
 
             out_im_dir = get_subject_dir(args.dataset, "3_tensor", sid, MODALITY)
             wrote_for_subject = 0
@@ -291,8 +258,7 @@ def main() -> int:
                         tier2_t0_iso=tier2_t0_iso,
                     )
                     resolved_t0_iso = t0_iso
-                    pt_path = out_im_dir / pt_filename
-                    save_tensor_atomic(payload, pt_path, min_free_gb=args.min_free_gb)
+                    save_tensor_atomic(payload, out_im_dir / pt_filename, min_free_gb=args.min_free_gb)
                     wrote_for_subject += 1
                 except DiskSpaceError:
                     raise
@@ -303,8 +269,11 @@ def main() -> int:
                 subjects_done += 1
                 tensors_written += wrote_for_subject
                 if not args.dry_run and resolved_t0_iso:
-                    sync_tier3_timeline(args.dataset, sid, resolved_t0_iso)
-                    print(f"  [TENSORIZED] {sid}: {wrote_for_subject} dated .pt scan(s) -> {out_im_dir}")
+                    sync_tier3_timeline(args.dataset, sid, MODALITY, fallback_t0_iso=resolved_t0_iso)
+                    print(
+                        f"  [TENSORIZED] {sid}: {wrote_for_subject} dated .pt scan(s) -> {out_im_dir} "
+                        f"(RSS={current_rss_mb():.0f} MB)"
+                    )
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
         return 2
@@ -316,8 +285,8 @@ def main() -> int:
     action = "Would write" if args.dry_run else "Wrote"
     out_root = get_tier_dir(args.dataset, "3_tensor")
     print(
-        f"\n[SUMMARY] {action} {tensors_written} dated .pt volume(s) across {subjects_done} subject(s) "
-        f"in {out_root}/<subject_id>/{MODALITY}/."
+        f"\n[SUMMARY] {action} {tensors_written:,} dated .pt volume(s) across {subjects_done:,} subject(s) "
+        f"in {out_root}/<subject_id>/{MODALITY}/ (final RSS={current_rss_mb():.0f} MB)."
     )
     return 0
 

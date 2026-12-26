@@ -3,16 +3,16 @@
 data/1000_genomes/3_tensorize.py
 
 Step 3 (2_preprocessed -> 3_tensor):
-Memory-bounded, chromosome-partitioned Set-BPE grammar fitter and tensorizer:
+Memory-bounded, chromosome-partitioned Set-BPE grammar fitter and tensorizer
+for 1000 Genomes (and ADNI WGS via `--dataset adni`):
 1. Fits a leak-free 50 kb window Set-BPE haplotype grammar strictly on `train`
-   subjects one chromosome at a time (`2_preprocessed/gen_haplotype_grammar.json`)
-   so peak RAM stays bounded even across 2,504+ whole-genome subjects, and
-   compiles a fast tensorized lookup table (`3_tensor/gen_grammar_compiled.pt`).
+   subjects (`deterministic_train_subset`) one chromosome at a time so peak RAM
+   stays bounded across full WGS cohorts (`2_preprocessed/gen_haplotype_grammar.json`),
+   and compiles a runtime tensorized merge table (`3_tensor/gen_grammar_compiled.pt`).
 2. Writes unmerged common base tokens + rare residual variants into each
-   subject's `3_tensor/<sid>/gen/static_gen.pt` so `StochasticGenomicViewCompiler`
-   can dynamically sample variable haplotype / NTv3 views onto an aligned 50 kb
-   window grid every training epoch (while keeping fallback `positions` and
-   `dosages` keys for legacy smoke tests).
+   subject's `3_tensor/<sid>/gen/static_gen.pt` for dynamic multi-view compilation
+   via `StochasticGenomicViewCompiler`, syncs `subject_timeline.json` via
+   `sync_tier3_timeline`, and refreshes `3_tensor/manifest.parquet`.
 
 Run from repo root:
     python3 data/1000_genomes/3_tensorize.py --dry-run
@@ -23,10 +23,8 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import gc
-import hashlib
 import json
 from pathlib import Path
-import resource
 import sys
 import time
 from typing import Any
@@ -40,11 +38,15 @@ if __package__ in (None, ""):
 from data.utils import (
     DiskSpaceError,
     build_tensor_manifest,
+    current_rss_mb,
+    deterministic_train_subset,
     get_subject_dir,
     get_tier_dir,
-    read_subject_timeline,
+    is_modality_complete,
+    normalize_subject_id,
+    resolve_subject_limit,
     save_tensor_atomic,
-    write_subject_timeline,
+    sync_tier3_timeline,
 )
 
 DATASET_NAME = "1000_genomes"
@@ -58,46 +60,14 @@ ID_TO_CHROM: dict[int, str] = {
 }
 
 
-def current_rss_mb() -> float:
-    """Return current resident set size (RSS) in MiB on Linux/macOS."""
-    try:
-        status = Path("/proc/self/status")
-        if status.is_file():
-            for line in status.read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
-                    return float(line.split()[1]) / 1024.0
-    except OSError:
-        pass
-    ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return (ru / (1024.0 * 1024.0)) if sys.platform == "darwin" else (ru / 1024.0)
-
-
 def linear_window_id(chrom_id: int, pos: int, window_bp: int) -> int:
     """Map `(chrom_id, pos)` to a globally unique, monotonic integer 50 kb window ID."""
     windows_per_chrom = CHROM_LINEAR_STRIDE // window_bp
     return int(chrom_id) * windows_per_chrom + (int(pos) // window_bp)
 
 
-def _deterministic_train_subset(
-    subject_ids: list[str], dataset: str, seed: int, train_ratio: float = 0.8
-) -> set[str]:
-    if len(subject_ids) <= 2:
-        return set(subject_ids[:1])
-    ordered = sorted(
-        subject_ids,
-        key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode("utf-8")).hexdigest() + f":{sid}",
-    )
-    n_train = max(1, int(len(ordered) * train_ratio))
-    return set(ordered[:n_train])
-
-
-def _load_chrom_slice(
-    npz_path: Path, target_chrom: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Load only `(pos, allele_hash)` rows belonging to `target_chrom` from a sorted
-    `static_variants.npz` archive via `np.searchsorted`.
-    """
+def _load_chrom_slice(npz_path: Path, target_chrom: int) -> tuple[np.ndarray, np.ndarray]:
+    """Load only `(pos, allele_hash)` rows for `target_chrom` from a sorted `static_variants.npz`."""
     with np.load(npz_path) as data:
         chroms = data["chrom_id"]
         if chroms.size == 0:
@@ -110,7 +80,7 @@ def _load_chrom_slice(
 
 
 def _discover_present_chroms(npz_paths: list[Path]) -> list[int]:
-    """Quickly find which chromosome IDs (`1..25`) are present across training subjects."""
+    """Identify which chromosome IDs (`1..25`) exist across training subjects."""
     present: set[int] = set()
     for p in npz_paths:
         with np.load(p) as data:
@@ -123,6 +93,7 @@ def _discover_present_chroms(npz_paths: list[Path]) -> list[int]:
 
 
 def fit_window_set_grammar(
+    dataset: str,
     tier2_root: Path,
     train_sids: set[str],
     window_bp: int,
@@ -148,13 +119,9 @@ def fit_window_set_grammar(
         f"across {len(train_npz_paths):,} training subject(s) (RSS={current_rss_mb():.0f} MB)."
     )
 
-    # -------------------------------------------------------------------------
-    # Stage A: Assign contiguous base token IDs (1 .. num_base_tokens - 1)
-    #          chromosome-by-chromosome so only 1 chromosome's Counter lives in RAM.
-    # -------------------------------------------------------------------------
+    # Stage A: Assign contiguous base token IDs (1 .. num_base_tokens - 1) per chromosome
     next_token_id = 1  # Reserve 0 for PAD / ID-free NTv3 tokens
     base_tokens: dict[str, dict[str, int]] = {}
-    # Per-chromosome compact maps for Stage B: chrom_id -> {allele_hash: (tok_id, lin_pos)}
     chrom_hash_to_tok: dict[int, dict[int, tuple[int, int]]] = {}
     observed_windows_set: set[int] = set()
 
@@ -168,7 +135,6 @@ def fit_window_set_grammar(
             pos_arr, hash_arr = _load_chrom_slice(npz_p, c_id)
             if hash_arr.size == 0:
                 continue
-            # Vectorized unique per subject if duplicate hashes somehow occurred
             for pos_v, vh in zip(pos_arr.tolist(), hash_arr.tolist()):
                 vh_i = int(vh)
                 var_counts[vh_i] += 1
@@ -208,11 +174,7 @@ def fit_window_set_grammar(
 
     num_base_tokens = next_token_id
 
-    # -------------------------------------------------------------------------
-    # Stage B: Fit Set-BPE pair-merge rules one chromosome at a time, allocating
-    #          merged macro-token IDs >= `num_base_tokens` and freeing window
-    #          sets immediately after each chromosome finishes.
-    # -------------------------------------------------------------------------
+    # Stage B: Fit Set-BPE pair-merge rules per chromosome, freeing window sets after each chromosome
     merge_rules_flat: list[list[int]] = []  # [window_id, tok_a, tok_b, new_tok, mid_linear_pos]
     raw_occ = 0
     comp_occ = 0
@@ -304,7 +266,7 @@ def fit_window_set_grammar(
     )
 
     return {
-        "dataset": DATASET_NAME,
+        "dataset": dataset,
         "window_bp": window_bp,
         "min_common_count": min_common_count,
         "max_merges_per_window": max_merges_per_window,
@@ -323,13 +285,9 @@ def save_compiled_grammar_pt(
     ntv3_dim: int,
     min_free_gb: float,
 ) -> None:
-    """Compile JSON grammar + optional NTv3 lookup into a fast tensor bundle for DataLoader workers."""
+    """Compile JSON grammar + optional NTv3 lookup into a runtime tensor bundle for DataLoader workers."""
     rules = grammar.get("merge_rules", [])
-    rules_t = (
-        torch.tensor(rules, dtype=torch.long)
-        if rules
-        else torch.zeros((0, 5), dtype=torch.long)
-    )
+    rules_t = torch.tensor(rules, dtype=torch.long) if rules else torch.zeros((0, 5), dtype=torch.long)
     obs_win_t = torch.tensor(grammar.get("observed_windows", []), dtype=torch.long)
 
     num_base = int(grammar["num_base_tokens"])
@@ -368,19 +326,15 @@ def build_subject_base_tensor(
     fallback_seq_len: int,
     ntv3_lookup: dict[int, torch.Tensor] | None,
 ) -> dict[str, Any]:
-    """
-    Package unmerged common base tokens and rare variants sorted by `(window_id, linear_pos)`
-    using a compact `int -> int` token lookup (`hash_to_base_tok`) rather than string keys.
-    """
+    """Package unmerged common base tokens and rare variants sorted by `(window_id, linear_pos)`."""
     with np.load(npz_path) as data:
         chroms = data["chrom_id"].tolist()
         positions = data["pos"].tolist()
         hashes = data["allele_hash"].tolist()
         dosages = data["dosage"].tolist()
 
-    common_rows: list[tuple[int, int, int, float]] = []  # (win_id, lin_pos, base_tok_id, dosage)
-    rare_rows: list[tuple[int, int, float, int]] = []    # (win_id, lin_pos, dosage, allele_hash)
-
+    common_rows: list[tuple[int, int, int, float]] = []
+    rare_rows: list[tuple[int, int, float, int]] = []
     windows_per_chrom = CHROM_LINEAR_STRIDE // window_bp
 
     for c_id, pos, v_hash, dos in zip(chroms, positions, hashes, dosages):
@@ -449,7 +403,7 @@ def build_subject_base_tensor(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="1000 Genomes Step 3 (Memory-bounded chromosome-by-chromosome grammar + static_gen.pt)."
+        description="1000 Genomes / WGS Step 3 (Memory-bounded chromosome-by-chromosome grammar + static_gen.pt)."
     )
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
@@ -484,9 +438,10 @@ def main() -> int:
     if not all_sids:
         sys.exit(f"Error: No subjects with gen/static_variants.npz found under {tier2_root}")
 
-    allowed = {str(s) for s in args.subjects} if args.subjects else None
+    allowed = {normalize_subject_id(str(s), args.dataset) for s in args.subjects} if args.subjects else None
     filtered_sids = [s for s in all_sids if (allowed is None or s in allowed)]
-    target_sids = filtered_sids[: args.max_subjects] if args.max_subjects > 0 else filtered_sids
+    limit = resolve_subject_limit(args.max_subjects)
+    target_sids = filtered_sids[:limit] if limit is not None else filtered_sids
 
     if args.dry_run:
         print(
@@ -503,9 +458,10 @@ def main() -> int:
             f"from {grammar_json_path} (RSS={current_rss_mb():.0f} MB)"
         )
     else:
-        train_sids = _deterministic_train_subset(all_sids, args.dataset, seed=args.seed, train_ratio=0.8)
+        train_sids = deterministic_train_subset(all_sids, args.dataset, seed=args.seed, train_ratio=0.8)
         eff_min = min(args.min_common_count, max(1, len(train_sids) // 2))
         grammar = fit_window_set_grammar(
+            dataset=args.dataset,
             tier2_root=tier2_root,
             train_sids=train_sids,
             window_bp=args.window_bp,
@@ -532,8 +488,6 @@ def main() -> int:
     )
     print(f"[GRAMMAR] Wrote compiled runtime merge table -> {compiled_pt_path} (RSS={current_rss_mb():.0f} MB)")
 
-    # Convert verbose nested `base_tokens` JSON dict into a compact `int -> int` map
-    # and release the nested metadata dicts before looping over subjects.
     window_bp = int(grammar["window_bp"])
     vocab_size = int(grammar["vocab_size"])
     hash_to_base_tok: dict[int, int] = {
@@ -550,7 +504,7 @@ def main() -> int:
             npz_path = tier2_root / sid / "gen" / "static_variants.npz"
             out_gen_dir = get_subject_dir(args.dataset, "3_tensor", sid, "gen")
             pt_path = out_gen_dir / "static_gen.pt"
-            if not args.overwrite and pt_path.is_file():
+            if not args.overwrite and is_modality_complete(out_gen_dir, ".pt", allow_static=True):
                 continue
 
             payload = build_subject_base_tensor(
@@ -562,20 +516,14 @@ def main() -> int:
             )
             save_tensor_atomic(payload, pt_path, min_free_gb=args.min_free_gb)
 
-            t2_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid) or {}
-            write_subject_timeline(
+            sync_tier3_timeline(
                 dataset=args.dataset,
-                tier="3_tensor",
                 subject_id=sid,
-                t0_iso=str(t2_tl.get("t0_iso") or "2000-01-01"),
-                t0_source=str(t2_tl.get("t0_source") or "static_germline_cohort"),
-                static_covariates={
-                    **t2_tl.get("static_covariates", {}),
+                modality="gen",
+                extra_covariates={
                     "num_common_base_variants": int(payload["common_base_token_ids"].numel()),
                     "num_rare_variants": int(payload["rare_positions"].numel()),
                 },
-                censoring=t2_tl.get("censoring", {}),
-                modalities_present=["gen"],
             )
             written += 1
 
@@ -596,7 +544,7 @@ def main() -> int:
 
     print(
         f"\n[SUMMARY] Wrote {written:,} multi-view `static_gen.pt` tensor(s) "
-        f"(vocab_size={vocab_size:,}, final RSS={current_rss_mb():.0f} MB)."
+        f"for {args.dataset} (vocab_size={vocab_size:,}, final RSS={current_rss_mb():.0f} MB)."
     )
     return 0
 

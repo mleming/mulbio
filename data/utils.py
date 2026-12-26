@@ -18,6 +18,11 @@ import shutil
 import tempfile
 from typing import Any, Iterator, Literal
 import zipfile
+import hashlib
+import resource
+import subprocess
+from typing import Iterator, TextIO
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = REPO_ROOT / "data"
@@ -37,6 +42,232 @@ SPAN_PREFIX_RE = re.compile(
     r"^(?P<start>\d{4}-\d{2}-\d{2})_to_(?P<end>\d{4}-\d{2}-\d{2})_(?P<desc>.+)$"
 )
 
+STATIC_PLACEHOLDER_T0 = "2000-01-01"
+STATIC_PLACEHOLDER_SOURCE = "static_germline_cohort"
+_ADNI_SID_CORE_RE = re.compile(r"(\d{3}_S_\d{4})")
+_DECOMPRESS_BIN: str | None = shutil.which("pigz") or shutil.which("gzip")
+
+
+def current_rss_mb() -> float:
+    """Return current resident set size (RSS) in MiB on Linux/macOS."""
+    try:
+        status = Path("/proc/self/status")
+        if status.is_file():
+            for line in status.read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    return float(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return (ru / (1024.0 * 1024.0)) if sys.platform == "darwin" else (ru / 1024.0)
+
+
+def decompressor_name() -> str:
+    """Return active external gzip binary name (`'pigz'`, `'gzip'`, or `'python-gzip'`)."""
+    return Path(_DECOMPRESS_BIN).name if _DECOMPRESS_BIN else "python-gzip"
+
+
+@contextmanager
+def open_text_stream(path: Path) -> Iterator[TextIO]:
+    """
+    Stream text lines from plain or `.gz` files, offloading `.gz` decompression
+    to `pigz -dc` or `gzip -dc` subprocess pipes when available.
+    """
+    is_gz = path.name.lower().endswith(".gz")
+    proc: subprocess.Popen[str] | None = None
+    fh: TextIO | None = None
+    try:
+        if is_gz and _DECOMPRESS_BIN is not None:
+            proc = subprocess.Popen(
+                [_DECOMPRESS_BIN, "-dc", str(path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1024 * 1024,
+            )
+            assert proc.stdout is not None
+            yield proc.stdout
+        elif is_gz:
+            fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
+            yield fh
+        else:
+            fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
+            yield fh
+    finally:
+        if fh is not None:
+            fh.close()
+        if proc is not None:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait()
+
+
+def resolve_subject_limit(max_subjects: int | None) -> int | None:
+    """Normalize CLI `--max-subjects` where `0` or `None` means no cap (all subjects)."""
+    if max_subjects is None or max_subjects <= 0:
+        return None
+    return int(max_subjects)
+
+
+def normalize_subject_id(raw_sid: str, dataset: str | None = None) -> str:
+    """
+    Canonicalize subject IDs across modalities (e.g. stripping VCF sample prefixes
+    like `ADNI_002_S_0413` or `s_002_S_0413` -> `002_S_0413` when `dataset == 'adni'`).
+    """
+    cleaned = raw_sid.strip()
+    if dataset == "adni" or _ADNI_SID_CORE_RE.search(cleaned):
+        m = _ADNI_SID_CORE_RE.search(cleaned)
+        if m and (dataset == "adni" or cleaned.upper().startswith("ADNI")):
+            return m.group(1)
+    return cleaned
+
+
+def is_modality_complete(mod_dir: Path, ext: str, allow_static: bool = False) -> bool:
+    """
+    Return True if `mod_dir` contains non-empty outputs matching `ext` with valid
+    `YYYY-MM-DD_d+NNNNN_` temporal prefixes (or `static_*` when `allow_static=True`).
+    """
+    if not mod_dir.is_dir():
+        return False
+    files = [p for p in mod_dir.glob(f"*{ext}") if p.is_file() and not p.name.startswith(".")]
+    if not files:
+        return False
+    return all(
+        bool(TEMPORAL_PREFIX_RE.match(p.name)) or (allow_static and p.name.startswith("static_"))
+        for p in files
+    )
+
+
+def normalize_dicom_dt(date_str: str | None, time_str: str | None = None) -> str | None:
+    """Convert DICOM DA (`YYYYMMDD` or `YYYY-MM-DD`) + TM (`HHMMSS.frac`) into ISO-8601."""
+    if not date_str:
+        return None
+    clean_d = re.sub(r"[^0-9]", "", date_str.strip())
+    if len(clean_d) < 8:
+        return None
+    iso_date = f"{clean_d[:4]}-{clean_d[4:6]}-{clean_d[6:8]}"
+    try:
+        parse_iso_timestamp(iso_date)
+    except ValueError:
+        return None
+
+    if time_str:
+        clean_t = re.sub(r"[^0-9]", "", time_str.strip().split(".")[0])
+        if clean_t:
+            # Handle both 4-digit HHMM and 6-digit HHMMSS (or zero-padded numeric DICOM TM)
+            t_pad = clean_t.zfill(6)[:6] if len(clean_t) in (5, 6) else (clean_t + "00")[:6]
+            if len(clean_t) >= 4:
+                hh, mm, ss = int(t_pad[:2]), int(t_pad[2:4]), int(t_pad[4:6])
+                if hh < 24 and mm < 60 and ss < 60 and (hh, mm) != (0, 0):
+                    return f"{iso_date}T{hh:02d}:{mm:02d}:{ss:02d}"
+    return iso_date
+
+
+def deterministic_train_subset(
+    subject_ids: list[str],
+    dataset: str,
+    seed: int = 42,
+    train_ratio: float = 0.8,
+) -> set[str]:
+    """
+    Return the deterministic SHA-256 `train` subject ID subset (matching `splits.py`)
+    for leak-free vocabulary, Set-BPE grammar, and feature-scaler fitting.
+    """
+    if not subject_ids:
+        return set()
+    if len(subject_ids) <= 2:
+        return {subject_ids[0]}
+    ordered = sorted(
+        subject_ids,
+        key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode("utf-8")).hexdigest() + f":{sid}",
+    )
+    n_train = max(1, int(len(ordered) * train_ratio))
+    return set(ordered[:n_train])
+
+
+def upsert_subject_timeline(
+    dataset: str,
+    tier: TierName,
+    subject_id: str,
+    modality: str,
+    candidate_t0_iso: str | None = None,
+    t0_source: str = "",
+    date_shift_note: str = "",
+    static_covariates: dict[str, object] | None = None,
+    censoring: dict[str, object] | None = None,
+    is_static_placeholder: bool = False,
+) -> str:
+    """
+    Atomically merge a modality's metadata into `subject_timeline.json`, rebasing
+    existing temporally prefixed filenames if `candidate_t0_iso` predates `t0_iso`,
+    and automatically replacing synthetic static-only `t0_iso` placeholders
+    (`static_germline_cohort`) when real dated clinical/imaging events arrive.
+    """
+    existing = read_subject_timeline(dataset, tier, subject_id) or {}
+    old_t0 = existing.get("t0_iso") if isinstance(existing.get("t0_iso"), str) else None
+    old_src = str(existing.get("t0_source") or "")
+
+    if is_static_placeholder or not candidate_t0_iso:
+        resolved_t0 = old_t0 or candidate_t0_iso or STATIC_PLACEHOLDER_T0
+        resolved_src = old_src or t0_source or STATIC_PLACEHOLDER_SOURCE
+    else:
+        if old_t0 is None or old_src == STATIC_PLACEHOLDER_SOURCE:
+            # First real dated modality overrides synthetic germline placeholder
+            resolved_t0 = candidate_t0_iso
+            resolved_src = t0_source or old_src
+        else:
+            best = min((old_t0, candidate_t0_iso), key=lambda s: parse_iso_timestamp(s))
+            resolved_t0 = rebase_subject_t0_if_earlier(dataset, tier, subject_id, best)
+            resolved_src = t0_source if resolved_t0 != old_t0 and t0_source else (old_src or t0_source)
+
+    merged_mods = sorted(set(existing.get("modalities_present", [])) | {modality})
+    merged_cov = {**existing.get("static_covariates", {}), **(static_covariates or {})}
+    merged_cen = {**existing.get("censoring", {}), **(censoring or {})}
+    resolved_note = date_shift_note or str(existing.get("date_shift_note") or "")
+
+    write_subject_timeline(
+        dataset=dataset,
+        tier=tier,
+        subject_id=subject_id,
+        t0_iso=resolved_t0,
+        t0_source=resolved_src,
+        date_shift_note=resolved_note,
+        static_covariates=merged_cov,
+        censoring=merged_cen,
+        modalities_present=merged_mods,
+    )
+    return resolved_t0
+
+
+def sync_tier3_timeline(
+    dataset: str,
+    subject_id: str,
+    modality: str,
+    fallback_t0_iso: str | None = None,
+    extra_covariates: dict[str, object] | None = None,
+) -> str:
+    """Propagate and merge Tier-2 `subject_timeline.json` into Tier-3 for `modality`."""
+    t2_tl = read_subject_timeline(dataset, "2_preprocessed", subject_id) or {}
+    t2_src = str(t2_tl.get("t0_source") or "")
+    t2_t0 = t2_tl.get("t0_iso") if isinstance(t2_tl.get("t0_iso"), str) else fallback_t0_iso
+    is_placeholder = (t2_src == STATIC_PLACEHOLDER_SOURCE) and (fallback_t0_iso is None)
+
+    return upsert_subject_timeline(
+        dataset=dataset,
+        tier="3_tensor",
+        subject_id=subject_id,
+        modality=modality,
+        candidate_t0_iso=t2_t0,
+        t0_source=t2_src,
+        date_shift_note=str(t2_tl.get("date_shift_note") or ""),
+        static_covariates={**t2_tl.get("static_covariates", {}), **(extra_covariates or {})},
+        censoring=t2_tl.get("censoring", {}),
+        is_static_placeholder=is_placeholder,
+    )
 
 class DiskSpaceError(RuntimeError):
     """Raised when free disk space would drop below the configured safety floor."""
