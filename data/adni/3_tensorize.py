@@ -2,17 +2,12 @@
 """
 data/adni/3_tensorize.py
 
-Step 3 (2_preprocessed -> 3_tensor):
-Reads dated `.nii.gz` volumes and `subject_timeline.json` from
-`data/adni/2_preprocessed/<subject_id>/`, canonicalizes to RAS+, normalizes
-foreground voxels, resamples to a uniform 3D grid, embeds `acq_date_iso` and
-continuous `days_from_t0`, and writes:
-
-    data/adni/3_tensor/<subject_id>/subject_timeline.json
-    data/adni/3_tensor/<subject_id>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt
+Step 3 (2_preprocessed -> 3_tensor) strictly for `adni`:
+Automatically tensorizes all preprocessed ADNI modalities (`im` + `gen`) and
+refreshes `data/adni/3_tensor/manifest.parquet` in a single run.
 
 Run from repo root:
-    python3 -m data.adni.3_tensorize --max-subjects 10 --dry-run
+    python3 -m data.adni.3_tensorize --dry-run
     python3 -m data.adni.3_tensorize --target-shape 128 128 128 --dtype float16
 """
 from __future__ import annotations
@@ -30,6 +25,7 @@ import torch.nn.functional as F
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from data.genomics_utils import run_genomics_tensorize
 from data.utils import (
     DiskSpaceError,
     ModalityName,
@@ -48,7 +44,7 @@ from data.utils import (
 )
 
 DATASET_NAME = "adni"
-MODALITY: ModalityName = "im"
+IM_MODALITY: ModalityName = "im"
 
 
 def strip_nii_ext(filename: str) -> str:
@@ -178,9 +174,8 @@ def nifti_to_tensor_dict(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="ADNI Step 3 (2_preprocessed/<sid>/im -> 3_tensor/<sid>/im): convert dated .nii.gz to .pt."
+        description="ADNI Step 3 (2_preprocessed -> 3_tensor): tensorizes all ADNI imaging & genetics."
     )
-    parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
     parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
     parser.add_argument(
@@ -191,6 +186,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("D", "H", "W"),
     )
     parser.add_argument("--dtype", choices=("float16", "bfloat16", "float32"), default="float16")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--rebuild-grammar", action="store_true")
     parser.add_argument("--min-free-gb", type=float, default=25.0)
     parser.add_argument("--skip-manifest", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
@@ -208,18 +205,20 @@ def main() -> int:
     out_dtype = dtype_map[args.dtype]
     target_shape = (args.target_shape[0], args.target_shape[1], args.target_shape[2])
 
-    preprocessed_root = get_tier_dir(args.dataset, "2_preprocessed")
+    preprocessed_root = get_tier_dir(DATASET_NAME, "2_preprocessed")
     if not preprocessed_root.is_dir():
-        sys.exit(f"Error: Preprocessed directory not found: {preprocessed_root}")
+        sys.exit(f"Error: ADNI Tier-2 directory not found: {preprocessed_root}")
 
     allowed = set(args.subjects) if args.subjects else None
     limit = resolve_subject_limit(args.max_subjects)
-    subjects_done = 0
-    tensors_written = 0
+    im_subjects_done = 0
+    im_tensors_written = 0
+    gen_tensors_written = 0
 
     try:
-        for sid, subj_im_dir in iter_subject_modality_dirs(args.dataset, "2_preprocessed", MODALITY):
-            if limit is not None and subjects_done >= limit:
+        # 1. Imaging (`im`)
+        for sid, subj_im_dir in iter_subject_modality_dirs(DATASET_NAME, "2_preprocessed", IM_MODALITY):
+            if limit is not None and im_subjects_done >= limit:
                 break
             if allowed is not None and sid not in allowed:
                 continue
@@ -228,7 +227,7 @@ def main() -> int:
             if not niftis:
                 continue
 
-            t2_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid)
+            t2_tl = read_subject_timeline(DATASET_NAME, "2_preprocessed", sid)
             t2_src = str((t2_tl or {}).get("t0_source") or "")
             tier2_t0_iso = (
                 str(t2_tl["t0_iso"])
@@ -236,7 +235,7 @@ def main() -> int:
                 else None
             )
 
-            out_im_dir = get_subject_dir(args.dataset, "3_tensor", sid, MODALITY)
+            out_im_dir = get_subject_dir(DATASET_NAME, "3_tensor", sid, IM_MODALITY)
             wrote_for_subject = 0
             resolved_t0_iso: str | None = tier2_t0_iso
 
@@ -246,7 +245,7 @@ def main() -> int:
                     continue
 
                 if args.dry_run:
-                    print(f"  [DRY-RUN] {nii_path} -> {expected_pt} ({target_shape}, {args.dtype})")
+                    print(f"  [DRY-RUN:IM] {nii_path} -> {expected_pt} ({target_shape}, {args.dtype})")
                     wrote_for_subject += 1
                     continue
 
@@ -266,27 +265,41 @@ def main() -> int:
                     print(f"  [WARN] Failed on {nii_path}: {err}", file=sys.stderr)
 
             if wrote_for_subject > 0:
-                subjects_done += 1
-                tensors_written += wrote_for_subject
+                im_subjects_done += 1
+                im_tensors_written += wrote_for_subject
                 if not args.dry_run and resolved_t0_iso:
-                    sync_tier3_timeline(args.dataset, sid, MODALITY, fallback_t0_iso=resolved_t0_iso)
+                    sync_tier3_timeline(DATASET_NAME, sid, IM_MODALITY, fallback_t0_iso=resolved_t0_iso)
                     print(
-                        f"  [TENSORIZED] {sid}: {wrote_for_subject} dated .pt scan(s) -> {out_im_dir} "
+                        f"  [IM-TENSORIZED] {sid}: {wrote_for_subject} dated .pt scan(s) -> {out_im_dir} "
                         f"(RSS={current_rss_mb():.0f} MB)"
                     )
+
+        # 2. Genomics (`gen`, automatically included whenever Tier-2 `static_variants.npz` exist)
+        gen_tensors_written = run_genomics_tensorize(
+            dataset=DATASET_NAME,
+            subjects=args.subjects,
+            max_subjects=args.max_subjects,
+            seed=args.seed,
+            rebuild_grammar=args.rebuild_grammar,
+            min_free_gb=args.min_free_gb,
+            overwrite=args.overwrite,
+            dry_run=args.dry_run,
+        )
+
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
         return 2
 
-    if not args.dry_run and not args.skip_manifest and tensors_written > 0:
-        manifest_path = build_tensor_manifest(args.dataset)
-        print(f"[MANIFEST] Updated longitudinal tensor manifest: {manifest_path}")
+    total_written = im_tensors_written + gen_tensors_written
+    if not args.dry_run and not args.skip_manifest and total_written > 0:
+        manifest_path = build_tensor_manifest(DATASET_NAME)
+        print(f"[MANIFEST] Updated ADNI tensor manifest: {manifest_path}")
 
     action = "Would write" if args.dry_run else "Wrote"
-    out_root = get_tier_dir(args.dataset, "3_tensor")
+    out_root = get_tier_dir(DATASET_NAME, "3_tensor")
     print(
-        f"\n[SUMMARY] {action} {tensors_written:,} dated .pt volume(s) across {subjects_done:,} subject(s) "
-        f"in {out_root}/<subject_id>/{MODALITY}/ (final RSS={current_rss_mb():.0f} MB)."
+        f"\n[SUMMARY] {action} {im_tensors_written:,} `im` volume(s) and {gen_tensors_written:,} `gen` tensor(s) "
+        f"in {out_root}/<subject_id>/ (final RSS={current_rss_mb():.0f} MB)."
     )
     return 0
 

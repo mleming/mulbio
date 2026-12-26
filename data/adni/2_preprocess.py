@@ -2,29 +2,17 @@
 """
 data/adni/2_preprocess.py
 
-Step 2 (1_raw -> 2_preprocessed):
-Unified ADNI preprocessor for:
-  1. Imaging (`im`): Extracts per-subject ADNI MRI/PET sessions one subject at
-     a time from `.zip` archives or unzipped DICOM/NIfTI trees in `data/adni/1_raw/`
-     (automatically skipping genetic `*_snps.zip` / `gen/` folders), converts to
-     dated `.nii.gz` + `.json`, and anchors/rebases `t0_iso` in `subject_timeline.json`:
-         data/adni/2_preprocessed/<subject_id>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz
-
-  2. Genomics (`gen`): Delegates to the memory-bounded zero-scratch VCF/tar/zip
-     spiller (`data/1000_genomes/2_preprocess.py --dataset adni`) when `.vcf.tar`,
-     `.vcf.gz`, or `*_snps.zip` files are present under `data/adni/1_raw/gen/`
-     (or `data/adni/1_raw/`):
-         data/adni/2_preprocessed/<subject_id>/gen/static_variants.npz
+Step 2 (1_raw -> 2_preprocessed) strictly for `adni`:
+Automatically preprocesses all available ADNI raw modalities under `data/adni/1_raw/`:
+  1. Imaging (`im`): Unzipped DICOM/NIfTI subject folders and imaging `.zip`
+     archives -> `data/adni/2_preprocessed/<sid>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz`
+  2. Genomics (`gen`): Joint-called WGS `.vcf.tar` archives + fallback per-subject
+     `*_snps.zip` archives (in `1_raw/gen` or `1_raw/`) ->
+     `data/adni/2_preprocessed/<sid>/gen/static_variants.npz`
 
 Run from repo root:
-    # Dry-run both imaging and genomics:
     python3 -m data.adni.2_preprocess --dry-run
-
-    # Run only ADNI genomics (e.g. from symlinked data/adni/1_raw/gen):
-    python3 -m data.adni.2_preprocess --modalities gen --dry-run
-
-    # Run only ADNI MRI imaging:
-    python3 -m data.adni.2_preprocess --modalities im --max-subjects 20
+    python3 -m data.adni.2_preprocess --max-subjects 0
 """
 from __future__ import annotations
 
@@ -41,6 +29,7 @@ import zipfile
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from data.genomics_utils import run_genomics_preprocess
 from data.utils import (
     DiskSpaceError,
     ModalityName,
@@ -67,22 +56,16 @@ from data.utils import (
 
 DATASET_NAME = "adni"
 IM_MODALITY: ModalityName = "im"
-ADNI_MODALITIES = ("im", "gen")
 ADNI_SUBJECT_RE = re.compile(r"(?:^|/)(\d{3}_S_\d{4})(?=/|$)")
+ADNI_SID_EXACT_RE = re.compile(r"^\d{3}_S_\d{4}$")
 ADNI_PATH_DATE_RE = re.compile(
     r"((?:19|20)\d{2}-\d{2}-\d{2})(?:[_T](\d{2})[_:](\d{2})(?:[_:](\d{2}))?)?"
 )
 DCM2NIIX_TIME_RE = re.compile(r"ses-((?:19|20)\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})")
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
-REPO_ROOT = Path(__file__).resolve().parents[2]
-GENOMIC_PREPROCESS_SCRIPT = REPO_ROOT / "data" / "1000_genomes" / "2_preprocess.py"
 
 
-# ---------------------------------------------------------------------------
-# Helpers to Separate Imaging Archives from Genetic Archives in `1_raw/`
-# ---------------------------------------------------------------------------
 def _is_genetic_path(path: Path, source_root: Path) -> bool:
-    """Return True if `path` belongs to ADNI genetic archives (`gen/`, `*_snps.zip`, `*.vcf*`)."""
     lower_name = path.name.lower()
     if (
         lower_name.endswith(("_snps.zip", ".vcf", ".vcf.gz", ".vcf.bgz", ".vcf.tar"))
@@ -92,55 +75,43 @@ def _is_genetic_path(path: Path, source_root: Path) -> bool:
         return True
     try:
         rel_parts = [pt.lower() for pt in path.relative_to(source_root).parts]
-        if "gen" in rel_parts or "genetics" in rel_parts or "genomics" in rel_parts:
+        if any(tag in rel_parts for tag in ("gen", "genetics", "genomics")):
             return True
     except ValueError:
         pass
     return False
 
 
-def discover_genetic_source_dir(source: Path) -> Path | None:
-    """Locate ADNI genetic directory (`1_raw/gen` symlink/dir or `source` itself if it holds VCFs/tars)."""
+def _discover_genetic_root(source: Path) -> Path | None:
     if not source.is_dir():
         return None
     for sub_name in ("gen", "genetics", "genomics"):
         cand = source / sub_name
         if cand.exists() and cand.resolve().is_dir():
             return cand.resolve()
-
-    # Check if `.vcf.tar`, `.vcf.gz`, or `*_snps.zip` sit directly inside `source`
     for p in source.iterdir():
-        lower = p.name.lower()
-        if lower.endswith((".vcf.tar", ".vcf.gz", ".vcf", "_snps.zip")):
+        if p.name.lower().endswith((".vcf.tar", ".vcf.gz", ".vcf", "_snps.zip")):
             return source.resolve()
     return None
 
 
-# ---------------------------------------------------------------------------
-# Modality 1: ADNI MRI / PET Imaging (`im`)
-# ---------------------------------------------------------------------------
 def discover_unzipped_subjects(root_dir: Path) -> dict[str, Path]:
-    """Find top-most `<subject_id>/` imaging directories anywhere inside `1_raw/` (following symlinks safely)."""
     found: dict[str, Path] = {}
     for path in sorted(root_dir.rglob("*")):
         if _is_genetic_path(path, root_dir):
             continue
-        if path.is_dir() and re.fullmatch(r"\d{3}_S_\d{4}", path.name):
+        if path.is_dir() and ADNI_SID_EXACT_RE.match(path.name):
             found.setdefault(path.name, path)
     return found
 
 
 def extract_dicom_dates_fallback(dicom_root: Path) -> list[str]:
-    """Extract acquisition dates from ADNI directory paths or optional pydicom headers."""
     dates: list[str] = []
     for p in sorted(dicom_root.rglob("*")):
         m = ADNI_PATH_DATE_RE.search(str(p.relative_to(dicom_root)))
         if m:
             ymd, hh, mm, ss = m.group(1), m.group(2), m.group(3), m.group(4)
-            if hh and mm and (hh, mm) != ("00", "00"):
-                dates.append(f"{ymd}T{hh}:{mm}:{ss or '00'}")
-            else:
-                dates.append(ymd)
+            dates.append(f"{ymd}T{hh}:{mm}:{ss or '00'}" if (hh and mm and (hh, mm) != ("00", "00")) else ymd)
 
     if dates:
         return sorted(set(dates))
@@ -157,11 +128,7 @@ def extract_dicom_dates_fallback(dicom_root: Path) -> list[str]:
                     str(p),
                     stop_before_pixels=True,
                     specific_tags=[
-                        "AcquisitionDateTime",
-                        "AcquisitionDate",
-                        "StudyDate",
-                        "AcquisitionTime",
-                        "StudyTime",
+                        "AcquisitionDateTime", "AcquisitionDate", "StudyDate", "AcquisitionTime", "StudyTime"
                     ],
                 )
                 acq_dt = str(getattr(ds, "AcquisitionDateTime", "") or "")
@@ -189,7 +156,6 @@ def infer_nifti_acquisition_iso(
     sidecar_data: dict[str, object],
     fallback_dates: list[str],
 ) -> str:
-    """Resolve an ISO-8601 acquisition timestamp for a converted NIfTI volume."""
     for dt_key in ("AcquisitionDateTime", "StudyDateTime"):
         val = sidecar_data.get(dt_key)
         if isinstance(val, str) and val.strip():
@@ -224,10 +190,7 @@ def infer_nifti_acquisition_iso(
     if fallback_dates:
         return fallback_dates[0]
 
-    raise ValueError(
-        f"Could not determine acquisition date for {nii_path.name}; "
-        "ensure dcm2niix -b y sidecars or ADNI date folders are preserved."
-    )
+    raise ValueError(f"Could not determine acquisition date for {nii_path.name}.")
 
 
 def clean_series_descriptor(nii_name: str, sidecar_data: dict[str, object]) -> str:
@@ -273,7 +236,6 @@ def convert_and_anchor_subject(
     sid: str,
     dicom_root: Path,
     staging_dir: Path,
-    dataset: str,
     series_filter: re.Pattern[str] | None = None,
 ) -> tuple[int, str]:
     staging_dir.mkdir(parents=True, exist_ok=True)
@@ -301,9 +263,7 @@ def convert_and_anchor_subject(
             try:
                 import dicom2nifti  # type: ignore[import-not-found]
             except ImportError as exc:
-                raise RuntimeError(
-                    "Neither `dcm2niix` CLI nor `dicom2nifti` package is installed."
-                ) from exc
+                raise RuntimeError("Neither `dcm2niix` CLI nor `dicom2nifti` package is installed.") from exc
             dicom2nifti.convert_directory(str(dicom_root), str(staging_dir), compression=True, reorient=True)
 
     for nii_path in sorted(staging_dir.glob("*.nii.gz")):
@@ -334,13 +294,12 @@ def convert_and_anchor_subject(
 
     earliest_mri_iso = min(discovered_isos, key=lambda s: parse_iso_timestamp(s))
 
-    # Reconcile with any pre-existing non-placeholder modality anchor (replacing synthetic 2000-01-01 from gen/)
-    existing_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
+    existing_tl = read_subject_timeline(DATASET_NAME, "2_preprocessed", sid) or {}
     old_t0 = existing_tl.get("t0_iso")
     old_src = str(existing_tl.get("t0_source") or "")
     if isinstance(old_t0, str) and old_t0 and old_src != "static_germline_cohort":
         best_t0 = min((earliest_mri_iso, old_t0), key=lambda s: parse_iso_timestamp(s))
-        t0_iso = rebase_subject_t0_if_earlier(dataset, "2_preprocessed", sid, best_t0)
+        t0_iso = rebase_subject_t0_if_earlier(DATASET_NAME, "2_preprocessed", sid, best_t0)
     else:
         t0_iso = earliest_mri_iso
 
@@ -370,7 +329,7 @@ def convert_and_anchor_subject(
         target_json.write_text(json.dumps(enriched_sidecar, indent=2) + "\n", encoding="utf-8")
 
     t0_iso = upsert_subject_timeline(
-        dataset=dataset,
+        dataset=DATASET_NAME,
         tier="2_preprocessed",
         subject_id=sid,
         modality=IM_MODALITY,
@@ -381,35 +340,8 @@ def convert_and_anchor_subject(
     return len(used_names), t0_iso
 
 
-def process_unzipped_subject(
-    sid: str,
-    src_subj_dir: Path,
-    dataset: str,
-    min_free_gb: float,
-    series_filter: re.Pattern[str] | None,
-) -> None:
-    out_dir = get_subject_dir(dataset, "2_preprocessed", sid, IM_MODALITY)
-    ensure_free_space(out_dir.parent, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
-
-    with atomic_subject_dir(out_dir) as staging_dir:
-        kept, t0_iso = convert_and_anchor_subject(
-            sid=sid,
-            dicom_root=src_subj_dir,
-            staging_dir=staging_dir,
-            dataset=dataset,
-            series_filter=series_filter,
-        )
-        if kept == 0:
-            raise ValueError(f"No matching dated NIfTI volumes produced for {sid}")
-        print(
-            f"      -> Saved {kept} dated .nii.gz volume(s) to {out_dir} "
-            f"(t0={t0_iso}, RSS={current_rss_mb():.0f} MB)"
-        )
-
-
 def process_zip_source(
     zip_path: Path,
-    dataset: str,
     allowed_subjects: set[str] | None,
     remaining_limit: int | None,
     min_free_gb: float,
@@ -419,7 +351,7 @@ def process_zip_source(
 ) -> int:
     print(f"[IM-ZIP] Indexing central directory of {zip_path} (RSS={current_rss_mb():.0f} MB)...")
     processed = 0
-    scratch_parent = get_tier_dir(dataset, "2_preprocessed")
+    scratch_parent = get_tier_dir(DATASET_NAME, "2_preprocessed")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         subject_index = index_zip_by_regex(zf, ADNI_SUBJECT_RE)
@@ -431,7 +363,7 @@ def process_zip_source(
             if allowed_subjects is not None and sid not in allowed_subjects:
                 continue
 
-            out_dir = get_subject_dir(dataset, "2_preprocessed", sid, IM_MODALITY)
+            out_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, IM_MODALITY)
             if not overwrite and is_modality_complete(out_dir, ".nii.gz"):
                 continue
 
@@ -464,7 +396,6 @@ def process_zip_source(
                             sid=sid,
                             dicom_root=scratch_dir,
                             staging_dir=staging_dir,
-                            dataset=dataset,
                             series_filter=series_filter,
                         )
                         if kept == 0:
@@ -477,7 +408,7 @@ def process_zip_source(
             except DiskSpaceError:
                 raise
             except Exception as err:
-                subj_root = get_subject_root(dataset, "2_preprocessed", sid)
+                subj_root = get_subject_root(DATASET_NAME, "2_preprocessed", sid)
                 if subj_root.exists() and not any(p.is_dir() for p in subj_root.iterdir()):
                     shutil.rmtree(subj_root, ignore_errors=True)
                 print(f"  [WARN] Skipping {sid}: {err}", file=sys.stderr)
@@ -487,7 +418,6 @@ def process_zip_source(
 
 def process_dir_imaging_source(
     source_dir: Path,
-    dataset: str,
     allowed_subjects: set[str] | None,
     remaining_limit: int | None,
     min_free_gb: float,
@@ -506,7 +436,7 @@ def process_dir_imaging_source(
         if allowed_subjects is not None and sid not in allowed_subjects:
             continue
 
-        out_dir = get_subject_dir(dataset, "2_preprocessed", sid, IM_MODALITY)
+        out_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, IM_MODALITY)
         if not overwrite and is_modality_complete(out_dir, ".nii.gz"):
             continue
 
@@ -517,13 +447,20 @@ def process_dir_imaging_source(
 
         print(f"  [DIR->NIFTI] {sid} from {src_subj_dir} -> {out_dir}")
         try:
-            process_unzipped_subject(
-                sid=sid,
-                src_subj_dir=src_subj_dir,
-                dataset=dataset,
-                min_free_gb=min_free_gb,
-                series_filter=series_filter,
-            )
+            ensure_free_space(out_dir.parent, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
+            with atomic_subject_dir(out_dir) as staging_dir:
+                kept, t0_iso = convert_and_anchor_subject(
+                    sid=sid,
+                    dicom_root=src_subj_dir,
+                    staging_dir=staging_dir,
+                    series_filter=series_filter,
+                )
+                if kept == 0:
+                    raise ValueError(f"No matching dated NIfTI volumes produced for {sid}")
+                print(
+                    f"      -> Saved {kept} dated .nii.gz volume(s) to {out_dir} "
+                    f"(t0={t0_iso}, RSS={current_rss_mb():.0f} MB)"
+                )
             processed += 1
         except DiskSpaceError:
             raise
@@ -538,7 +475,6 @@ def process_dir_imaging_source(
         sub_limit = (remaining_limit - processed) if remaining_limit is not None else None
         processed += process_zip_source(
             zip_path=zp,
-            dataset=dataset,
             allowed_subjects=allowed_subjects,
             remaining_limit=sub_limit,
             min_free_gb=min_free_gb,
@@ -550,85 +486,16 @@ def process_dir_imaging_source(
     return processed
 
 
-# ---------------------------------------------------------------------------
-# Modality 2: ADNI WGS & Fallback SNP Archives (`gen`)
-# ---------------------------------------------------------------------------
-def run_adni_genomics_preprocess(
-    gen_source: Path,
-    dataset: str,
-    subjects: list[str] | None,
-    max_subjects: int,
-    min_free_gb: float,
-    snps_only: bool,
-    skip_snp_zips: bool,
-    overwrite: bool,
-    dry_run: bool,
-) -> int:
-    """Invoke the shared zero-scratch genomic binary spiller targeting `--dataset adni`."""
-    if not GENOMIC_PREPROCESS_SCRIPT.is_file():
-        print(
-            f"[WARN] Genomic preprocessor not found at {GENOMIC_PREPROCESS_SCRIPT}; skipping `gen`.",
-            file=sys.stderr,
-        )
-        return 1
-
-    cmd = [
-        sys.executable or "python3",
-        "-u",
-        str(GENOMIC_PREPROCESS_SCRIPT),
-        "--dataset",
-        dataset,
-        "--source",
-        str(gen_source),
-        "--max-subjects",
-        str(max_subjects),
-        "--min-free-gb",
-        str(min_free_gb),
-    ]
-    if subjects:
-        cmd.extend(["--subjects", *subjects])
-    if snps_only:
-        cmd.append("--snps-only")
-    if skip_snp_zips:
-        cmd.append("--skip-snp-zips")
-    if overwrite:
-        cmd.append("--overwrite")
-    if dry_run:
-        cmd.append("--dry-run")
-
-    print(f"\n[ADNI-GEN] Running zero-scratch genomic preprocessor on {gen_source} ...")
-    res = subprocess.run(cmd, check=False)
-    return int(res.returncode)
-
-
-# ---------------------------------------------------------------------------
-# CLI Entry Point
-# ---------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="ADNI Step 2 (1_raw -> 2_preprocessed/<sid>/{im,gen}): MRI DICOM/zips + WGS .vcf.tar/*_snps.zip."
+        description="ADNI Step 2 (1_raw -> 2_preprocessed/<sid>/{im,gen}): preprocesses all ADNI imaging & genetics."
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
-    parser.add_argument(
-        "--gen-source",
-        type=Path,
-        default=None,
-        help="Optional explicit ADNI genetic raw folder (defaults to <source>/gen if present).",
-    )
-    parser.add_argument("--dataset", type=str, default=DATASET_NAME)
-    parser.add_argument(
-        "--modalities",
-        nargs="+",
-        choices=ADNI_MODALITIES,
-        default=list(ADNI_MODALITIES),
-        help="ADNI modalities to preprocess (default: im gen).",
-    )
     parser.add_argument("--subjects", nargs="+", default=None)
     parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
     parser.add_argument("--min-free-gb", type=float, default=25.0)
     parser.add_argument("--series-regex", type=str, default=None, help="Optional MRI NIfTI series regex filter.")
     parser.add_argument("--snps-only", action="store_true", help="Restrict genomic calls to biallelic SNPs.")
-    parser.add_argument("--skip-snp-zips", action="store_true", help="Skip fallback `*_snps.zip` archives.")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -640,74 +507,61 @@ def main() -> int:
     if not source.exists():
         sys.exit(f"Error: ADNI raw source path does not exist: {source}")
 
-    requested_mods = set(args.modalities)
     allowed = set(args.subjects) if args.subjects else None
     series_re = re.compile(args.series_regex) if args.series_regex else None
     limit = resolve_subject_limit(args.max_subjects)
 
-    im_count = 0
-    if "im" in requested_mods:
-        try:
-            if source.is_file() and source.suffix.lower() == ".zip":
-                im_count = process_zip_source(
-                    zip_path=source,
-                    dataset=args.dataset,
-                    allowed_subjects=allowed,
-                    remaining_limit=limit,
-                    min_free_gb=args.min_free_gb,
-                    series_filter=series_re,
-                    overwrite=args.overwrite,
-                    dry_run=args.dry_run,
-                )
-            elif source.is_dir():
-                im_count = process_dir_imaging_source(
-                    source_dir=source,
-                    dataset=args.dataset,
-                    allowed_subjects=allowed,
-                    remaining_limit=limit,
-                    min_free_gb=args.min_free_gb,
-                    series_filter=series_re,
-                    overwrite=args.overwrite,
-                    dry_run=args.dry_run,
-                )
-            else:
-                sys.exit(f"Error: --source must be a .zip file or directory, got: {source}")
-        except DiskSpaceError as err:
-            print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
-            return 2
+    try:
+        # 1. Imaging (`im`)
+        if source.is_file() and source.suffix.lower() == ".zip":
+            im_count = process_zip_source(
+                zip_path=source,
+                allowed_subjects=allowed,
+                remaining_limit=limit,
+                min_free_gb=args.min_free_gb,
+                series_filter=series_re,
+                overwrite=args.overwrite,
+                dry_run=args.dry_run,
+            )
+        elif source.is_dir():
+            im_count = process_dir_imaging_source(
+                source_dir=source,
+                allowed_subjects=allowed,
+                remaining_limit=limit,
+                min_free_gb=args.min_free_gb,
+                series_filter=series_re,
+                overwrite=args.overwrite,
+                dry_run=args.dry_run,
+            )
+        else:
+            sys.exit(f"Error: --source must be a .zip file or directory, got: {source}")
 
         action = "Would convert" if args.dry_run else "Converted"
-        out_root = get_tier_dir(args.dataset, "2_preprocessed")
+        out_root = get_tier_dir(DATASET_NAME, "2_preprocessed")
         print(
             f"\n[IM-SUMMARY] {action} {im_count:,} ADNI imaging subject(s) into "
             f"{out_root}/<subject_id>/{IM_MODALITY}/ (RSS={current_rss_mb():.0f} MB)."
         )
 
-    if "gen" in requested_mods:
-        gen_dir = (
-            args.gen_source.expanduser().resolve()
-            if args.gen_source is not None
-            else discover_genetic_source_dir(source)
-        )
-        if gen_dir is not None and gen_dir.is_dir():
-            rc = run_adni_genomics_preprocess(
-                gen_source=gen_dir,
-                dataset=args.dataset,
+        # 2. Genomics (`gen`, whenever `1_raw/gen` or raw VCF archives exist)
+        gen_root = _discover_genetic_root(source)
+        if gen_root is not None:
+            run_genomics_preprocess(
+                dataset=DATASET_NAME,
+                raw_source=gen_root,
                 subjects=args.subjects,
                 max_subjects=args.max_subjects,
-                min_free_gb=args.min_free_gb,
                 snps_only=args.snps_only,
-                skip_snp_zips=args.skip_snp_zips,
+                include_tar=True,
+                include_snp_zips=True,
+                valid_subject_id_fn=lambda sid: bool(ADNI_SID_EXACT_RE.match(sid)),
+                min_free_gb=args.min_free_gb,
                 overwrite=args.overwrite,
                 dry_run=args.dry_run,
             )
-            if rc != 0:
-                return rc
-        elif args.modalities == ["gen"]:
-            sys.exit(
-                f"Error: No ADNI genetic files (.vcf.tar / *_snps.zip) found under {source}. "
-                "Create symlink `ln -sfn ~/drive/.../ADNI data/adni/1_raw/gen` or pass `--gen-source`."
-            )
+    except DiskSpaceError as err:
+        print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
+        return 2
 
     return 0
 
