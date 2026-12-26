@@ -3,37 +3,35 @@
 data/1000_genomes/2_preprocess.py
 
 Step 2 (1_raw -> 2_preprocessed):
-Memory-bounded, external binary-spill preprocessor for 1000 Genomes (and ADNI WGS)
-`.vcf.gz` / `.vcf` files (supporting both multi-sample chromosome panels and
-per-subject VCFs).
+Memory-bounded, zero-scratch external binary-spill preprocessor for:
+  - 1000 Genomes multi-sample `.vcf.gz` / `.vcf` panels
+  - ADNI joint-called WGS `.vcf.tar` archives (`ADNI.808_indiv.*.chr1..23.vcf.tar`)
+  - ADNI per-subject `*_snps.zip` archives (`002_S_0413_SNPs.vcf`) as automatic
+    fallback for ADNI subjects not already covered by the 808 joint-called WGS panel.
 
-Architecture:
-  - Pass 1: Streams VCFs via `cyvcf2` or `open_text_stream` (`pigz -dc` / `gzip -dc`),
-    logs heartbeat + RSS telemetry every `--log-every-rows` (default 1M), streams
-    unique site metadata to compressed shard files, and spills fixed 18-byte
-    binary call records (`<IBiQB`, uint32 subject index) across `--num-buckets`
-    (128) disk partitions.
-  - Pass 2: Loads one binary bucket at a time via `np.fromfile`, sorts coordinates
-    per subject, atomically writes `2_preprocessed/<sid>/gen/static_variants.npz`,
-    upserts `subject_timeline.json`, and unlinks processed spill files.
-
-Run from repo root:
-    python3 data/1000_genomes/2_preprocess.py --dry-run
-    python3 data/1000_genomes/2_preprocess.py --max-subjects 0
+Automatically skips un-reheadered Illumina plate-barcode samples (`LP600...` in
+`adni_mito_genomes_20170201.vcf.gz`) when `--dataset adni` so Tier-2 folders stay
+strictly aligned to canonical `<ddd_S_dddd>` ADNI subject IDs.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
+from dataclasses import dataclass
 import gzip
 import hashlib
 from io import BufferedWriter
 from pathlib import Path
+import re
 import shutil
 import struct
+import subprocess
 import sys
+import tarfile
 import time
-from typing import Iterator
+from typing import Iterator, TextIO
+import zipfile
 
 import numpy as np
 
@@ -57,6 +55,9 @@ from data.utils import (
 
 DATASET_NAME = "1000_genomes"
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
+ADNI_SID_EXACT_RE = re.compile(r"^\d{3}_S_\d{4}$")
+ADNI_FILENAME_SID_RE = re.compile(r"(\d{3}_S_\d{4})")
+_DECOMPRESS_BIN: str | None = shutil.which("pigz") or shutil.which("gzip")
 
 # Packed 18-byte binary spill record:
 #   sid_idx (uint32: 4B) + chrom_id (uint8: 1B) + pos (int32: 4B) + allele_hash (uint64: 8B) + dosage (uint8: 1B) = 18B
@@ -74,14 +75,23 @@ CALL_DTYPE = np.dtype(
 CHROM_TO_ID: dict[str, int] = {
     **{str(i): i for i in range(1, 23)},
     **{f"chr{i}": i for i in range(1, 23)},
+    "23": 23,
+    "chr23": 23,
     "X": 23,
     "chrX": 23,
+    "24": 24,
+    "chr24": 24,
     "Y": 24,
     "chrY": 24,
+    "25": 25,
+    "chr25": 25,
+    "26": 25,
     "MT": 25,
     "M": 25,
     "chrM": 25,
     "chrMT": 25,
+    "NC_012920.1": 25,
+    "rCRS": 25,
 }
 ID_TO_CHROM: dict[int, str] = {
     **{i: f"chr{i}" for i in range(1, 23)},
@@ -91,19 +101,34 @@ ID_TO_CHROM: dict[int, str] = {
 }
 
 
+@dataclass(frozen=True)
+class VcfStreamSource:
+    """Descriptor for a standalone `.vcf(.gz)` or an inner VCF member inside `.tar` / `.zip`."""
+
+    outer_path: Path
+    member_name: str | None = None
+    container_kind: str = "file"           # "file", "tar", or "zip"
+    forced_subject_id: str | None = None   # Set when filename encodes `<ddd_S_dddd>_SNPs.vcf`
+
+    @property
+    def display_name(self) -> str:
+        if self.member_name:
+            return f"{self.outer_path.name}:{Path(self.member_name).name}"
+        return self.outer_path.name
+
+    @property
+    def inner_is_gz(self) -> bool:
+        target = (self.member_name or self.outer_path.name).lower()
+        return target.endswith((".vcf.gz", ".vcf.bgz"))
+
+
 def hash_variant_id(chrom_id: int, pos: int, ref: str, alt: str) -> int:
-    """Deterministic unsigned 64-bit integer hash for `(chrom_id, pos, ref, alt)`."""
     payload = f"{chrom_id}:{pos}:{ref}:{alt}".encode("ascii", errors="ignore")
     digest = hashlib.blake2b(payload, digest_size=8).digest()
     return struct.unpack("<Q", digest)[0]
 
 
 class HashBinaryCallSpiller:
-    """
-    Spills `(sid_idx, chrom_id, pos, allele_hash, dosage)` records into `num_buckets`
-    18-byte packed binary files so multi-billion genotype calls use flat RAM.
-    """
-
     def __init__(self, spill_dir: Path, num_buckets: int = 128) -> None:
         self.spill_dir = spill_dir
         self.num_buckets = num_buckets
@@ -138,20 +163,161 @@ class HashBinaryCallSpiller:
             shutil.rmtree(self.spill_dir, ignore_errors=True)
 
 
-def discover_vcf_files(raw_root: Path) -> list[Path]:
-    vcfs: list[Path] = []
+def _fast_first_vcf_in_tar(tar_path: Path) -> list[str]:
+    """
+    Read tar member names quickly. For `*.vcf.tar` where the first entry is the
+    huge `.vcf.gz` (followed only by a tiny `.tbi`), inspecting `tf.next()` reads
+    just the first 512-byte header block instead of scanning 2 GB over mounted Drive!
+    """
+    if tar_path.name.lower().endswith(".vcf.tar"):
+        with tarfile.open(tar_path, "r") as tf:
+            first = tf.next()
+            if first is not None and first.isfile() and first.name.lower().endswith((".vcf", ".vcf.gz", ".vcf.bgz")):
+                return [first.name]
+
+    out: list[str] = []
+    with tarfile.open(tar_path, "r:*") as tf:
+        for m in tf:
+            if m.isfile() and m.name.lower().endswith((".vcf", ".vcf.gz", ".vcf.bgz")):
+                out.append(m.name)
+    return out
+
+
+def discover_vcf_sources(
+    raw_root: Path, include_snp_zips: bool = True
+) -> tuple[list[VcfStreamSource], list[VcfStreamSource]]:
+    """
+    Follow symlinks (`raw_root.resolve()`) and discover primary VCF streams
+    (`.vcf`, `.vcf.gz`, `.vcf.tar`) plus secondary `*_snps.zip` fallback members.
+    """
+    primary: list[VcfStreamSource] = []
+    fallback_zips: list[VcfStreamSource] = []
+
     for p in sorted(raw_root.rglob("*")):
         if not p.is_file() or p.name.startswith("."):
             continue
         lower = p.name.lower()
-        if lower.endswith(".vcf.gz") or lower.endswith(".vcf"):
-            vcfs.append(p)
-    return vcfs
+        if "deletions" in lower:
+            continue
+
+        if lower.endswith((".vcf.gz", ".vcf.bgz", ".vcf")):
+            m_sid = ADNI_FILENAME_SID_RE.search(p.name)
+            primary.append(
+                VcfStreamSource(
+                    outer_path=p,
+                    container_kind="file",
+                    forced_subject_id=m_sid.group(1) if (m_sid and "_snps" in lower) else None,
+                )
+            )
+        elif lower.endswith((".vcf.tar", ".tar", ".tar.gz", ".tgz")):
+            try:
+                for member_name in _fast_first_vcf_in_tar(p):
+                    primary.append(
+                        VcfStreamSource(outer_path=p, member_name=member_name, container_kind="tar")
+                    )
+            except (tarfile.TarError, OSError) as err:
+                print(f"  [WARN] Could not index tar archive {p.name}: {err}", file=sys.stderr)
+        elif include_snp_zips and lower.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(p, "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        fname = Path(info.filename).name
+                        if not fname.lower().endswith((".vcf", ".vcf.gz", ".vcf.bgz")):
+                            continue
+                        m_sid = ADNI_FILENAME_SID_RE.search(fname)
+                        if m_sid:
+                            fallback_zips.append(
+                                VcfStreamSource(
+                                    outer_path=p,
+                                    member_name=info.filename,
+                                    container_kind="zip",
+                                    forced_subject_id=m_sid.group(1),
+                                )
+                            )
+                        else:
+                            primary.append(
+                                VcfStreamSource(outer_path=p, member_name=info.filename, container_kind="zip")
+                            )
+            except (zipfile.BadZipFile, OSError) as err:
+                print(f"  [WARN] Could not index zip archive {p.name}: {err}", file=sys.stderr)
+
+    return primary, fallback_zips
 
 
-def peek_vcf_samples(vcf_path: Path) -> list[str]:
-    """Read raw sample column names from the `#CHROM` header line of a VCF."""
-    with open_text_stream(vcf_path) as lines:
+@contextmanager
+def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[TextIO]:
+    if src.container_kind == "file":
+        with open_text_stream(src.outer_path) as lines:
+            yield lines
+        return
+
+    p_extract: subprocess.Popen[bytes] | None = None
+    p_decomp: subprocess.Popen[str] | None = None
+    gz_wrapper: TextIO | None = None
+
+    try:
+        if src.container_kind == "tar":
+            extract_cmd = ["tar", "-xOf", str(src.outer_path), str(src.member_name)]
+        else:
+            extract_cmd = ["unzip", "-p", str(src.outer_path), str(src.member_name)]
+
+        if src.inner_is_gz:
+            p_extract = subprocess.Popen(extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            assert p_extract.stdout is not None
+            if _DECOMPRESS_BIN is not None:
+                p_decomp = subprocess.Popen(
+                    [_DECOMPRESS_BIN, "-dc"],
+                    stdin=p_extract.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1024 * 1024,
+                )
+                p_extract.stdout.close()
+                assert p_decomp.stdout is not None
+                yield p_decomp.stdout
+            else:
+                gz_wrapper = gzip.open(p_extract.stdout, mode="rt", encoding="utf-8", errors="replace")
+                yield gz_wrapper
+        else:
+            p_decomp = subprocess.Popen(
+                extract_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1024 * 1024,
+            )
+            assert p_decomp.stdout is not None
+            yield p_decomp.stdout
+    finally:
+        if gz_wrapper is not None:
+            try:
+                gz_wrapper.close()
+            except OSError:
+                pass
+        for proc in (p_decomp, p_extract):
+            if proc is not None:
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait()
+
+
+def peek_source_samples(src: VcfStreamSource) -> list[str]:
+    if src.forced_subject_id:
+        return [src.forced_subject_id]
+
+    with open_vcf_source_stream(src) as lines:
         for line in lines:
             if line.startswith("#CHROM"):
                 cols = line.rstrip("\r\n").split("\t")
@@ -161,15 +327,27 @@ def peek_vcf_samples(vcf_path: Path) -> list[str]:
     return []
 
 
+def _is_valid_dataset_subject_id(norm_sid: str, dataset: str, allow_unmapped_ids: bool) -> bool:
+    """
+    When `dataset == 'adni'`, reject raw Illumina lab plate barcodes like
+    `LP6005115-DNA_A01` (from un-reheadered `adni_mito_genomes_20170201.vcf.gz`)
+    so Tier-2 directories remain strictly `<ddd_S_dddd>` ADNI IDs.
+    """
+    if dataset == "adni" and not allow_unmapped_ids:
+        return bool(ADNI_SID_EXACT_RE.match(norm_sid))
+    return bool(norm_sid)
+
+
 def _parse_gt_alt_dosages(gt_str: str, n_alts: int) -> list[tuple[int, int]]:
     gt_core = gt_str.split(":", 1)[0]
     if not gt_core or "." in gt_core:
         return []
     if n_alts == 1:
-        if gt_core in ("0|1", "1|0", "0/1", "1/0", "1"):
+        if gt_core in ("0|1", "1|0", "0/1", "1/0"):
             return [(1, 1)]
-        if gt_core in ("1|1", "1/1"):
-            return [(1, 2)]
+        if gt_core in ("1|1", "1/1", "1"):
+            # Note: haploid chrY / chrM non-ref `"1"` carries full non-ref allele state (1 or 2; keep 1)
+            return [(1, 1 if gt_core == "1" else 2)]
 
     sep = "|" if "|" in gt_core else ("/" if "/" in gt_core else None)
     alleles = gt_core.split(sep) if sep else [gt_core]
@@ -183,16 +361,12 @@ def _parse_gt_alt_dosages(gt_str: str, n_alts: int) -> list[tuple[int, int]]:
 
 
 def stream_vcf_nonref_calls(
-    vcf_path: Path,
+    src: VcfStreamSource,
     raw_sample_to_sid_idx: dict[str, int],
     snps_only: bool,
     log_every_rows: int,
     max_variants: int | None = None,
 ) -> Iterator[tuple[int, int, str, str, list[tuple[int, int]]]]:
-    """
-    Yield `(chrom_id, pos, ref, alt, [(sid_idx, dosage), ...])` for PASS variants
-    carried by target subjects, mapping raw VCF sample headers directly to `sid_idx`.
-    """
     if not raw_sample_to_sid_idx:
         return
 
@@ -200,81 +374,92 @@ def stream_vcf_nonref_calls(
     scanned = 0
     emitted_sites = 0
 
-    try:
-        from cyvcf2 import VCF  # type: ignore[import-not-found]
+    if src.container_kind == "file" and src.forced_subject_id is None:
+        try:
+            from cyvcf2 import VCF  # type: ignore[import-not-found]
 
-        vcf = VCF(str(vcf_path), samples=sorted(raw_sample_to_sid_idx.keys()))
-        if vcf.samples:
-            sample_idx_list = [raw_sample_to_sid_idx[raw_s] for raw_s in vcf.samples if raw_s in raw_sample_to_sid_idx]
-        elif len(raw_sample_to_sid_idx) == 1:
-            sample_idx_list = [next(iter(raw_sample_to_sid_idx.values()))]
-        else:
-            sample_idx_list = []
+            vcf = VCF(str(src.outer_path), samples=sorted(raw_sample_to_sid_idx.keys()))
+            if vcf.samples:
+                sample_idx_list = [
+                    raw_sample_to_sid_idx[raw_s] for raw_s in vcf.samples if raw_s in raw_sample_to_sid_idx
+                ]
+            elif len(raw_sample_to_sid_idx) == 1:
+                sample_idx_list = [next(iter(raw_sample_to_sid_idx.values()))]
+            else:
+                sample_idx_list = []
 
-        if not sample_idx_list:
-            return
+            if not sample_idx_list:
+                return
 
-        for var in vcf:
-            scanned += 1
-            if log_every_rows > 0 and scanned % log_every_rows == 0:
-                dt_s = max(1e-3, time.monotonic() - t_start)
-                print(
-                    f"  [PROGRESS:{vcf_path.name}] scanned={scanned:,} sites | active={emitted_sites:,} | "
-                    f"rate={scanned / dt_s:,.0f} sites/s | RSS={current_rss_mb():.0f} MB"
-                )
+            for var in vcf:
+                scanned += 1
+                if log_every_rows > 0 and scanned % log_every_rows == 0:
+                    dt_s = max(1e-3, time.monotonic() - t_start)
+                    print(
+                        f"  [PROGRESS:{src.display_name}] scanned={scanned:,} sites | active={emitted_sites:,} | "
+                        f"rate={scanned / dt_s:,.0f} sites/s | RSS={current_rss_mb():.0f} MB"
+                    )
 
-            if var.FILTER is not None and var.FILTER not in ("PASS", "."):
+                if var.FILTER is not None and var.FILTER not in ("PASS", "."):
+                    if max_variants is not None and scanned >= max_variants:
+                        break
+                    continue
+                chrom_id = CHROM_TO_ID.get(str(var.CHROM))
+                if chrom_id is None:
+                    continue
+                ref = str(var.REF).upper()
+                alts = [str(a).upper() for a in var.ALT if a and not str(a).startswith("<")]
+                if not alts:
+                    continue
+
+                if len(alts) == 1:
+                    alt = alts[0]
+                    if not (snps_only and (len(ref) != 1 or len(alt) != 1)):
+                        carriers: list[tuple[int, int]] = []
+                        for s_idx, gt in zip(sample_idx_list, var.genotypes):
+                            dos = (1 if gt[0] == 1 else 0) + (1 if (len(gt) > 1 and gt[1] == 1) else 0)
+                            if dos > 0:
+                                carriers.append((s_idx, min(2, dos)))
+                        if carriers:
+                            emitted_sites += 1
+                            yield chrom_id, int(var.POS), ref, alt, carriers
+                else:
+                    per_alt: dict[int, dict[int, int]] = defaultdict(dict)
+                    for s_idx, gt in zip(sample_idx_list, var.genotypes):
+                        alleles_to_check = (gt[0], gt[1]) if len(gt) > 1 else (gt[0],)
+                        for allele_idx in alleles_to_check:
+                            if 1 <= allele_idx <= len(alts):
+                                d_map = per_alt[allele_idx]
+                                d_map[s_idx] = min(2, d_map.get(s_idx, 0) + 1)
+                    for alt_idx, d_map in per_alt.items():
+                        alt = alts[alt_idx - 1]
+                        if snps_only and (len(ref) != 1 or len(alt) != 1):
+                            continue
+                        emitted_sites += 1
+                        yield chrom_id, int(var.POS), ref, alt, list(d_map.items())
+
                 if max_variants is not None and scanned >= max_variants:
                     break
-                continue
-            chrom_id = CHROM_TO_ID.get(str(var.CHROM))
-            if chrom_id is None:
-                continue
-            ref = str(var.REF).upper()
-            alts = [str(a).upper() for a in var.ALT if a and not str(a).startswith("<")]
-            if not alts:
-                continue
+            return
+        except ImportError:
+            pass
 
-            if len(alts) == 1:
-                alt = alts[0]
-                if not (snps_only and (len(ref) != 1 or len(alt) != 1)):
-                    carriers: list[tuple[int, int]] = []
-                    for s_idx, gt in zip(sample_idx_list, var.genotypes):
-                        dos = (1 if gt[0] == 1 else 0) + (1 if gt[1] == 1 else 0)
-                        if dos > 0:
-                            carriers.append((s_idx, min(2, dos)))
-                    if carriers:
-                        emitted_sites += 1
-                        yield chrom_id, int(var.POS), ref, alt, carriers
-            else:
-                per_alt: dict[int, dict[int, int]] = defaultdict(dict)
-                for s_idx, gt in zip(sample_idx_list, var.genotypes):
-                    for allele_idx in (gt[0], gt[1]):
-                        if 1 <= allele_idx <= len(alts):
-                            d_map = per_alt[allele_idx]
-                            d_map[s_idx] = min(2, d_map.get(s_idx, 0) + 1)
-                for alt_idx, d_map in per_alt.items():
-                    alt = alts[alt_idx - 1]
-                    if snps_only and (len(ref) != 1 or len(alt) != 1):
-                        continue
-                    emitted_sites += 1
-                    yield chrom_id, int(var.POS), ref, alt, list(d_map.items())
-
-            if max_variants is not None and scanned >= max_variants:
-                break
-        return
-    except ImportError:
-        pass
-
-    # Pure-Python + open_text_stream (`pigz -dc` / `gzip -dc`) fallback
-    with open_text_stream(vcf_path) as lines:
+    with open_vcf_source_stream(src) as lines:
         col_indices: list[tuple[int, int]] = []
         for line in lines:
             if line.startswith("##"):
                 continue
             if line.startswith("#CHROM"):
                 header = line.rstrip("\r\n").split("\t")
-                if len(header) > 9:
+                if src.forced_subject_id is not None and src.forced_subject_id in raw_sample_to_sid_idx:
+                    forced_idx = raw_sample_to_sid_idx[src.forced_subject_id]
+                    chosen_col = 9
+                    for c_i, col_name in enumerate(header[9:], start=9):
+                        if col_name.upper().endswith("_MAXGT"):
+                            chosen_col = c_i
+                            break
+                    col_indices = [(chosen_col, forced_idx)]
+                elif len(header) > 9:
                     col_indices = [
                         (col_i, raw_sample_to_sid_idx[raw_s])
                         for col_i, raw_s in enumerate(header[9:], start=9)
@@ -290,7 +475,7 @@ def stream_vcf_nonref_calls(
             if log_every_rows > 0 and scanned % log_every_rows == 0:
                 dt_s = max(1e-3, time.monotonic() - t_start)
                 print(
-                    f"  [PROGRESS:{vcf_path.name}] scanned={scanned:,} sites | active={emitted_sites:,} | "
+                    f"  [PROGRESS:{src.display_name}] scanned={scanned:,} sites | active={emitted_sites:,} | "
                     f"rate={scanned / dt_s:,.0f} sites/s | RSS={current_rss_mb():.0f} MB"
                 )
 
@@ -334,7 +519,9 @@ def stream_vcf_nonref_calls(
                     if col_i >= len(parts):
                         continue
                     gt_f = parts[col_i]
-                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0")):
+                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:")):
+                        continue
+                    if gt_f == "0":
                         continue
                     for _, dos in _parse_gt_alt_dosages(gt_f, 1):
                         carriers.append((s_idx, min(2, dos)))
@@ -347,7 +534,7 @@ def stream_vcf_nonref_calls(
                     if col_i >= len(parts):
                         continue
                     gt_f = parts[col_i]
-                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0")):
+                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:")) or gt_f == "0":
                         continue
                     for alt_idx, dos in _parse_gt_alt_dosages(gt_f, n_alts):
                         per_alt_carriers[alt_idx].append((s_idx, min(2, dos)))
@@ -363,7 +550,6 @@ def stream_vcf_nonref_calls(
 
 
 def merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_single_pass_disjoint: bool) -> int:
-    """Merge per-VCF streaming catalog shards into `unique_variants.tsv.gz` in bounded RAM."""
     if not shard_paths:
         return 0
 
@@ -432,11 +618,6 @@ def commit_binary_buckets_to_tier2(
     tier2_root: Path,
     min_free_gb: float,
 ) -> tuple[int, int]:
-    """
-    Pass 2: Load one 18-byte binary spill partition at a time via `np.fromfile`,
-    sort coordinates per subject, write `static_variants.npz`, upsert
-    `subject_timeline.json`, and delete the processed `.bin` partition.
-    """
     spiller.close_all()
     written_subjects = 0
     total_calls = 0
@@ -517,21 +698,22 @@ def commit_binary_buckets_to_tier2(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="1000 Genomes / WGS Step 2 (Memory-bounded 1_raw VCFs -> 2_preprocessed/<sid>/gen/static_variants.npz)."
+        description="1000 Genomes & ADNI WGS Step 2 (Zero-scratch `.vcf.gz` / `.vcf.tar` / `*_snps.zip` -> Tier-2)."
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
-    parser.add_argument(
-        "--max-subjects",
-        type=int,
-        default=0,
-        help="Max subjects to preprocess (default: 0 = ALL subjects).",
-    )
+    parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
     parser.add_argument("--num-buckets", type=int, default=128)
     parser.add_argument("--log-every-rows", type=int, default=1_000_000)
     parser.add_argument("--max-variants-per-file", type=int, default=None)
     parser.add_argument("--snps-only", action="store_true")
+    parser.add_argument("--skip-snp-zips", action="store_true")
+    parser.add_argument(
+        "--allow-unmapped-ids",
+        action="store_true",
+        help="Allow non-ADNI plate barcodes (e.g. LP6005115-DNA_A01) when --dataset adni.",
+    )
     parser.add_argument("--min-free-gb", type=float, default=20.0)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -540,48 +722,109 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    source = args.source.resolve()
+    source = args.source.expanduser().resolve()
     if not source.is_dir():
         sys.exit(f"Error: Raw VCF source directory not found: {source}")
 
-    vcfs = discover_vcf_files(source)
-    if not vcfs:
-        sys.exit(f"Error: No .vcf or .vcf.gz files found under {source}.")
+    primary_sources, fallback_zip_sources = discover_vcf_sources(
+        source, include_snp_zips=not args.skip_snp_zips
+    )
+    if not primary_sources and not fallback_zip_sources:
+        sys.exit(f"Error: No .vcf, .vcf.gz, .vcf.tar, or *_snps.zip files found under {source}.")
 
-    print(f"[DISCOVER] Found {len(vcfs)} VCF file(s) under {source} | decompressor={decompressor_name()}")
+    print(
+        f"[DISCOVER] Found {len(primary_sources)} primary VCF stream(s) and "
+        f"{len(fallback_zip_sources)} fallback `*_snps.zip` member(s) under {source} | "
+        f"decompressor={decompressor_name()}"
+    )
 
     allowed = {normalize_subject_id(str(s), args.dataset) for s in args.subjects} if args.subjects else None
     max_subj = resolve_subject_limit(args.max_subjects)
 
     discovered_subjects: list[str] = []
-    seen_set: set[str] = set()
-    # Map vcf_path -> {raw_vcf_sample_name: normalized_subject_id}
-    vcf_raw_to_norm: dict[Path, dict[str, str]] = {}
-    multi_sample_vcfs = 0
+    seen_target_set: set[str] = set()
+    covered_by_primary_wgs: set[str] = set()
+    source_raw_to_norm: dict[VcfStreamSource, dict[str, str]] = {}
+    active_sources: list[VcfStreamSource] = []
+    multi_sample_count = 0
+    skipped_unmapped_files: list[str] = []
 
-    for vcf_path in vcfs:
-        raw_samples = peek_vcf_samples(vcf_path)
+    cached_panel_samples: dict[str, list[str]] = {}
+    for src in primary_sources:
+        panel_prefix = re.sub(r"\.chr[0-9XYM]+\.vcf.*$", "", src.outer_path.name)
+        if panel_prefix != src.outer_path.name and panel_prefix in cached_panel_samples:
+            raw_samples = cached_panel_samples[panel_prefix]
+        else:
+            raw_samples = peek_source_samples(src)
+            if panel_prefix != src.outer_path.name and raw_samples:
+                cached_panel_samples[panel_prefix] = raw_samples
+
         if not raw_samples:
-            stem = vcf_path.name[:-7] if vcf_path.name.lower().endswith(".vcf.gz") else vcf_path.stem
+            stem = Path(src.member_name or src.outer_path.name).name.split(".vcf")[0]
             raw_samples = [stem]
-        if len(raw_samples) > 1:
-            multi_sample_vcfs += 1
 
         mapping: dict[str, str] = {}
         for raw_s in raw_samples:
             norm_sid = normalize_subject_id(raw_s, args.dataset)
+            if not _is_valid_dataset_subject_id(norm_sid, args.dataset, args.allow_unmapped_ids):
+                continue
+            covered_by_primary_wgs.add(norm_sid)
             mapping[raw_s] = norm_sid
             if allowed is not None and norm_sid not in allowed:
                 continue
             gen_dir = get_subject_dir(args.dataset, "2_preprocessed", norm_sid, "gen")
             if not args.overwrite and is_modality_complete(gen_dir, ".npz", allow_static=True):
                 continue
-            if norm_sid not in seen_set:
+            if norm_sid not in seen_target_set:
                 if max_subj is None or len(discovered_subjects) < max_subj:
-                    seen_set.add(norm_sid)
+                    seen_target_set.add(norm_sid)
                     discovered_subjects.append(norm_sid)
 
-        vcf_raw_to_norm[vcf_path] = mapping
+        if not mapping:
+            skipped_unmapped_files.append(f"{src.display_name} (e.g. {raw_samples[0]})")
+            continue
+
+        if len(raw_samples) > 1:
+            multi_sample_count += 1
+        source_raw_to_norm[src] = mapping
+        active_sources.append(src)
+
+    if skipped_unmapped_files:
+        print(
+            f"[SKIP-UNMAPPED] Ignored {len(skipped_unmapped_files)} VCF(s) without `{args.dataset}` "
+            f"subject IDs: {', '.join(skipped_unmapped_files)}"
+        )
+
+    fallback_added_subjects = 0
+    for z_src in fallback_zip_sources:
+        raw_samples = peek_source_samples(z_src)
+        if not raw_samples:
+            continue
+        raw_s = raw_samples[0]
+        norm_sid = normalize_subject_id(raw_s, args.dataset)
+        if not _is_valid_dataset_subject_id(norm_sid, args.dataset, args.allow_unmapped_ids):
+            continue
+        if norm_sid in covered_by_primary_wgs:
+            continue
+        if allowed is not None and norm_sid not in allowed:
+            continue
+        gen_dir = get_subject_dir(args.dataset, "2_preprocessed", norm_sid, "gen")
+        if not args.overwrite and is_modality_complete(gen_dir, ".npz", allow_static=True):
+            continue
+        if norm_sid not in seen_target_set:
+            if max_subj is not None and len(discovered_subjects) >= max_subj:
+                continue
+            seen_target_set.add(norm_sid)
+            discovered_subjects.append(norm_sid)
+            fallback_added_subjects += 1
+        source_raw_to_norm[z_src] = {raw_s: norm_sid}
+        active_sources.append(z_src)
+
+    if fallback_zip_sources:
+        print(
+            f"[PRIORITY] Joint-called WGS panels cover {len(covered_by_primary_wgs):,} ADNI subject(s); "
+            f"`*_snps.zip` fallback queued {fallback_added_subjects:,} additional subject(s)."
+        )
 
     if not discovered_subjects:
         print(f"[SUMMARY] 0 new {args.dataset} genomic subjects to preprocess (use --overwrite to rebuild).")
@@ -591,10 +834,15 @@ def main() -> int:
     sid_to_idx = {sid: idx for idx, sid in enumerate(idx_to_sid)}
 
     tier2_root = get_tier_dir(args.dataset, "2_preprocessed")
+    runnable_sources = [
+        s for s in active_sources
+        if any(ns in sid_to_idx for ns in source_raw_to_norm.get(s, {}).values())
+    ]
+
     if args.dry_run:
         print(
             f"[DRY-RUN] Selected {len(idx_to_sid):,} subject(s) (e.g. {idx_to_sid[:5]}) across "
-            f"{len(vcfs)} VCF(s) -> {tier2_root}/<subject_id>/gen/static_variants.npz "
+            f"{len(runnable_sources)} active VCF stream(s) -> {tier2_root}/<subject_id>/gen/static_variants.npz "
             f"using {args.num_buckets} binary spill buckets."
         )
         return 0
@@ -609,8 +857,8 @@ def main() -> int:
     catalog_shards: list[Path] = []
 
     try:
-        for vcf_i, vcf_path in enumerate(vcfs):
-            file_map = vcf_raw_to_norm.get(vcf_path, {})
+        for src_i, src in enumerate(runnable_sources):
+            file_map = source_raw_to_norm.get(src, {})
             raw_to_idx = {
                 raw_s: sid_to_idx[norm_sid]
                 for raw_s, norm_sid in file_map.items()
@@ -621,15 +869,15 @@ def main() -> int:
 
             ensure_free_space(tier2_root, extra_bytes=256 * (1024**2), min_free_gb=args.min_free_gb)
             print(
-                f"[VCF {vcf_i + 1}/{len(vcfs)}] Streaming {vcf_path.name} for {len(raw_to_idx):,} "
-                f"target subject(s) (RSS={current_rss_mb():.0f} MB)..."
+                f"[VCF {src_i + 1}/{len(runnable_sources)}] Streaming {src.display_name} "
+                f"for {len(raw_to_idx):,} target subject(s) (RSS={current_rss_mb():.0f} MB)..."
             )
-            shard_path = shard_dir / f"cat_{vcf_i:04d}.tsv.gz"
+            shard_path = shard_dir / f"cat_{src_i:04d}.tsv.gz"
             wrote_shard_rows = 0
 
             with gzip.open(shard_path, "wt", encoding="utf-8") as shard_gz:
                 for chrom_id, pos, ref, alt, carriers in stream_vcf_nonref_calls(
-                    vcf_path=vcf_path,
+                    src=src,
                     raw_sample_to_sid_idx=raw_to_idx,
                     snps_only=args.snps_only,
                     log_every_rows=args.log_every_rows,
@@ -658,7 +906,7 @@ def main() -> int:
 
         if catalog_shards:
             cat_path = tier2_root / "unique_variants.tsv.gz"
-            is_disjoint_panels = multi_sample_vcfs == len(vcfs)
+            is_disjoint_panels = (multi_sample_count == len(runnable_sources)) and (fallback_added_subjects == 0)
             n_unique = merge_catalog_shards(catalog_shards, cat_path, is_single_pass_disjoint=is_disjoint_panels)
             print(f"[CATALOG] Wrote {n_unique:,} unique variants to {cat_path} (RSS={current_rss_mb():.0f} MB)")
 
