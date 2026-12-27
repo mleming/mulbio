@@ -1,0 +1,44 @@
+concepts:
+  age_years:
+    role: anchor
+    unit: years
+    adni:
+      source: static
+      column: ADSL:AGE_BL
+    mimic_iv:
+      source: static
+      column: patients:anchor_age
+    transform: identity_cap90
+
+  sex_male:
+    role: static
+    unit: binary
+    adni:
+      source: static
+      column: PTDEMOG:PTGENDER
+    mimic_iv:
+      source: static
+      column: patients:gender
+    transform: binary_male_1
+
+  creatinine:
+    role: visits
+    unit: mg/dL
+    adni:
+      source: visits
+      column: LAB:CREATININE
+    mimic_iv:
+      source: visits
+      column: labevents:creatinine
+    transform: clip_0.1_20
+
+  dementia_flag:
+    role: probe_only
+    unit: binary
+    adni:
+      source: visits
+      column: ADNIMERGE:DX
+    mimic_iv:
+      source: visits
+      column: diagnoses_icd:dementia_group
+    transform: binary_flag
