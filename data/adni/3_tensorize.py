@@ -285,6 +285,18 @@ def main() -> int:
             overwrite=args.overwrite,
             dry_run=args.dry_run,
         )
+        # 3. Tabular EHR (`ehr_tab`, automatically included whenever Tier-2 `visits.npz` exist)
+        from data.adni.ehr_tab_utils import run_adni_ehr_tab_tensorize
+
+        ehr_tensors_written = run_adni_ehr_tab_tensorize(
+            subjects=args.subjects,
+            max_subjects=args.max_subjects,
+            seed=args.seed,
+            out_dtype=out_dtype,
+            min_free_gb=args.min_free_gb,
+            overwrite=args.overwrite,
+            dry_run=args.dry_run,
+        )
 
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)

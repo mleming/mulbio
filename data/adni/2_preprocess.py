@@ -559,6 +559,19 @@ def main() -> int:
                 overwrite=args.overwrite,
                 dry_run=args.dry_run,
             )
+        # 3. Tabular EHR (`ehr_tab`, whenever `ADNIMERGE2_*.csv` files are staged)
+        tabular_dir = source / "tabular"
+        if tabular_dir.is_dir():
+            from data.adni.ehr_tab_utils import run_adni_ehr_tab_preprocess
+
+            run_adni_ehr_tab_preprocess(
+                tabular_dir=tabular_dir,
+                subjects=args.subjects,
+                max_subjects=args.max_subjects,
+                min_free_gb=args.min_free_gb,
+                overwrite=args.overwrite,
+                dry_run=args.dry_run,
+            )
     except DiskSpaceError as err:
         print(f"\n[DISK GUARDRAIL] {err}", file=sys.stderr)
         return 2
