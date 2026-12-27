@@ -102,14 +102,18 @@ class TrackedJobStatus:
 # ---------------------------------------------------------------------------
 # Discovery & OS Process-Group Reconciliation
 # ---------------------------------------------------------------------------
-def _count_subdirs(directory: Path) -> int:
-    if not directory.is_dir():
-        return 0
+def _count_subdirs(directory: Path, max_count: int | None = None) -> int:
+    count = 0
     try:
-        return sum(1 for p in directory.iterdir() if p.is_dir() and not p.name.startswith("."))
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                    count += 1
+                    if max_count is not None and count >= max_count:
+                        break
     except OSError:
         return 0
-
+    return count
 
 def _dir_nonempty(directory: Path) -> bool:
     if not directory.is_dir():
