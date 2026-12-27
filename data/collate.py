@@ -228,7 +228,7 @@ def scatter_modality_latents(
     t_max: int,
     latent_dim: int,
 ) -> torch.Tensor:
-    """Scatter sparse `[N_mod, D]` encoder outputs onto `[B, T_max, D]`."""
+    """Scatter sparse `[N_mod, D]` encoder outputs back onto `[B, T_max, D]`."""
     ref = next(iter(encoded_modalities.values()), None)
     grid = (
         ref.new_zeros((batch_size, t_max, latent_dim))
@@ -245,7 +245,7 @@ def scatter_modality_latents(
 
 
 def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Collate items from `LongitudinalPairDataset` into sparse context/target modality packs."""
+    """Collate `LongitudinalPairDataset` items into `context_by_modality` / `target_by_modality` packs."""
     if not samples:
         raise ValueError("collate_longitudinal_pairs received an empty batch.")
 
@@ -283,17 +283,11 @@ def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, A
         "subject_ids": [str(s["subject_id"]) for s in samples],
         "context_modalities": [str(s["context_modality"]) for s in samples],
         "target_modalities": [str(s["target_modality"]) for s in samples],
-        "context_modality_ids": torch.tensor(
-            [MODALITY_TO_ID.get(str(s["context_modality"]), 0) for s in samples], dtype=torch.long
-        ),
-        "target_modality_ids": torch.tensor(
-            [MODALITY_TO_ID.get(str(s["target_modality"]), 0) for s in samples], dtype=torch.long
-        ),
         "t_context_days": torch.stack([s["t_context_days"] for s in samples]),
         "t_target_days": torch.stack([s["t_target_days"] for s in samples]),
         "delta_days": torch.stack([s["delta_days"] for s in samples]),
-        "context": _pack(ctx_buckets),
-        "target": _pack(tgt_buckets),
+        "context_by_modality": _pack(ctx_buckets),
+        "target_by_modality": _pack(tgt_buckets),
         "mask_t1": mask_t1,
         "mask_t2": mask_t2,
         "static": _pack(static_buckets),
