@@ -7,7 +7,7 @@
     "depth": 2
   },
   "data": {
-    "preprocessed_root": "data/preprocessed",
+    "preprocessed_root": "datasets/preprocessed",
     "datasets": [
       "1000_genomes"
     ],

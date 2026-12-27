@@ -165,7 +165,7 @@ class PreprocessedDirectoryDataset(Dataset[dict[str, Any]]):
     def __init__(
         self,
         modality: ModalityCode,
-        preprocessed_root: Path | str = "data/preprocessed",
+        preprocessed_root: Path | str = "datasets/preprocessed",
         datasets: Sequence[str] | None = None,
         genomic_window_size: int = 1024,
         ehr_max_events: int = 128,
@@ -211,7 +211,7 @@ class PairedMultimodalDataset(Dataset[dict[str, Any]]):
     def __init__(
         self,
         dataset_name: str,
-        preprocessed_root: Path | str = "data/preprocessed",
+        preprocessed_root: Path | str = "datasets/preprocessed",
         modalities: Sequence[ModalityCode] = ("gen", "im", "ehr"),
         min_modalities: int = 2,
         genomic_window_size: int = 1024,

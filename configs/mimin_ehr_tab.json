@@ -10,8 +10,12 @@
     "dataset": "mimic",
     "mode": "subject",
     "index_source": "auto",
-    "ratios": [0.8, 0.1, 0.1],
-    "split_file": "data/mimic/3_tensor/splits_seed42.json",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "split_file": "datasets/mimic/3_tensor/splits_seed42.json",
     "ehr_max_events": 256,
     "allow_synthetic_fallback": false
   },

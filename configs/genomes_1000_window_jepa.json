@@ -12,8 +12,12 @@
     "mode": "subject",
     "index_source": "auto",
     "min_dynamic_events": 0,
-    "ratios": [0.8, 0.1, 0.1],
-    "split_file": "data/1000_genomes/3_tensor/splits_seed42.json",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "split_file": "datasets/1000_genomes/3_tensor/splits_seed42.json",
     "num_windows": 256,
     "max_tokens_per_window": 16,
     "student_p_split": 0.25,

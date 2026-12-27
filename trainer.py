@@ -61,7 +61,7 @@ for _p in (SRC_DIR, REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from data.utils import get_tier_dir  # noqa: E402
+from mulbio.data.utils import get_tier_dir  # noqa: E402
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
@@ -253,7 +253,7 @@ def _resolve_tier3_dataset_name(data_cfg: dict[str, Any]) -> str | None:
         cand = str(datasets_list[0]).strip()
         # Normalize common alias e.g. "mimic_iv" -> "mimic" if data/mimic/3_tensor exists
         for alias in (cand, cand.replace("_iv", "")):
-            t3_dir = REPO_ROOT / "data" / alias / "3_tensor"
+            t3_dir = REPO_ROOT / "datasets" / alias / "3_tensor"
             if t3_dir.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in t3_dir.iterdir()):
                 return alias
     return None
@@ -391,7 +391,7 @@ def build_dataloaders(
         )
 
     # Legacy PreprocessedDirectoryDataset fallback (if configured and populated)
-    preprocessed_root = Path(data_cfg.get("preprocessed_root", "data/preprocessed"))
+    preprocessed_root = Path(data_cfg.get("preprocessed_root", "datasets/preprocessed"))
     datasets_filter = data_cfg.get("datasets")
     genomic_window_size = int(data_cfg.get("genomic_window_size", 1024))
     ehr_max_events = int(data_cfg.get("ehr_max_events", 128))
@@ -452,7 +452,7 @@ def build_dataloaders(
         )
         return {"train": syn_loader}, None
 
-    target_desc = f"data/{tier3_dataset}/3_tensor" if tier3_dataset else str(preprocessed_root)
+    target_desc = f"datasets/{tier3_dataset}/3_tensor" if tier3_dataset else str(preprocessed_root)
     raise FileNotFoundError(
         f"No Tier-3 or preprocessed subjects found under '{target_desc}' for modality='{modality}'. "
         "Run `2_preprocess.py` and `3_tensorize.py` first, or set "
