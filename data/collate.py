@@ -226,100 +226,75 @@ def scatter_modality_latents(
     packed_modalities: Mapping[str, Mapping[str, Any]],
     batch_size: int,
     t_max: int,
-    latent_dim: int | None = None,
+    latent_dim: int,
 ) -> torch.Tensor:
-    """
-    Scatter-route sparse `[N_mod, D]` encoder outputs back onto `[B, T_max, D]`
-    using `(batch_idx, time_idx)` pointers from `collate_longitudinal_subjects`.
-    """
-    if not encoded_modalities:
-        if latent_dim is None:
-            raise ValueError("latent_dim is required when encoded_modalities is empty.")
-        return torch.zeros((batch_size, t_max, latent_dim), dtype=torch.float32)
-
-    ref = next(iter(encoded_modalities.values()))
-    dim = latent_dim if latent_dim is not None else int(ref.shape[-1])
-    grid = ref.new_zeros((batch_size, t_max, dim))
-
+    """Scatter sparse `[N_mod, D]` encoder outputs onto `[B, T_max, D]`."""
+    ref = next(iter(encoded_modalities.values()), None)
+    grid = (
+        ref.new_zeros((batch_size, t_max, latent_dim))
+        if ref is not None
+        else torch.zeros((batch_size, t_max, latent_dim), dtype=torch.float32)
+    )
     for mod, z_mod in encoded_modalities.items():
         if mod not in packed_modalities or z_mod.numel() == 0:
             continue
         b_idx = packed_modalities[mod]["batch_idx"].to(z_mod.device)
         t_idx = packed_modalities[mod]["time_idx"].to(z_mod.device)
         grid = grid.index_put((b_idx, t_idx), z_mod.to(grid.dtype), accumulate=False)
-
     return grid
 
 
 def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """
-    PyTorch `collate_fn` for `LongitudinalPairDataset`.
-
-    Expects each sample to provide `t1` (anchor event(s)) and `t2` (target event(s)),
-    plus optional `static` events and metadata, and produces sparse modality packs
-    alongside `[B]` availability masks (`mask_t1`, `mask_t2`) for `JointJEPALoss`.
-    """
+    """Collate items from `LongitudinalPairDataset` into sparse context/target modality packs."""
     if not samples:
         raise ValueError("collate_longitudinal_pairs received an empty batch.")
 
     batch_size = len(samples)
+    ctx_buckets: dict[str, list[tuple[int, Any]]] = {}
+    tgt_buckets: dict[str, list[tuple[int, Any]]] = {}
+    static_buckets: dict[str, list[tuple[int, Any]]] = {}
+    mask_t1: dict[str, torch.Tensor] = {}
+    mask_t2: dict[str, torch.Tensor] = {}
 
-    def _pack_window(window_key: str) -> tuple[dict[str, dict[str, Any]], dict[str, torch.Tensor], torch.Tensor]:
-        buckets: dict[str, list[tuple[int, Any]]] = {}
-        masks: dict[str, torch.Tensor] = {}
-        days = torch.zeros((batch_size,), dtype=torch.float32)
+    for b_idx, s in enumerate(samples):
+        c_mod = str(s["context_modality"])
+        t_mod = str(s["target_modality"])
 
-        for b_idx, s in enumerate(samples):
-            win = s.get(window_key, {})
-            if isinstance(win, Mapping) and "modality" in win:
-                events = [win]
-                raw_day = win.get("days_from_t0", 0.0)
-            else:
-                events = win.get("events", []) if isinstance(win, Mapping) else list(win)
-                raw_day = win.get("days_from_t0", events[0]["days_from_t0"] if events else 0.0) if isinstance(win, Mapping) else (events[0]["days_from_t0"] if events else 0.0)
+        ctx_buckets.setdefault(c_mod, []).append((b_idx, s["context"]))
+        mask_t1.setdefault(c_mod, torch.zeros((batch_size,), dtype=torch.float32))[b_idx] = 1.0
 
-            days[b_idx] = float(raw_day.item()) if isinstance(raw_day, torch.Tensor) else float(raw_day)
-            for ev in events:
-                mod = str(ev["modality"])
-                buckets.setdefault(mod, []).append((b_idx, ev["payload"]))
-                if mod not in masks:
-                    masks[mod] = torch.zeros((batch_size,), dtype=torch.float32)
-                masks[mod][b_idx] = 1.0
+        tgt_buckets.setdefault(t_mod, []).append((b_idx, s["target"]))
+        mask_t2.setdefault(t_mod, torch.zeros((batch_size,), dtype=torch.float32))[b_idx] = 1.0
 
-        packed: dict[str, dict[str, Any]] = {}
-        for mod, entries in buckets.items():
-            packed[mod] = {
+        for s_mod, s_payload in (s.get("static") or {}).items():
+            static_buckets.setdefault(str(s_mod), []).append((b_idx, s_payload))
+
+    def _pack(buckets: dict[str, list[tuple[int, Any]]]) -> dict[str, dict[str, Any]]:
+        return {
+            mod: {
                 "batch_idx": torch.tensor([e[0] for e in entries], dtype=torch.long),
                 "data": collate_payload_list([e[1] for e in entries]),
             }
-        return packed, masks, days
-
-    t1_mods, mask_t1, days_t1 = _pack_window("t1")
-    t2_mods, mask_t2, days_t2 = _pack_window("t2")
-
-    static_buckets: dict[str, list[tuple[int, Any]]] = {}
-    for b_idx, s in enumerate(samples):
-        for ev in s.get("static_events", []):
-            mod = str(ev["modality"])
-            static_buckets.setdefault(mod, []).append((b_idx, ev["payload"]))
-
-    packed_static = {
-        mod: {
-            "batch_idx": torch.tensor([e[0] for e in entries], dtype=torch.long),
-            "data": collate_payload_list([e[1] for e in entries]),
+            for mod, entries in buckets.items()
         }
-        for mod, entries in static_buckets.items()
-    }
 
     return {
         "datasets": [str(s["dataset"]) for s in samples],
         "subject_ids": [str(s["subject_id"]) for s in samples],
-        "days_t1": days_t1,
-        "days_t2": days_t2,
-        "delta_days": days_t2 - days_t1,
-        "t1": t1_mods,
-        "t2": t2_mods,
+        "context_modalities": [str(s["context_modality"]) for s in samples],
+        "target_modalities": [str(s["target_modality"]) for s in samples],
+        "context_modality_ids": torch.tensor(
+            [MODALITY_TO_ID.get(str(s["context_modality"]), 0) for s in samples], dtype=torch.long
+        ),
+        "target_modality_ids": torch.tensor(
+            [MODALITY_TO_ID.get(str(s["target_modality"]), 0) for s in samples], dtype=torch.long
+        ),
+        "t_context_days": torch.stack([s["t_context_days"] for s in samples]),
+        "t_target_days": torch.stack([s["t_target_days"] for s in samples]),
+        "delta_days": torch.stack([s["delta_days"] for s in samples]),
+        "context": _pack(ctx_buckets),
+        "target": _pack(tgt_buckets),
         "mask_t1": mask_t1,
         "mask_t2": mask_t2,
-        "static": packed_static,
+        "static": _pack(static_buckets),
     }
