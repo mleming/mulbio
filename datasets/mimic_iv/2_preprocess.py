@@ -1,27 +1,21 @@
 #!/usr/bin/env python3
 """
-data/mimic_iv/2_preprocess.py
+datasets/mimic_iv/2_preprocess.py
 
 Step 2 (1_raw -> 2_preprocessed):
 Memory-bounded, single-pass external-spill preprocessor for full MIMIC-IV
 (~365k subjects, 400M+ lab/ICU rows), MIMIC-IV-Note, MIMIC-CXR-JPG, and
 MIMIC-IV-ECG (`machine_measurements.csv`).
 
-Architecture:
-  - Pass 1 (Streaming & Hash-Bucket Spill): Streams `.csv.gz` / `.csv` tables
-    (accelerated via `pigz -dc` or `gzip -dc` subprocess pipes when available),
-    logs heartbeat telemetry + RSS memory every `--log-every-rows` (default 5M),
-    updates per-subject `earliest_iso` (`t0_iso`) and Welford feature stats in
-    O(N_subjects + N_items) RAM, and spills records into `num_buckets` (256)
-    partition files on disk.
-  - Pass 2 (Bucket-by-Bucket Atomic Commit): Loads one bucket (~1,400 subjects)
-    at a time into RAM, sorts timestamps, computes exact `days_from_t0`, writes
-    Tier-2 `ehr_txt`, `ehr_tab`, `im`, and `subject_timeline.json` atomically,
-    and unlinks the processed spill bucket immediately to reclaim disk space.
+Outputs:
+  - `2_preprocessed/<sid>/ehr_txt/*.json`
+  - `2_preprocessed/<sid>/ehr_tab/*.csv`
+  - `2_preprocessed/<sid>/im/chest/*.jpg` (+ `.json` sidecars with view & CheXpert labels)
+  - `2_preprocessed/<sid>/subject_timeline.json`
 
 Run from repo root:
-    python3 -m data.mimic_iv.2_preprocess --max-subjects 50 --dry-run
-    python3 -m data.mimic_iv.2_preprocess --max-subjects 0
+    python3 datasets/mimic_iv/2_preprocess.py --max-subjects 50 --require-cxr --dry-run
+    python3 datasets/mimic_iv/2_preprocess.py --max-subjects 0
 """
 from __future__ import annotations
 
@@ -42,10 +36,14 @@ import sys
 import time
 from typing import Any, Iterator, TextIO
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "src"
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    for p_entry in (SRC_DIR, REPO_ROOT):
+        if p_entry.is_dir() and str(p_entry) not in sys.path:
+            sys.path.insert(0, str(p_entry))
 
-from mulbio.data.utils import (
+from mulbio.data.utils import (  # noqa: E402
     DiskSpaceError,
     TEMPORAL_PREFIX_RE,
     atomic_subject_dir,
@@ -63,12 +61,29 @@ from mulbio.data.utils import (
 DATASET_NAME = "mimic_iv"
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
 MIMIC_MODALITIES = ("ehr_txt", "ehr_tab", "im")
+CXR_BODY_PART = "chest"
+
+CHEXPERT_PATHOLOGIES: tuple[str, ...] = (
+    "Atelectasis",
+    "Cardiomegaly",
+    "Consolidation",
+    "Edema",
+    "Enlarged Cardiomediastinum",
+    "Fracture",
+    "Lung Lesion",
+    "Lung Opacity",
+    "No Finding",
+    "Pleural Effusion",
+    "Pleural Other",
+    "Pneumonia",
+    "Pneumothorax",
+    "Support Devices",
+)
 
 MOD_BIT_TXT = 1
 MOD_BIT_TAB = 2
 MOD_BIT_IM = 4
 
-# Quantitative columns in MIMIC-IV-ECG `machine_measurements.csv` folded into `ehr_tab`
 ECG_NUMERIC_COLS: tuple[tuple[str, str, str], ...] = (
     ("rr_interval", "ECG RR Interval", "msec"),
     ("p_onset", "ECG P-Wave Onset", "msec"),
@@ -97,7 +112,6 @@ def current_rss_mb() -> float:
     except OSError:
         pass
     ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    # Linux reports ru_maxrss in KiB; macOS reports bytes
     return (ru / (1024.0 * 1024.0)) if sys.platform == "darwin" else (ru / 1024.0)
 
 
@@ -138,12 +152,6 @@ class SubjectMeta:
     mod_mask: int = 0
 
     def observe_time(self, iso_str: str | None) -> None:
-        """
-        Compare normalized ISO strings (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`).
-        Fixed-width zero-padded ISO-8601 compares identically lexicographically
-        except when mixing date-only (`YYYY-MM-DD`) and datetime on the same day,
-        where `YYYY-MM-DD` (00:00:00) is <= `YYYY-MM-DDTHH:MM:SS` in both ASCII and time.
-        """
         if not iso_str:
             return
         if self.earliest_iso is None or iso_str < self.earliest_iso:
@@ -161,10 +169,7 @@ class SubjectMeta:
 
 
 class HashBucketSpiller:
-    """
-    Manages `num_buckets` buffered disk-spill partitions for `ehr_tab`, `ehr_txt`,
-    and `im` so 300M+ rows stream straight to disk with flat RAM.
-    """
+    """Manages `num_buckets` buffered disk-spill partitions for `ehr_tab`, `ehr_txt`, and `im`."""
 
     def __init__(self, spill_dir: Path, num_buckets: int = 256) -> None:
         self.spill_dir = spill_dir
@@ -178,7 +183,6 @@ class HashBucketSpiller:
         self._im_handles: dict[int, TextIO] = {}
 
     def bucket_for(self, sid: str) -> int:
-        # Deterministic fast hash mod num_buckets
         h = hashlib.md5(sid.encode("ascii", errors="ignore"), usedforsecurity=False).digest()
         return ((h[0] << 8) | h[1]) % self.num_buckets
 
@@ -211,7 +215,7 @@ class HashBucketSpiller:
             self._txt_handles[b] = fh
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def write_im(self, sid: str, record: dict[str, str]) -> None:
+    def write_im(self, sid: str, record: dict[str, Any]) -> None:
         b = self.bucket_for(sid)
         fh = self._im_handles.get(b)
         if fh is None:
@@ -266,6 +270,8 @@ def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
             key = stem
         elif "cxr" in stem and stem.endswith("metadata"):
             key = "cxr_metadata"
+        elif "cxr" in stem and stem.endswith("chexpert"):
+            key = "cxr_chexpert"
 
         if key is not None and (key not in found or lower.endswith(".csv.gz")):
             found[key] = p
@@ -273,11 +279,6 @@ def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
 
 
 def open_csv_reader(path: Path) -> Iterator[tuple[list[str], Iterator[list[str]]]]:
-    """
-    Context-safe fast CSV row reader yielding `(header_cols, row_lists_iterator)`.
-    Uses `csv.reader` (2.5x faster than `csv.DictReader` over 300M rows) and
-    offloads `.gz` decompression to `pigz -dc` / `gzip -dc` when available.
-    """
     is_gz = path.name.lower().endswith(".gz")
     proc: subprocess.Popen[str] | None = None
     fh: TextIO | None = None
@@ -316,7 +317,6 @@ def open_csv_reader(path: Path) -> Iterator[tuple[list[str], Iterator[list[str]]
 
 
 def open_csv_dicts(path: Path) -> Iterator[dict[str, str]]:
-    """Convenience dict wrapper for small dimension tables (`patients`, `d_items`, etc.)."""
     for header, rows in open_csv_reader(path):
         if not header:
             return
@@ -332,7 +332,6 @@ _FAST_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?$")
 
 
 def normalize_mimic_ts(raw_ts: str | None) -> str | None:
-    """Fast-path ISO normalizer avoiding full `datetime.strptime` overhead on 400M rows."""
     if not raw_ts:
         return None
     s = raw_ts.strip()
@@ -377,7 +376,35 @@ def normalize_cxr_study_dt(study_date: str | None, study_time: str | None) -> st
     return iso_d
 
 
-def is_modality_complete(mod_dir: Path, ext: str) -> bool:
+def resolve_cxr_jpg_path(cxr_base: Path, raw_root: Path, sid: str, study_id: str, dicom_id: str) -> Path | None:
+    rel_jpg = Path("files") / f"p{sid[:2]}" / f"p{sid}" / f"s{study_id}" / f"{dicom_id}.jpg"
+    for base in (cxr_base, raw_root, raw_root / "mimic_cxr_jpg"):
+        cand = base / rel_jpg
+        if cand.is_file():
+            return cand
+    return None
+
+
+def discover_downloaded_cxr_subjects(tables: dict[str, Path], raw_root: Path) -> set[str]:
+    """Return subject IDs that have at least one downloaded MIMIC-CXR-JPG `.jpg` file on disk."""
+    if "cxr_metadata" not in tables:
+        return set()
+    meta_csv = tables["cxr_metadata"]
+    cxr_base = meta_csv.parent
+    available: set[str] = set()
+    for row in open_csv_dicts(meta_csv):
+        sid = (row.get("subject_id") or "").strip()
+        if not sid or sid in available:
+            continue
+        study_id = (row.get("study_id") or "").strip()
+        dicom_id = (row.get("dicom_id") or "").strip()
+        if study_id and dicom_id and resolve_cxr_jpg_path(cxr_base, raw_root, sid, study_id, dicom_id) is not None:
+            available.add(sid)
+    return available
+
+
+def is_modality_complete(subj_dir: Path, mod: str, ext: str) -> bool:
+    mod_dir = (subj_dir / "im" / CXR_BODY_PART) if mod == "im" else (subj_dir / mod)
     if not mod_dir.is_dir():
         return False
     files = list(mod_dir.glob(f"*{ext}"))
@@ -403,9 +430,11 @@ def load_item_labels(tables: dict[str, Path]) -> dict[str, str]:
 
 def select_cohort_and_metadata(
     tables: dict[str, Path],
+    raw_root: Path,
     requested_mods: set[str],
     allowed_subjects: set[str] | None,
     max_subjects: int | None,
+    require_cxr: bool,
     overwrite: bool,
     dataset: str,
 ) -> dict[str, SubjectMeta]:
@@ -422,13 +451,20 @@ def select_cohort_and_metadata(
         p.is_dir() and not p.name.startswith(".") for p in tier2_root.iterdir()
     )
 
+    # When running CXR-only (`--modalities im`) or `--require-cxr`, restrict candidate subjects
+    # to those with downloaded CXR JPEGs on disk so `--max-subjects N` doesn't pick CXR-empty rows.
+    if require_cxr or requested_mods == {"im"}:
+        cxr_on_disk = discover_downloaded_cxr_subjects(tables, raw_root)
+        print(f"[COHORT] Discovered {len(cxr_on_disk):,} subject(s) with downloaded CXR JPEGs on disk.")
+        allowed_subjects = (allowed_subjects & cxr_on_disk) if allowed_subjects is not None else cxr_on_disk
+
     def _needs_work(sid: str) -> bool:
         if overwrite or not active_check_mods or not has_existing_tier2:
             return True
         subj_dir = tier2_root / sid
         if not subj_dir.is_dir():
             return True
-        return any(not is_modality_complete(subj_dir / m, mod_ext[m]) for m in active_check_mods)
+        return any(not is_modality_complete(subj_dir, m, mod_ext[m]) for m in active_check_mods)
 
     if "patients" in tables:
         print(f"[COHORT] Scanning {tables['patients'].name} (RSS={current_rss_mb():.0f} MB)...")
@@ -555,10 +591,6 @@ def spill_tabular_events_for_cohort(
     log_every_rows: int,
     max_events_per_table: int | None = None,
 ) -> tuple[Counter[str], dict[str, RunningMoments], int]:
-    """
-    Stream `labevents` and `chartevents` directly to hash-bucket TSV files on disk
-    with O(1) event RAM overhead and 5M-row heartbeat telemetry.
-    """
     item_freq: Counter[str] = Counter()
     item_moments: dict[str, RunningMoments] = defaultdict(RunningMoments)
     total_spilled = 0
@@ -736,6 +768,35 @@ def spill_ecg_machine_measurements(
     return txt_kept, tab_kept
 
 
+def load_chexpert_for_cohort(
+    tables: dict[str, Path],
+    cohort: dict[str, SubjectMeta],
+) -> dict[str, dict[str, float]]:
+    """Load 14 CheXpert structured labels keyed by `study_id` for subjects in `cohort`."""
+    if "cxr_chexpert" not in tables:
+        return {}
+    by_study: dict[str, dict[str, float]] = {}
+    for row in open_csv_dicts(tables["cxr_chexpert"]):
+        sid = (row.get("subject_id") or "").strip()
+        if sid not in cohort:
+            continue
+        study_id = (row.get("study_id") or "").strip()
+        if not study_id:
+            continue
+        labels: dict[str, float] = {}
+        for col in CHEXPERT_PATHOLOGIES:
+            raw_v = (row.get(col) or "").strip()
+            if not raw_v:
+                continue
+            try:
+                labels[col] = float(raw_v)
+            except ValueError:
+                continue
+        if labels:
+            by_study[study_id] = labels
+    return by_study
+
+
 def spill_cxr_for_cohort(
     tables: dict[str, Path],
     raw_root: Path,
@@ -746,7 +807,8 @@ def spill_cxr_for_cohort(
         return 0
     meta_csv = tables["cxr_metadata"]
     cxr_base = meta_csv.parent
-    print(f"[CXR->IM] Streaming {meta_csv.name} for {len(cohort):,} subject(s)...")
+    chexpert_by_study = load_chexpert_for_cohort(tables, cohort)
+    print(f"[CXR->IM/CHEST] Streaming {meta_csv.name} for {len(cohort):,} subject(s)...")
     kept = 0
 
     for row in open_csv_dicts(meta_csv):
@@ -760,32 +822,28 @@ def spill_cxr_for_cohort(
         if not study_id or not dicom_id or not ts_iso:
             continue
 
-        rel_jpg = Path("files") / f"p{sid[:2]}" / f"p{sid}" / f"s{study_id}" / f"{dicom_id}.jpg"
-        jpg_path = cxr_base / rel_jpg
-        if not jpg_path.is_file():
-            alt = raw_root / rel_jpg
-            if alt.is_file():
-                jpg_path = alt
-            else:
-                continue
+        jpg_path = resolve_cxr_jpg_path(cxr_base, raw_root, sid, study_id, dicom_id)
+        if jpg_path is None:
+            continue
 
         view = (row.get("ViewPosition") or "UNK").strip().upper() or "UNK"
         meta.observe_time(ts_iso)
         meta.mod_mask |= MOD_BIT_IM
-        spiller.write_im(
-            sid,
-            {
-                "subject_id": sid,
-                "study_id": study_id,
-                "dicom_id": dicom_id,
-                "view_position": view,
-                "acq_date_iso": ts_iso,
-                "src_jpg": str(jpg_path),
-            },
-        )
+        rec: dict[str, Any] = {
+            "subject_id": sid,
+            "study_id": study_id,
+            "dicom_id": dicom_id,
+            "body_part": CXR_BODY_PART,
+            "view_position": view,
+            "acq_date_iso": ts_iso,
+            "src_jpg": str(jpg_path),
+        }
+        if study_id in chexpert_by_study:
+            rec["chexpert_labels"] = chexpert_by_study[study_id]
+        spiller.write_im(sid, rec)
         kept += 1
 
-    print(f"[CXR->IM] Spilled {kept:,} radiograph record(s) (RSS={current_rss_mb():.0f} MB).")
+    print(f"[CXR->IM/CHEST] Spilled {kept:,} chest radiograph record(s) (RSS={current_rss_mb():.0f} MB).")
     return kept
 
 
@@ -826,10 +884,6 @@ def persist_subject_tier2(
     encounters: dict[str, list[tuple[str, str, str, str, str]]],
     cxr_records: list[dict[str, Any]],
 ) -> dict[str, int]:
-    """
-    Atomically write Tier-2 files for a single subject.
-    `encounters[enc_key]` holds `(ts_iso, feat_key, val_str, uom, flag)`.
-    """
     counts = {"ehr_txt": 0, "ehr_tab": 0, "im": 0}
     existing_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
     candidates = [s for s in (meta.earliest_iso, existing_tl.get("t0_iso")) if isinstance(s, str) and s]
@@ -882,8 +936,8 @@ def persist_subject_tier2(
                 counts["ehr_tab"] += 1
 
     if cxr_records:
-        im_dir = get_subject_dir(dataset, "2_preprocessed", sid, "im")
-        with atomic_subject_dir(im_dir) as staging_im:
+        im_chest_dir = get_subject_dir(dataset, "2_preprocessed", sid, "im") / CXR_BODY_PART
+        with atomic_subject_dir(im_chest_dir) as staging_im:
             used_im: set[str] = set()
             for idx, cxr in enumerate(sorted(cxr_records, key=lambda d: (d["acq_date_iso"], d["dicom_id"])), start=1):
                 acq_iso = str(cxr["acq_date_iso"])
@@ -895,16 +949,19 @@ def persist_subject_tier2(
                     )
                 used_im.add(fname)
                 shutil.copy2(cxr["src_jpg"], staging_im / fname)
-                sidecar = {
+                sidecar: dict[str, Any] = {
                     "subject_id": sid,
                     "study_id": cxr["study_id"],
                     "dicom_id": cxr["dicom_id"],
+                    "body_part": CXR_BODY_PART,
                     "view_position": cxr["view_position"],
                     "modality_subtype": "CXR",
                     "mulbio_acq_date_iso": acq_iso,
                     "mulbio_t0_iso": t0_iso,
                     "mulbio_days_from_t0": round(compute_days_from_t0(acq_iso, t0_iso), 6),
                 }
+                if "chexpert_labels" in cxr:
+                    sidecar["chexpert_labels"] = cxr["chexpert_labels"]
                 (staging_im / (Path(fname).stem + ".json")).write_text(
                     json.dumps(sidecar, indent=2) + "\n", encoding="utf-8"
                 )
@@ -954,10 +1011,6 @@ def commit_spill_buckets_to_tier2(
     tier2_root: Path,
     min_free_gb: float,
 ) -> tuple[int, Counter[str]]:
-    """
-    Pass 2: Load one hash partition at a time (~1/256th of subjects), write
-    their Tier-2 directories atomically, and delete the partition spill files.
-    """
     spiller.close_all()
     totals = Counter[str]()
     written_subjects = 0
@@ -969,7 +1022,6 @@ def commit_spill_buckets_to_tier2(
     )
 
     for b_idx in range(spiller.num_buckets):
-        # Periodic disk guardrail check once per bucket (instead of per file)
         ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb)
 
         tab_file = spiller.tab_path(b_idx)
@@ -1034,7 +1086,6 @@ def commit_spill_buckets_to_tier2(
                 written_subjects += 1
                 totals.update(c_map)
 
-        # Immediately reclaim temporary spill disk space for this bucket
         for p in (tab_file, txt_file, im_file):
             if p.is_file():
                 p.unlink()
@@ -1052,7 +1103,7 @@ def commit_spill_buckets_to_tier2(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="MIMIC-IV Step 2 (Memory-bounded 1_raw -> 2_preprocessed/<sid>/{ehr_txt,ehr_tab,im})."
+        description="MIMIC-IV Step 2 (Memory-bounded 1_raw -> 2_preprocessed/<sid>/{ehr_txt,ehr_tab,im/chest})."
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
@@ -1062,7 +1113,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-subjects",
         type=int,
         default=0,
-        help="Max subjects to preprocess (default: 0 = ALL ~365k subjects).",
+        help="Max subjects to preprocess (default: 0 = ALL subjects).",
+    )
+    parser.add_argument(
+        "--require-cxr",
+        action="store_true",
+        help="Restrict cohort selection to subjects with at least one downloaded chest X-ray JPEG on disk.",
     )
     parser.add_argument("--top-k-items", type=int, default=128)
     parser.add_argument("--num-buckets", type=int, default=256, help="Number of disk spill hash partitions.")
@@ -1099,9 +1155,11 @@ def main() -> int:
 
     cohort = select_cohort_and_metadata(
         tables=tables,
+        raw_root=source,
         requested_mods=requested_mods,
         allowed_subjects=allowed,
         max_subjects=max_subj,
+        require_cxr=args.require_cxr,
         overwrite=args.overwrite,
         dataset=args.dataset,
     )
@@ -1177,7 +1235,7 @@ def main() -> int:
 
     print(
         f"\n[SUMMARY] Preprocessed {written_subjects:,} MIMIC subject(s): "
-        f"ehr_txt={totals['ehr_txt']:,}, ehr_tab={totals['ehr_tab']:,}, im(CXR)={totals['im']:,} "
+        f"ehr_txt={totals['ehr_txt']:,}, ehr_tab={totals['ehr_tab']:,}, im/chest(CXR)={totals['im']:,} "
         f"(final RSS={current_rss_mb():.0f} MB)."
     )
     return 0

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-data/mimic/3_tensorize.py
+datasets/mimic_iv/3_tensorize.py
 
 Step 3 (2_preprocessed -> 3_tensor):
 Converts MIMIC-IV Tier-2 files across the canonical MulBio modalities
-(`ehr_txt`, `ehr_tab`, `im`) into `weights_only=True`-safe `.pt` payloads:
+(`ehr_txt`, `ehr_tab`, `im/chest`) into `weights_only=True`-safe `.pt` payloads:
 
-  - `3_tensor/<sid>/ehr_txt/*.pt` : `input_ids [L]`, `attention_mask [L]`
-  - `3_tensor/<sid>/ehr_tab/*.pt` : `values [T_bins, F]`, `obs_mask [T_bins, F]`
-  - `3_tensor/<sid>/im/brain/*.pt`      : `volume [1, 1, H, W]` (2D CXR as D=1 3D slice)
+  - `3_tensor/<sid>/ehr_txt/*.pt`  : `input_ids [L]`, `attention_mask [L]`
+  - `3_tensor/<sid>/ehr_tab/*.pt`  : `values [T_bins, F]`, `obs_mask [T_bins, F]`
+  - `3_tensor/<sid>/im/chest/*.pt` : `volume [1, 1, H, W]` (2D CXR as D=1 3D slice, `body_part="chest"`)
 
 Run from repo root:
-    python3 -m data.mimic.3_tensorize --max-subjects 50 --dry-run
-    python3 -m data.mimic.3_tensorize --modalities ehr_txt ehr_tab
+    python3 datasets/mimic_iv/3_tensorize.py --max-subjects 50 --dry-run
+    python3 datasets/mimic_iv/3_tensorize.py --modalities ehr_txt ehr_tab im
 """
 from __future__ import annotations
 
@@ -28,10 +28,14 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "src"
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    for p_entry in (SRC_DIR, REPO_ROOT):
+        if p_entry.is_dir() and str(p_entry) not in sys.path:
+            sys.path.insert(0, str(p_entry))
 
-from mulbio.data.utils import (
+from mulbio.data.utils import (  # noqa: E402
     DiskSpaceError,
     TEMPORAL_PREFIX_RE,
     build_tensor_manifest,
@@ -47,8 +51,26 @@ from mulbio.data.utils import (
 
 DATASET_NAME = "mimic_iv"
 MIMIC_MODALITIES = ("ehr_txt", "ehr_tab", "im")
+CXR_BODY_PART = "chest"
 NOTE_CATEGORY_TO_ID = {"discharge": 0, "radiology": 1, "ecg": 2}
 CXR_VIEW_TO_ID = {"PA": 0, "AP": 1, "LATERAL": 2, "LL": 2, "UNK": 3}
+
+CHEXPERT_PATHOLOGIES: tuple[str, ...] = (
+    "Atelectasis",
+    "Cardiomegaly",
+    "Consolidation",
+    "Edema",
+    "Enlarged Cardiomediastinum",
+    "Fracture",
+    "Lung Lesion",
+    "Lung Opacity",
+    "No Finding",
+    "Pleural Effusion",
+    "Pleural Other",
+    "Pneumonia",
+    "Pneumothorax",
+    "Support Devices",
+)
 
 
 def build_text_tokenizer(
@@ -93,7 +115,7 @@ def build_text_tokenizer(
 def load_tab_feature_spec(tier2_root: Path) -> tuple[dict[str, int], torch.Tensor, torch.Tensor]:
     spec_path = tier2_root / "ehr_tab_feature_spec.json"
     if not spec_path.is_file():
-        raise FileNotFoundError(f"Missing {spec_path}; run `python3 -m data.mimic.2_preprocess` first.")
+        raise FileNotFoundError(f"Missing {spec_path}; run `python3 datasets/mimic_iv/2_preprocess.py` first.")
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     features = spec.get("features", [])
     if not features:
@@ -213,7 +235,7 @@ def cxr_jpg_to_tensor_dict(
 ) -> dict[str, Any]:
     """
     Load MIMIC-CXR JPEG, z-normalize foreground, resize, and format as `[1, 1, H, W]`
-    (`C=1, D=1, H, W`) so 2D CXRs share 4D `[C, D, H, W]` rank with 3D MRI volumes.
+    (`C=1, D=1, H, W`) under `body_part="chest"`.
     """
     from PIL import Image  # type: ignore[import-not-found]
 
@@ -245,12 +267,12 @@ def cxr_jpg_to_tensor_dict(
         norm = (arr - float(arr.mean())) / (float(arr.std()) + 1e-6)
 
     img_4d = torch.from_numpy(norm.astype(np.float32)).unsqueeze(0).unsqueeze(0)
-    # Shape `[1, 1, H, W]` matches `[C, D, H, W]` rank of ADNI 3D volumes
     resized_4d = F.interpolate(img_4d, size=target_hw, mode="bilinear", align_corners=False)
 
     view_str = str(meta.get("view_position", "UNK")).upper()
-    return {
+    payload: dict[str, Any] = {
         "volume": resized_4d.to(dtype=out_dtype).contiguous(),
+        "body_part": CXR_BODY_PART,
         "orig_shape": torch.tensor(orig_shape, dtype=torch.int32),
         "view_position_id": torch.tensor(CXR_VIEW_TO_ID.get(view_str, 3), dtype=torch.long),
         "days_from_t0": torch.tensor(days_val, dtype=torch.float32),
@@ -258,6 +280,30 @@ def cxr_jpg_to_tensor_dict(
         "view_position": view_str,
         "modality_subtype": "CXR",
     }
+
+    chex_dict = meta.get("chexpert_labels")
+    if isinstance(chex_dict, dict):
+        chex_vals = torch.zeros((len(CHEXPERT_PATHOLOGIES),), dtype=torch.float32)
+        chex_mask = torch.zeros((len(CHEXPERT_PATHOLOGIES),), dtype=torch.bool)
+        for idx, col in enumerate(CHEXPERT_PATHOLOGIES):
+            if col in chex_dict and chex_dict[col] is not None:
+                chex_vals[idx] = float(chex_dict[col])
+                chex_mask[idx] = True
+        payload["chexpert_labels"] = chex_vals
+        payload["chexpert_mask"] = chex_mask
+
+    return payload
+
+
+def discover_tier2_cxr_jpgs(subj_dir: Path) -> list[Path]:
+    """Find Tier-2 chest radiographs in `im/chest/` (with fallback to legacy flat `im/`)."""
+    chest_dir = subj_dir / "im" / CXR_BODY_PART
+    if chest_dir.is_dir():
+        return sorted(p for p in chest_dir.glob("*.jpg") if not p.name.startswith("."))
+    flat_im = subj_dir / "im"
+    if flat_im.is_dir():
+        return sorted(p for p in flat_im.glob("*.jpg") if not p.name.startswith("."))
+    return []
 
 
 def sync_tier3_timeline(dataset: str, sid: str, active_mods: set[str]) -> str | None:
@@ -287,11 +333,16 @@ def sync_tier3_timeline(dataset: str, sid: str, active_mods: set[str]) -> str | 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="MIMIC-IV Step 3 (2_preprocessed -> 3_tensor/<sid>/{ehr_txt,ehr_tab,im})."
+        description="MIMIC-IV Step 3 (2_preprocessed -> 3_tensor/<sid>/{ehr_txt,ehr_tab,im/chest})."
     )
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
     parser.add_argument("--subjects", nargs="+", default=None)
-    parser.add_argument("--max-subjects", type=int, default=5000)
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=0,
+        help="Max subjects to tensorize (default: 0 = ALL preprocessed subjects).",
+    )
     parser.add_argument("--modalities", nargs="+", choices=MIMIC_MODALITIES, default=list(MIMIC_MODALITIES))
     parser.add_argument("--tokenizer", type=str, default="emilyalsentzer/Bio_ClinicalBERT")
     parser.add_argument("--max-seq-len", type=int, default=512)
@@ -330,6 +381,7 @@ def main() -> int:
         feat_to_idx, feat_means, feat_stds = load_tab_feature_spec(tier2_root)
 
     allowed = {str(s) for s in args.subjects} if args.subjects else None
+    max_subj: int | None = args.max_subjects if args.max_subjects > 0 else None
     subjects_done = 0
     counts = Counter[str]()
 
@@ -337,7 +389,7 @@ def main() -> int:
         for subj_dir in sorted(tier2_root.iterdir()):
             if not subj_dir.is_dir() or subj_dir.name.startswith("."):
                 continue
-            if subjects_done >= args.max_subjects:
+            if max_subj is not None and subjects_done >= max_subj:
                 break
             sid = subj_dir.name
             if allowed is not None and sid not in allowed:
@@ -387,11 +439,11 @@ def main() -> int:
                             counts["ehr_tab"] += 1
                             wrote_mods.add("ehr_tab")
 
-            t2_im_dir = subj_dir / "im" / "brain"
-            if "im" in req and t2_im_dir.is_dir():
-                out_im_dir = get_subject_dir(args.dataset, "3_tensor", sid, "im")
-                for jpg_path in sorted(t2_im_dir.glob("*.jpg")):
-                    pt_path = out_im_dir / f"{jpg_path.stem}.pt"
+            cxr_jpgs = discover_tier2_cxr_jpgs(subj_dir) if "im" in req else []
+            if cxr_jpgs:
+                out_im_chest_dir = get_subject_dir(args.dataset, "3_tensor", sid, "im") / CXR_BODY_PART
+                for jpg_path in cxr_jpgs:
+                    pt_path = out_im_chest_dir / f"{jpg_path.stem}.pt"
                     if not args.overwrite and pt_path.is_file() and TEMPORAL_PREFIX_RE.match(pt_path.name):
                         continue
                     if args.dry_run:
@@ -418,7 +470,7 @@ def main() -> int:
     action = "Would write" if args.dry_run else "Wrote"
     print(
         f"\n[SUMMARY] {action} across {subjects_done} MIMIC subject(s): "
-        f"ehr_txt={counts['ehr_txt']}, ehr_tab={counts['ehr_tab']}, im(CXR)={counts['im']}."
+        f"ehr_txt={counts['ehr_txt']}, ehr_tab={counts['ehr_tab']}, im/chest(CXR)={counts['im']}."
     )
     return 0
 
