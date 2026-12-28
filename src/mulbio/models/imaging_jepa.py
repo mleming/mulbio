@@ -1,5 +1,7 @@
-"""Medical Imaging JEPA model over 3D neuroimaging (OASIS/ABIDE) and 2D scans."""
+"""Medical Imaging JEPA model over 3D neuroimaging (OASIS/ABIDE/ADNI) and 2D scans."""
 from __future__ import annotations
+
+import math
 
 import torch
 import torch.nn as nn
@@ -13,6 +15,7 @@ from mulbio.models.base import (
     update_ema_encoder,
     vicreg_variance_floor,
 )
+from mulbio.models.good_views import GoodViewHead
 
 
 class _ViTPatchEncoder(nn.Module):
@@ -54,18 +57,7 @@ class _ViTPatchEncoder(nn.Module):
 
 
 class ImagingJEPA(nn.Module):
-    """Modality-specific I-JEPA for 3D structural/functional brain MRI and radiological volumes.
-
-    Predicts masked spatial target block representations in latent space from visible
-    surrounding anatomical context patches (trained on cohorts such as OASIS and ABIDE).
-
-    Args:
-        in_channels: Input image channels (e.g., `1` for T1w MRI).
-        patch_size: Cubic 3D patch edge length in voxels.
-        embed_dim: Output dimension of the imaging representation (`z_i`).
-        num_heads: Number of ViT attention heads.
-        depth: Number of ViT Transformer blocks.
-    """
+    """Modality-specific JEPA for 3D structural/functional brain MRI and radiological volumes."""
 
     def __init__(
         self,
@@ -86,6 +78,7 @@ class ImagingJEPA(nn.Module):
         )
         self.target_encoder = clone_as_ema_target(self.context_encoder)
         self.predictor = LatentPredictor(embed_dim=embed_dim, predictor_dim=embed_dim // 2)
+        self.good_view_head = GoodViewHead(embed_dim=embed_dim)
 
     def _to_patches(self, volume_or_patches: torch.Tensor) -> torch.Tensor:
         if volume_or_patches.ndim == 5:
@@ -96,33 +89,110 @@ class ImagingJEPA(nn.Module):
             f"Expected 5D volume (B, C, D, H, W) or 3D patches (B, N, P), got {tuple(volume_or_patches.shape)}."
         )
 
+    def _trim_and_mask_patches(
+        self,
+        patches: torch.Tensor,
+        crop_scale: tuple[float, float] = (0.40, 0.90),
+        mask_ratio: float = 0.15,
+        view_slot: int = 0,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sample a contiguous 3D sub-volume on the patch grid plus light patch dropout."""
+        bsz, num_patches, patch_dim = patches.shape
+        device = patches.device
+        grid_g = round(num_patches ** (1.0 / 3.0))
+
+        gen: torch.Generator | None = None
+        if not self.training:
+            gen = torch.Generator(device="cpu").manual_seed(1337 + view_slot * 997 + bsz)
+
+        def _rand_int(high: int, shape: tuple[int, ...]) -> torch.Tensor:
+            if high <= 1:
+                return torch.zeros(shape, dtype=torch.long, device=device)
+            if gen is not None:
+                return torch.randint(0, high, shape, generator=gen, dtype=torch.long).to(device)
+            return torch.randint(0, high, shape, dtype=torch.long, device=device)
+
+        if grid_g >= 2 and (grid_g**3) == num_patches:
+            if gen is not None:
+                u = float(torch.empty((), dtype=torch.float32).uniform_(crop_scale[0], crop_scale[1], generator=gen).item())
+            else:
+                u = float(torch.empty((), device=device).uniform_(crop_scale[0], crop_scale[1]).item())
+            side = max(2, min(grid_g, int(round(grid_g * (u ** (1.0 / 3.0))))))
+            cd = ch = cw = side
+
+            d0 = _rand_int(grid_g - cd + 1, (bsz, 1, 1, 1))
+            h0 = _rand_int(grid_g - ch + 1, (bsz, 1, 1, 1))
+            w0 = _rand_int(grid_g - cw + 1, (bsz, 1, 1, 1))
+
+            dd = d0 + torch.arange(cd, device=device).view(1, cd, 1, 1)
+            hh = h0 + torch.arange(ch, device=device).view(1, 1, ch, 1)
+            ww = w0 + torch.arange(cw, device=device).view(1, 1, 1, cw)
+            box_idx = (dd * (grid_g * grid_g) + hh * grid_g + ww).reshape(bsz, cd * ch * cw)
+        else:
+            span_n = max(2, min(num_patches, int(math.ceil(num_patches * sum(crop_scale) * 0.5))))
+            starts = _rand_int(num_patches - span_n + 1, (bsz, 1))
+            box_idx = starts + torch.arange(span_n, device=device).unsqueeze(0)
+
+        box_n = box_idx.shape[1]
+        keep_n = max(2, int(round(box_n * (1.0 - mask_ratio))))
+        if keep_n < box_n:
+            noise = (
+                torch.rand((bsz, box_n), generator=gen, dtype=torch.float32).to(device)
+                if gen is not None
+                else torch.rand((bsz, box_n), device=device)
+            )
+            sub_pos = torch.sort(torch.argsort(noise, dim=1)[:, :keep_n], dim=1).values
+            kept_idx = torch.gather(box_idx, 1, sub_pos)
+        else:
+            kept_idx = box_idx
+
+        kept_patches = torch.gather(
+            patches, 1, kept_idx.unsqueeze(-1).expand(-1, -1, patch_dim)
+        )
+        return kept_patches, kept_idx
+
     def encode(self, volume_or_patches: torch.Tensor) -> torch.Tensor:
-        """Encode a 3D MRI volume or patch sequence into scan-level latent vector `z_i`.
-
-        Args:
-            volume_or_patches: Either `(B, C, D, H, W)` volume or `(B, N, patch_dim)` patches.
-
-        Returns:
-            Pooled imaging latent `z_i` of shape `(batch, embed_dim)`.
-        """
+        """Encode a 3D MRI volume or patch sequence into scan-level latent vector `z_i`."""
         patches = self._to_patches(volume_or_patches)
         tokens = self.context_encoder(patches)
         return tokens.mean(dim=1)
+
+    def forward_views(
+        self,
+        view1_volume_or_patches: torch.Tensor,
+        view2_volume_or_patches: torch.Tensor,
+        crop_scale: tuple[float, float] = (0.40, 0.90),
+        mask_ratio: float = 0.15,
+    ) -> JEPAForwardOutput:
+        """Train on two co-occurring visit views with 3D sub-volume trimming and light patch masking."""
+        patches1 = self._to_patches(view1_volume_or_patches)
+        patches2 = self._to_patches(view2_volume_or_patches)
+
+        p1_trim, idx1 = self._trim_and_mask_patches(
+            patches1, crop_scale=crop_scale, mask_ratio=mask_ratio, view_slot=0
+        )
+        p2_trim, idx2 = self._trim_and_mask_patches(
+            patches2, crop_scale=crop_scale, mask_ratio=mask_ratio, view_slot=1
+        )
+
+        z1 = self.context_encoder(p1_trim, patch_indices=idx1).mean(dim=1)
+        z2 = self.context_encoder(p2_trim, patch_indices=idx2).mean(dim=1)
+
+        loss, proj1, proj2 = self.good_view_head(z1, z2)
+        pooled = 0.5 * (z1 + z2)
+        return JEPAForwardOutput(
+            loss=loss,
+            predicted_targets=proj1,
+            ground_truth_targets=proj2.detach(),
+            pooled_embedding=pooled,
+        )
 
     def forward_jepa(
         self,
         volume_or_patches: torch.Tensor,
         mask_ratio: float = 0.30,
     ) -> JEPAForwardOutput:
-        """Compute self-supervised spatial masked-patch JEPA loss on 3D medical scans.
-
-        Args:
-            volume_or_patches: `(B, C, D, H, W)` volume or `(B, N, patch_dim)` patch tokens.
-            mask_ratio: Fraction of 3D spatial patches masked as prediction targets.
-
-        Returns:
-            `JEPAForwardOutput` with smooth-L1 latent prediction loss and pooled `z_i`.
-        """
+        """Compute self-supervised spatial masked-patch JEPA loss on 3D medical scans."""
         patches = self._to_patches(volume_or_patches)
         bsz, num_patches, _ = patches.shape
         num_tgt = max(1, int(num_patches * mask_ratio))

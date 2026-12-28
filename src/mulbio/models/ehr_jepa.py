@@ -1,4 +1,4 @@
-"""Longitudinal EHR JEPA model predicting future latent clinical states."""
+"""Longitudinal EHR JEPA model supporting multi-view visit invariance and temporal forecasting."""
 from __future__ import annotations
 
 import torch
@@ -12,6 +12,17 @@ from mulbio.models.base import (
     update_ema_encoder,
     vicreg_variance_floor,
 )
+from mulbio.models.good_views import GoodViewHead
+
+
+def _ensure_at_least_one_valid(padding_mask: torch.Tensor) -> torch.Tensor:
+    """Prevent all-True padding rows from producing NaNs in multi-head attention."""
+    all_padded = padding_mask.all(dim=1)
+    if not bool(all_padded.any()):
+        return padding_mask
+    safe = padding_mask.clone()
+    safe[all_padded, 0] = False
+    return safe
 
 
 class _TemporalEHREncoder(nn.Module):
@@ -52,6 +63,8 @@ class _TemporalEHREncoder(nn.Module):
         padding_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Encode clinical events into contextualized token representations `(B, L, D)`."""
+        if padding_mask is not None:
+            padding_mask = _ensure_at_least_one_valid(padding_mask)
         scaled_time = torch.log1p(timestamps.clamp(min=0.0)).unsqueeze(-1)
         x = (
             self.code_embed(code_ids)
@@ -63,17 +76,7 @@ class _TemporalEHREncoder(nn.Module):
 
 
 class EHRJEPA(nn.Module):
-    """Modality-specific JEPA for longitudinal electronic health record (EHR) trajectories.
-
-    Learns predictive representations of patient physiology across hospital and ICU stays
-    (MIMIC-IV, eICU-CRD) by predicting future/masked clinical event embeddings in latent space.
-
-    Args:
-        vocab_size: Number of clinical concept IDs (labs, vitals, ICD diagnoses, medications).
-        embed_dim: Output dimension of the EHR representation (`z_e`).
-        num_heads: Attention heads in the temporal Transformer.
-        depth: Number of Transformer layers.
-    """
+    """Modality-specific JEPA for longitudinal electronic health record (EHR) trajectories."""
 
     def __init__(
         self,
@@ -91,6 +94,7 @@ class EHRJEPA(nn.Module):
         )
         self.target_encoder = clone_as_ema_target(self.context_encoder)
         self.predictor = LatentPredictor(embed_dim=embed_dim, predictor_dim=embed_dim // 2)
+        self.good_view_head = GoodViewHead(embed_dim=embed_dim)
 
     def encode(
         self,
@@ -99,23 +103,117 @@ class EHRJEPA(nn.Module):
         timestamps: torch.Tensor,
         padding_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Encode a batch of patient EHR sequences into trajectory-level embeddings `z_e`.
-
-        Args:
-            code_ids: Long tensor of clinical concept IDs `(batch, seq_len)`.
-            values: Float tensor of standardized measurement values `(batch, seq_len)`.
-            timestamps: Float tensor of hours since admission `(batch, seq_len)`.
-            padding_mask: Optional boolean mask `(batch, seq_len)` (`True` = padded).
-
-        Returns:
-            Mask-aware mean-pooled EHR embedding `z_e` of shape `(batch, embed_dim)`.
-        """
-        tokens = self.context_encoder(code_ids, values, timestamps, padding_mask=padding_mask)
+        """Encode a batch of patient EHR sequences into mask-aware pooled embeddings `z_e`."""
         if padding_mask is None:
-            return tokens.mean(dim=1)
-        valid = (~padding_mask).float().unsqueeze(-1)
+            padding_mask = code_ids == 0
+        safe_mask = _ensure_at_least_one_valid(padding_mask)
+        tokens = self.context_encoder(code_ids, values, timestamps, padding_mask=safe_mask)
+        valid = (~safe_mask).float().unsqueeze(-1)
         denom = valid.sum(dim=1).clamp(min=1.0)
         return (tokens * valid).sum(dim=1) / denom
+
+    def _encode_trimmed_view(
+        self,
+        code_ids: torch.Tensor,
+        values: torch.Tensor,
+        timestamps: torch.Tensor,
+        trim_scale: tuple[float, float] = (0.50, 1.0),
+        mask_ratio: float = 0.15,
+        view_slot: int = 0,
+    ) -> torch.Tensor:
+        """Trim each sequence's non-pad events to a random contiguous span with light token dropout."""
+        bsz, seq_len = code_ids.shape
+        device = code_ids.device
+
+        gen = (
+            None
+            if self.training
+            else torch.Generator(device="cpu").manual_seed(2027 + view_slot * 991 + bsz)
+        )
+
+        out_codes = torch.zeros_like(code_ids)
+        out_vals = torch.zeros_like(values)
+        out_times = torch.zeros_like(timestamps)
+        out_pad = torch.ones((bsz, seq_len), dtype=torch.bool, device=device)
+
+        for b in range(bsz):
+            valid_idx = (code_ids[b] != 0).nonzero(as_tuple=False).squeeze(-1)
+            n_valid = int(valid_idx.numel())
+            if n_valid == 0:
+                out_codes[b, 0] = 1
+                out_pad[b, 0] = False
+                continue
+
+            if gen is not None:
+                frac = float(torch.empty(()).uniform_(trim_scale[0], trim_scale[1], generator=gen).item())
+            else:
+                frac = float(torch.empty((), device=device).uniform_(trim_scale[0], trim_scale[1]).item())
+
+            span_len = max(1, min(n_valid, int(round(n_valid * frac))))
+            max_start = n_valid - span_len
+            if max_start > 0:
+                start = int(
+                    torch.randint(0, max_start + 1, (1,), generator=gen).item()
+                    if gen is not None
+                    else torch.randint(0, max_start + 1, (1,), device=device).item()
+                )
+            else:
+                start = 0
+
+            span_idx = valid_idx[start : start + span_len]
+            keep_len = max(1, int(round(span_len * (1.0 - mask_ratio))))
+            if keep_len < span_len:
+                noise = (
+                    torch.rand((span_len,), generator=gen).to(device)
+                    if gen is not None
+                    else torch.rand((span_len,), device=device)
+                )
+                sub = torch.sort(torch.argsort(noise)[:keep_len]).values
+                kept_idx = span_idx[sub]
+            else:
+                kept_idx = span_idx
+
+            k = int(kept_idx.numel())
+            out_codes[b, :k] = code_ids[b, kept_idx]
+            out_vals[b, :k] = values[b, kept_idx]
+            t_sel = timestamps[b, kept_idx]
+            out_times[b, :k] = (t_sel - t_sel[0]).clamp(min=0.0)
+            out_pad[b, :k] = False
+
+        max_k = max(1, int((~out_pad).sum(dim=1).max().item()))
+        return self.encode(
+            out_codes[:, :max_k],
+            out_vals[:, :max_k],
+            out_times[:, :max_k],
+            padding_mask=out_pad[:, :max_k],
+        )
+
+    def forward_views(
+        self,
+        code_ids_1: torch.Tensor,
+        values_1: torch.Tensor,
+        timestamps_1: torch.Tensor,
+        code_ids_2: torch.Tensor,
+        values_2: torch.Tensor,
+        timestamps_2: torch.Tensor,
+        trim_scale: tuple[float, float] = (0.50, 1.0),
+        mask_ratio: float = 0.15,
+    ) -> JEPAForwardOutput:
+        """Train on two co-occurring EHR/note views with contiguous span trimming and light masking."""
+        z1 = self._encode_trimmed_view(
+            code_ids_1, values_1, timestamps_1, trim_scale=trim_scale, mask_ratio=mask_ratio, view_slot=0
+        )
+        z2 = self._encode_trimmed_view(
+            code_ids_2, values_2, timestamps_2, trim_scale=trim_scale, mask_ratio=mask_ratio, view_slot=1
+        )
+        loss, proj1, proj2 = self.good_view_head(z1, z2)
+        pooled = 0.5 * (z1 + z2)
+        return JEPAForwardOutput(
+            loss=loss,
+            predicted_targets=proj1,
+            ground_truth_targets=proj2.detach(),
+            pooled_embedding=pooled,
+        )
 
     def forward_jepa(
         self,
@@ -124,37 +222,56 @@ class EHRJEPA(nn.Module):
         timestamps: torch.Tensor,
         forecast_horizon_ratio: float = 0.25,
     ) -> JEPAForwardOutput:
-        """Predict future horizon clinical latent states from earlier visit history.
-
-        Args:
-            code_ids: Concept IDs `(batch, seq_len)`.
-            values: Standardized measurements `(batch, seq_len)`.
-            timestamps: Elapsed hours `(batch, seq_len)`.
-            forecast_horizon_ratio: Tail fraction of the timeline masked as future targets.
-
-        Returns:
-            `JEPAForwardOutput` with temporal latent forecasting loss and pooled `z_e`.
-        """
+        """Predict future horizon clinical latent states from non-padded earlier visit history."""
         bsz, seq_len = code_ids.shape
-        num_tgt = max(1, int(seq_len * forecast_horizon_ratio))
-        num_ctx = seq_len - num_tgt
+        device = code_ids.device
 
-        ctx_idx = torch.arange(num_ctx, device=code_ids.device).unsqueeze(0).expand(bsz, -1)
-        tgt_idx = torch.arange(num_ctx, seq_len, device=code_ids.device).unsqueeze(0).expand(bsz, -1)
+        pad_mask = code_ids == 0
+        valid_counts = (~pad_mask).sum(dim=1)
+        max_valid = max(2, min(seq_len, int(valid_counts.max().item())))
+
+        codes = code_ids[:, :max_valid]
+        vals = values[:, :max_valid]
+        times = timestamps[:, :max_valid]
+        full_pad = _ensure_at_least_one_valid(pad_mask[:, :max_valid])
+
+        eff_lens = valid_counts.clamp(min=2, max=max_valid)
+        tgt_lens = (eff_lens.float() * forecast_horizon_ratio).long().clamp(min=1)
+        tgt_lens = torch.minimum(tgt_lens, eff_lens - 1)
+        split_pos = eff_lens - tgt_lens
+
+        max_ctx = int(split_pos.max().item())
+        max_tgt = int(tgt_lens.max().item())
+
+        pos_ctx = torch.arange(max_ctx, device=device).unsqueeze(0)
+        ctx_pad = _ensure_at_least_one_valid(full_pad[:, :max_ctx] | (pos_ctx >= split_pos.unsqueeze(1)))
+        ctx_idx = pos_ctx.expand(bsz, -1)
+
+        tgt_offsets = torch.arange(max_tgt, device=device).unsqueeze(0)
+        tgt_idx = (split_pos.unsqueeze(1) + tgt_offsets).clamp(max=max_valid - 1)
+        tgt_valid = (tgt_offsets < tgt_lens.unsqueeze(1)).float().unsqueeze(-1)
 
         with torch.no_grad():
-            full_targets = self.target_encoder(code_ids, values, timestamps)
-            gt_targets = full_targets[:, num_ctx:, :]
+            full_targets = self.target_encoder(codes, vals, times, padding_mask=full_pad)
+            gt_targets = torch.gather(
+                full_targets, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, self.embed_dim)
+            )
 
         ctx_tokens = self.context_encoder(
-            code_ids[:, :num_ctx],
-            values[:, :num_ctx],
-            timestamps[:, :num_ctx],
+            codes[:, :max_ctx],
+            vals[:, :max_ctx],
+            times[:, :max_ctx],
+            padding_mask=ctx_pad,
         )
         pred_targets = self.predictor(ctx_tokens, ctx_idx, tgt_idx)
-        pooled = ctx_tokens.mean(dim=1)
 
-        loss = F.smooth_l1_loss(pred_targets, gt_targets) + 0.05 * vicreg_variance_floor(pooled)
+        ctx_valid = (~ctx_pad).float().unsqueeze(-1)
+        pooled = (ctx_tokens * ctx_valid).sum(dim=1) / ctx_valid.sum(dim=1).clamp(min=1.0)
+
+        elem_err = F.smooth_l1_loss(pred_targets, gt_targets, reduction="none").mean(dim=-1, keepdim=True)
+        recon_loss = (elem_err * tgt_valid).sum() / tgt_valid.sum().clamp(min=1.0)
+        loss = recon_loss + 0.05 * vicreg_variance_floor(pooled)
+
         return JEPAForwardOutput(
             loss=loss,
             predicted_targets=pred_targets,

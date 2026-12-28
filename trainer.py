@@ -65,12 +65,14 @@ from mulbio.data.utils import get_tier_dir  # noqa: E402
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
+    collate_visit_views
 )
 from mulbio.data.splits import (  # noqa: E402
     SubjectSplitAssignment,
     build_pair_dataset_splits,
     build_subject_dataset_splits,
 )
+from mulbio.data.dataset import VisitViewDataset
 from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
@@ -350,6 +352,43 @@ def build_dataloaders(
                 weights_only=weights_only,
             )
             collate_fn = collate_longitudinal_pairs
+        elif mode == "view":
+            default_win = 7.0 if modality == "im" else 1.0
+            visit_win = float(data_cfg.get("visit_window_days", default_win))
+            sample_unit = str(data_cfg.get("sample_unit", "visit"))
+            subj_splits, assignment = build_subject_dataset_splits(
+                dataset=tier3_dataset,
+                tier_root=check_root,
+                index_source=index_source,
+                ratios=ratios,
+                seed=seed,
+                split_file=split_file,
+                modalities=data_cfg.get("modalities") or tier_mods,
+                min_dynamic_events=1,
+                max_events_per_subject=None,
+                weights_only=weights_only,
+            )
+            splits_ds = {
+                sp_name: VisitViewDataset.from_subject_dataset(
+                    sp_ds,
+                    visit_window_days=visit_win,
+                    sample_unit=sample_unit,  # type: ignore[arg-type]
+                    is_train=(sp_name == "train"),
+                )
+                for sp_name, sp_ds in subj_splits.items()
+            }
+            tr_v = splits_ds["train"]
+            logger.info(
+                "Visit-view grouping (window=%.1fd, unit=%s): train good-view fraction q=%.3f (%d/%d visits)",
+                visit_win,
+                sample_unit,
+                tr_v.good_view_fraction,
+                tr_v.num_good_view_visits,
+                len(tr_v.visit_buckets),
+            )
+            collate_fn = collate_visit_views
+        else:
+            raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject', 'pair', or 'view'.")
         else:
             raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject' or 'pair'.")
 
@@ -593,6 +632,69 @@ def forward_modality_batch(
     data_cfg: dict[str, Any],
 ) -> Any:
     """Route Tier-3 collated or legacy batches into the matching JEPA `forward_jepa` signature."""
+    if "view1_by_modality" in batch and "view2_by_modality" in batch:
+        candidates = ("ehr_tab", "ehr_txt") if modality == "ehr" else (modality,)
+        chosen = next((c for c in candidates if c in batch["view1_by_modality"]), None)
+        if chosen is None:
+            raise KeyError(f"No view payload found for modality={modality!r}")
+        p1 = batch["view1_by_modality"][chosen]["data"]
+        p2 = batch["view2_by_modality"][chosen]["data"]
+        view_mask = float(data_cfg.get("view_mask_ratio", 0.15))
+
+        if modality == "im":
+            ps = int(model_cfg.get("patch_size", 16))
+            ch = int(model_cfg.get("in_channels", 1))
+            mp = int(data_cfg["max_patches"]) if data_cfg.get("max_patches") else 512
+            raw_crop = data_cfg.get("crop_scale", [0.40, 0.90])
+            crop_scale = (float(raw_crop[0]), float(raw_crop[1]))
+            x1 = (
+                p1["patches"].to(device, non_blocking=True).float()
+                if "patches" in p1
+                else _volume_to_patches(p1["volume"].to(device, non_blocking=True), ps, ch, mp)
+            )
+            x2 = (
+                p2["patches"].to(device, non_blocking=True).float()
+                if "patches" in p2
+                else _volume_to_patches(p2["volume"].to(device, non_blocking=True), ps, ch, mp)
+            )
+            return model.forward_views(x1, x2, crop_scale=crop_scale, mask_ratio=view_mask)  # type: ignore[operator]
+
+        if modality in {"ehr", "ehr_tab", "ehr_txt"}:
+            vocab_size = int(model_cfg.get("vocab_size", 32768 if chosen == "ehr_txt" else 4096))
+            max_events = int(data_cfg.get("ehr_max_events", 256))
+            raw_trim = data_cfg.get("trim_scale", [0.50, 1.0])
+            trim_scale = (float(raw_trim[0]), float(raw_trim[1]))
+
+            def _prep_ehr(pl: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                if "code_ids" in pl:
+                    return (
+                        pl["code_ids"].to(device, non_blocking=True).clamp(0, vocab_size - 1),
+                        pl["values"].to(device, non_blocking=True).float(),
+                        pl["timestamps"].to(device, non_blocking=True).float(),
+                    )
+                if "input_ids" in pl:
+                    c_ids = pl["input_ids"].to(device, non_blocking=True)[:, :max_events].clamp(0, vocab_size - 1)
+                    attn = pl.get("attention_mask")
+                    v_t = (
+                        attn.to(device, non_blocking=True)[:, : c_ids.shape[1]].float()
+                        if isinstance(attn, torch.Tensor)
+                        else (c_ids > 0).float()
+                    )
+                    pos = torch.arange(c_ids.shape[1], device=device, dtype=torch.float32).unsqueeze(0).expand(c_ids.shape[0], -1)
+                    return c_ids, v_t, pos
+                s_days = pl.get("step_days_from_t0")
+                s_dev = s_days.to(device, non_blocking=True) if isinstance(s_days, torch.Tensor) else None
+                return _binned_tab_to_event_sequences(
+                    pl["values"].to(device, non_blocking=True),
+                    pl["obs_mask"].to(device, non_blocking=True),
+                    s_dev,
+                    max_events=max_events,
+                    vocab_size=vocab_size,
+                )
+
+            c1, v1, t1 = _prep_ehr(p1)
+            c2, v2, t2 = _prep_ehr(p2)
+            return model.forward_views(c1, v1, t1, c2, v2, t2, trim_scale=trim_scale, mask_ratio=view_mask)  # type: ignore[operator]
     payload = _extract_modality_payload(modality, batch)
 
     if modality == "gen":

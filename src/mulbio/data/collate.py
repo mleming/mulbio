@@ -292,3 +292,35 @@ def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, A
         "mask_t2": mask_t2,
         "static": _pack(static_buckets),
     }
+
+def collate_visit_views(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Collate `VisitViewDataset` items into paired `view1_by_modality` / `view2_by_modality` packs."""
+    if not samples:
+        raise ValueError("collate_visit_views received an empty batch.")
+
+    v1_buckets: dict[str, list[tuple[int, Any]]] = {}
+    v2_buckets: dict[str, list[tuple[int, Any]]] = {}
+
+    for b_idx, s in enumerate(samples):
+        mod = str(s["modality"])
+        v1_buckets.setdefault(mod, []).append((b_idx, s["view1"]))
+        v2_buckets.setdefault(mod, []).append((b_idx, s["view2"]))
+
+    def _pack(buckets: dict[str, list[tuple[int, Any]]]) -> dict[str, dict[str, Any]]:
+        return {
+            mod: {
+                "batch_idx": torch.tensor([e[0] for e in entries], dtype=torch.long),
+                "data": collate_payload_list([e[1] for e in entries]),
+            }
+            for mod, entries in buckets.items()
+        }
+
+    return {
+        "datasets": [str(s["dataset"]) for s in samples],
+        "subject_ids": [str(s["subject_id"]) for s in samples],
+        "modalities": [str(s["modality"]) for s in samples],
+        "visit_days": torch.stack([s["visit_day"] for s in samples]),
+        "is_good_view": torch.stack([s["is_good_view"] for s in samples]),
+        "view1_by_modality": _pack(v1_buckets),
+        "view2_by_modality": _pack(v2_buckets),
+    }

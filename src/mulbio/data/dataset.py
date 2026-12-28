@@ -12,7 +12,7 @@ Supports three interchangeable indexing backends via `index_source`:
 """
 from __future__ import annotations
 
-import csv
+import csv, random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
@@ -269,9 +269,20 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         sid = self.subjects[idx]
         records = self.subject_events[sid]
-        if self.max_events_per_subject is not None:
-            records = records[: self.max_events_per_subject]
-
+        if self.max_events_per_subject is not None and len(records) > self.max_events_per_subject:
+            if getattr(self, "is_train", True):
+                static_recs = [r for r in records if r.is_static]
+                dyn_recs = [r for r in records if not r.is_static]
+                quota = max(0, self.max_events_per_subject - len(static_recs))
+                # Group by visit day so one baseline multi-echo burst doesn't crowd out later years
+                by_day: dict[float, list[TensorEventRecord]] = {}
+                for r in dyn_recs:
+                    by_day.setdefault(round(r.days_from_t0, 2), []).append(r)
+                chosen_days = random.sample(list(by_day.keys()), k=min(quota, len(by_day)))
+                sampled_dyn = [random.choice(by_day[d]) for d in sorted(chosen_days)]
+                records = static_recs + sampled_dyn
+            else:
+                records = records[: self.max_events_per_subject]
         loaded_events: list[dict[str, Any]] = []
         for rec in records:
             payload = torch.load(rec.abs_path, map_location="cpu", weights_only=self.weights_only)
@@ -393,4 +404,123 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
             "context": ctx_payload,
             "target": tgt_payload,
             "static": static_payloads,
+        }
+
+class VisitViewDataset(Dataset[dict[str, Any]]):
+    """
+    Groups dynamic subject records per `(subject_id, modality)` into visit windows
+    (`visit_window_days`) so each clinical timepoint has uniform marginal weight:
+      - If a visit bucket has >= 2 observations, draws two distinct files ("good view").
+      - If a visit bucket has 1 observation, returns that file twice so the model draws
+        two independently trimmed/masked sub-views ("bad-view fallback").
+    """
+
+    def __init__(
+        self,
+        dataset: str,
+        subject_events: dict[str, list[TensorEventRecord]],
+        *,
+        visit_window_days: float = 7.0,
+        sample_unit: Literal["visit", "subject"] = "visit",
+        is_train: bool = True,
+        weights_only: bool = True,
+        resolved_index_source: str = "auto",
+    ) -> None:
+        self.dataset = dataset
+        self.visit_window_days = float(visit_window_days)
+        self.sample_unit = sample_unit
+        self.is_train = is_train
+        self.weights_only = weights_only
+        self.resolved_index_source = resolved_index_source
+
+        # List of (subject_id, modality, anchor_day, tuple[TensorEventRecord, ...])
+        self.visit_buckets: list[tuple[str, str, float, tuple[TensorEventRecord, ...]]] = []
+        self.buckets_by_subject: dict[str, list[int]] = {}
+
+        for sid in sorted(subject_events):
+            by_mod: dict[str, list[TensorEventRecord]] = {}
+            for rec in subject_events[sid]:
+                if not rec.is_static:
+                    by_mod.setdefault(rec.modality, []).append(rec)
+
+            for mod in sorted(by_mod):
+                evs = sorted(by_mod[mod], key=lambda r: (r.days_from_t0, r.rel_path))
+                cur_bucket: list[TensorEventRecord] = []
+                anchor_day = 0.0
+                for rec in evs:
+                    if not cur_bucket:
+                        cur_bucket = [rec]
+                        anchor_day = rec.days_from_t0
+                    elif (rec.days_from_t0 - anchor_day) <= self.visit_window_days:
+                        cur_bucket.append(rec)
+                    else:
+                        b_idx = len(self.visit_buckets)
+                        self.visit_buckets.append((sid, mod, anchor_day, tuple(cur_bucket)))
+                        self.buckets_by_subject.setdefault(sid, []).append(b_idx)
+                        cur_bucket = [rec]
+                        anchor_day = rec.days_from_t0
+                if cur_bucket:
+                    b_idx = len(self.visit_buckets)
+                    self.visit_buckets.append((sid, mod, anchor_day, tuple(cur_bucket)))
+                    self.buckets_by_subject.setdefault(sid, []).append(b_idx)
+
+        self.subjects = sorted(self.buckets_by_subject)
+        self.num_good_view_visits = sum(1 for _, _, _, recs in self.visit_buckets if len(recs) >= 2)
+        total_v = len(self.visit_buckets)
+        self.good_view_fraction = (self.num_good_view_visits / total_v) if total_v > 0 else 0.0
+
+    @classmethod
+    def from_subject_dataset(
+        cls,
+        subj_ds: LongitudinalSubjectDataset,
+        *,
+        visit_window_days: float = 7.0,
+        sample_unit: Literal["visit", "subject"] = "visit",
+        is_train: bool = True,
+    ) -> "VisitViewDataset":
+        filtered = {sid: subj_ds.subject_events[sid] for sid in subj_ds.subjects}
+        return cls(
+            dataset=subj_ds.dataset,
+            subject_events=filtered,
+            visit_window_days=visit_window_days,
+            sample_unit=sample_unit,
+            is_train=is_train,
+            weights_only=subj_ds.weights_only,
+            resolved_index_source=subj_ds.resolved_index_source,
+        )
+
+    def __len__(self) -> int:
+        return len(self.subjects) if self.sample_unit == "subject" else len(self.visit_buckets)
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        if self.sample_unit == "subject":
+            sid = self.subjects[idx]
+            cand_indices = self.buckets_by_subject[sid]
+            b_idx = random.choice(cand_indices) if self.is_train else cand_indices[0]
+        else:
+            b_idx = idx
+
+        sid, mod, visit_day, recs = self.visit_buckets[b_idx]
+        is_good = len(recs) >= 2
+
+        if is_good:
+            if self.is_train:
+                rec1, rec2 = random.sample(recs, 2)
+            else:
+                rec1, rec2 = recs[0], recs[1]
+            payload1 = torch.load(rec1.abs_path, map_location="cpu", weights_only=self.weights_only)
+            payload2 = torch.load(rec2.abs_path, map_location="cpu", weights_only=self.weights_only)
+        else:
+            rec1 = recs[0]
+            payload1 = torch.load(rec1.abs_path, map_location="cpu", weights_only=self.weights_only)
+            payload2 = payload1
+
+        return {
+            "dataset": self.dataset,
+            "subject_id": sid,
+            "modality": mod,
+            "visit_day": torch.tensor(visit_day, dtype=torch.float32),
+            "is_good_view": torch.tensor(is_good, dtype=torch.bool),
+            "view1": payload1,
+            "view2": payload2,
         }
