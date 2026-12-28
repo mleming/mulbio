@@ -1,17 +1,23 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-28T21:45:32Z",
+  "generated_at": "2026-12-28T21:56:29Z",
   "provenance": {
-    "source": "synthetic_smoke",
-    "source_label": "Synthetic smoke run (randomly generated inputs)",
-    "git_commit": "1b22bb4",
-    "git_dirty": true,
-    "generated_at": "2026-12-28T21:45:32Z",
+    "source": "data_smoke",
+    "source_label": "Data-backed smoke run (Tier-3 cohort probe)",
+    "git_commit": "172b9cb",
+    "git_dirty": false,
+    "generated_at": "2026-12-28T21:56:29Z",
     "seed": 42,
     "device": "cpu",
-    "torch_version": "2.16.0+cu132",
+    "torch_version": "2.14.1+cu130",
     "mulbio_version": "0.1.0",
-    "tier3_cohorts": {}
+    "tier3_cohorts": {
+      "1000_genomes": 20,
+      "abide": 5,
+      "adni": 1,
+      "oasis": 38,
+      "openneuro": 26
+    }
   },
   "stages": [
     {
@@ -26,7 +32,7 @@
         },
         {
           "label": "gen final loss",
-          "value": 0.509644
+          "value": 0.509672
         },
         {
           "label": "R\u00b2 vs EMA target",
@@ -65,7 +71,7 @@
       "headline": [
         {
           "label": "fusion loss",
-          "value": 1.2e-05
+          "value": 1e-06
         },
         {
           "label": "modalities",
@@ -73,7 +79,7 @@
         },
         {
           "label": "D_M at \u0394t=0",
-          "value": 6.628111
+          "value": 7.575289
         }
       ],
       "figures": [
@@ -101,15 +107,15 @@
       "headline": [
         {
           "label": "ELBO",
-          "value": 0.031868
+          "value": 0.031734
         },
         {
           "label": "age+0 voxel MSE",
-          "value": 8.581520887673832e-06
+          "value": 5.258542387309717e-06
         },
         {
           "label": "recon MSE",
-          "value": 0.006015
+          "value": 0.005951
         }
       ],
       "figures": [
