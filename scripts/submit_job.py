@@ -1470,33 +1470,67 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
             print("[WARN] No Stage 2 fusion_predictor.pt or mulbio_unified.pt checkpoints found under checkpoints/.")
             return None
 
-        s2_opts = [
-            MenuOption(
-                label=str(p.relative_to(REPO_ROOT)),
-                value=str(p.relative_to(REPO_ROOT)),
-                detail=f"Modified {datetime.fromtimestamp(p.stat().st_mtime).strftime('%Y-%m-%d %H:%M')}",
+        s2_opts: list[MenuOption] = []
+        s2_mods_map: dict[str, list[str]] = {}
+        for p in s2_ckpts:
+            rel = str(p.relative_to(REPO_ROOT))
+            mtime = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            mods_in_ckpt: list[str] = []
+            try:
+                import torch
+                meta = torch.load(p, map_location="cpu", weights_only=False)
+                if isinstance(meta, dict):
+                    mods_in_ckpt = list(meta.get("modalities") or meta.get("heads") or [])
+            except Exception:
+                mods_in_ckpt = []
+            s2_mods_map[rel] = mods_in_ckpt
+            mods_lbl = ",".join(mods_in_ckpt) if mods_in_ckpt else "auto"
+            s2_opts.append(
+                MenuOption(
+                    label=f"{rel:<48} [modalities: {mods_lbl}]",
+                    value=rel,
+                    detail=f"Modified {mtime} | Front-end modalities: {mods_lbl}",
+                )
             )
-            for p in s2_ckpts
-        ]
         s2_opts.append(MenuOption("← Back", "__back__"))
         chosen_s2 = select_menu(
             title="Stage 3: Choose Stage 2 Fusion Checkpoint to Load",
-            subtitle="Loads fusion + continuous-time predictor weights for CVAE training & age+0 check.",
+            subtitle="Reconstructs every active front-end modality from the shared fused latent space.",
             options=s2_opts,
         )
         if chosen_s2 in (None, "__back__", "__refresh__"):
             return None
 
-        out_dir = prompt_text("Output checkpoint dir", default="checkpoints/cvae_im_stage3")
+        avail_mods = s2_mods_map.get(chosen_s2) or list(KNOWN_JEPA_HEADS)
+        mod_opts = [
+            MenuOption(
+                label=f"Decoder for '{m}' (reconstruct front-end '{m}' inputs from fused latent z)",
+                value=m,
+                detail="Trains symmetric CVAE generative head + verifies horizon=0.0 identity.",
+            )
+            for m in avail_mods
+        ]
+        chosen_mods = select_multi_menu(
+            title="Stage 3: Choose Back-End Generative Decoders to Train",
+            subtitle="By default all active Stage 2 input modalities are decoded symmetrically.",
+            options=mod_opts,
+            banner_lines=[f"Stage 2 checkpoint `{chosen_s2}` encodes: {', '.join(avail_mods)}"],
+            preselected=avail_mods,
+        )
+        if not chosen_mods:
+            return None
+
+        out_dir = prompt_text("Output checkpoint dir", default="checkpoints/decoders_stage3")
         epochs = int(prompt_text("Epochs", default="10") or "10")
         batch_size = int(prompt_text("Batch size", default="8") or "8")
-        max_vols = int(prompt_text("Max MRI volumes (0 = ALL Tier-3 volumes)", default="0") or "0")
+        max_subj = int(prompt_text("Max subjects per cohort (0 = ALL Tier-3 subjects)", default="0") or "0")
+        mods_args = " ".join(shlex.quote(m) for m in chosen_mods)
         cmd = (
             f"{py} -u {script_q} --stage3-only --fusion-ckpt {shlex.quote(chosen_s2)} "
-            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs} "
-            f"--batch-size {batch_size} --max-volumes {max_vols}"
+            f"--modalities {mods_args} --out-dir {shlex.quote(out_dir)} --epochs {epochs} "
+            f"--batch-size {batch_size} --max-subjects-per-cohort {max_subj}"
         )
-        return ("cvae_im_decoder", "__cvae__", cmd)
+        return ("cvae_decoders_stage3", "__cvae__", cmd)
 
     return None
 
@@ -2196,14 +2230,274 @@ def run_stage2_only(argv: list[str]) -> int:
     return 0
 
 
+def _build_sequence_cvae(modality: str, vocab_size: int, seq_len: int, jepa_dim: int, nuisance_dim: int = 16) -> Any:
+    """
+    Resolve a repo-native sequence CVAE decoder from `mulbio.models.cvae_decoders` if available,
+    otherwise build a symmetric Conditional Sequence/Tabular/Genomic VAE with `.forward_elbo(target, z_ref)`
+    and `.sample(z_ref, u=u)` matching `ImagingLatentCVAE`'s interface.
+    """
+    import inspect
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    import mulbio.models.cvae_decoders as cvae_mod
+
+    candidate_names = {
+        "gen": ("GenomicLatentCVAE", "GenomicCVAE"),
+        "ehr_tab": ("EHRLatentCVAE", "TabularLatentCVAE", "EHRTabularLatentCVAE"),
+        "ehr_txt": ("EHRTextLatentCVAE", "TextLatentCVAE", "EHRLatentCVAE"),
+    }.get(modality, ())
+
+    for cls_name in candidate_names:
+        cls_obj = getattr(cvae_mod, cls_name, None)
+        if cls_obj is not None and inspect.isclass(cls_obj):
+            try:
+                sig = inspect.signature(cls_obj.__init__)
+                kwargs: dict[str, Any] = {}
+                for k, v in (
+                    ("vocab_size", vocab_size),
+                    ("seq_len", seq_len),
+                    ("max_seq_len", seq_len),
+                    ("jepa_dim", jepa_dim),
+                    ("latent_dim", jepa_dim),
+                    ("nuisance_dim", nuisance_dim),
+                ):
+                    if k in sig.parameters:
+                        kwargs[k] = v
+                inst = cls_obj(**kwargs)
+                if hasattr(inst, "forward_elbo") and hasattr(inst, "sample"):
+                    print(f"[STAGE3-MODEL] Using repo decoder `mulbio.models.cvae_decoders.{cls_name}` for '{modality}'")
+                    return inst
+            except Exception as exc:
+                print(f"[WARN] Repo decoder `{cls_name}` init differed ({exc}); using symmetric ConditionalSequenceCVAE.")
+
+    class _ELBOResult:
+        def __init__(self, loss: Any, recon_loss: Any, kl_loss: Any) -> None:
+            self.loss = loss
+            self.recon_loss = recon_loss
+            self.kl_loss = kl_loss
+
+    class ConditionalSequenceCVAE(nn.Module):
+        """
+        Symmetric Stage-3 Conditional VAE decoder reconstructing front-end sequence inputs from
+        fused JEPA latent `z_ref` + nuisance `u`:
+          - `gen`: reconstructs normalized genomic positions + allele dosages (0/1/2 logits + MSE)
+          - `ehr_tab`: reconstructs tabular concept token IDs + continuous lab/vital values + timestamps
+          - `ehr_txt`: reconstructs clinical text token IDs + timestamps
+        """
+
+        def __init__(self, mod: str, v_size: int, s_len: int, z_dim: int, u_dim: int) -> None:
+            super().__init__()
+            self.modality = mod
+            self.vocab_size = max(8, int(v_size))
+            self.seq_len = max(8, int(s_len))
+            self.jepa_dim = int(z_dim)
+            self.nuisance_dim = int(u_dim)
+            hid = max(128, self.jepa_dim * 2)
+
+            if mod == "gen":
+                in_feat = 2  # [norm_position_delta, dosage]
+            else:
+                self.tok_emb = nn.Embedding(self.vocab_size, 32)
+                in_feat = 32 + 2  # [token_emb, numeric_value, norm_time]
+
+            # Posterior q(u | x, z_ref)
+            self.post_conv = nn.Sequential(
+                nn.Conv1d(in_feat, hid, kernel_size=3, padding=1),
+                nn.GELU(),
+                nn.Conv1d(hid, hid, kernel_size=3, stride=2, padding=1),
+                nn.GELU(),
+                nn.AdaptiveAvgPool1d(1),
+            )
+            self.post_fc = nn.Linear(hid + self.jepa_dim, self.nuisance_dim * 2)
+
+            # Generator p(x | z_ref, u)
+            self.seed_LEN = 16
+            self.dec_fc = nn.Linear(self.jepa_dim + self.nuisance_dim, hid * self.seed_LEN)
+            self.pos_queries = nn.Parameter(torch.randn(1, hid, self.seq_len) * 0.02)
+            self.dec_net = nn.Sequential(
+                nn.Conv1d(hid, hid, kernel_size=3, padding=1),
+                nn.GELU(),
+                nn.GroupNorm(8 if hid % 8 == 0 else 1, hid),
+                nn.Conv1d(hid, hid, kernel_size=3, padding=1),
+                nn.GELU(),
+            )
+
+            if mod == "gen":
+                self.pos_head = nn.Conv1d(hid, 1, kernel_size=1)
+                self.dosage_logits_head = nn.Conv1d(hid, 3, kernel_size=1)  # 0, 1, 2 dosage classes
+            else:
+                self.code_head = nn.Conv1d(hid, self.vocab_size, kernel_size=1)
+                self.val_head = nn.Conv1d(hid, 1, kernel_size=1)
+                self.time_head = nn.Conv1d(hid, 1, kernel_size=1)
+
+        def _encode_posterior(self, target: dict[str, Any], z_ref: Any) -> tuple[Any, Any]:
+            if self.modality == "gen":
+                pos_norm = target["pos_norm"].unsqueeze(1)  # (B, 1, L)
+                dos_norm = (target["dosages"] / 2.0).unsqueeze(1)  # (B, 1, L)
+                x_in = torch.cat([pos_norm, dos_norm], dim=1)
+            else:
+                emb = self.tok_emb(target["codes"]).transpose(1, 2)  # (B, 32, L)
+                vals = target["values"].unsqueeze(1)
+                tms = target["times_norm"].unsqueeze(1)
+                x_in = torch.cat([emb, vals, tms], dim=1)
+
+            h = self.post_conv(x_in).squeeze(-1)
+            stats = self.post_fc(torch.cat([h, z_ref], dim=-1))
+            mu, logvar = stats.chunk(2, dim=-1)
+            logvar = logvar.clamp(-10.0, 6.0)
+            return mu, logvar
+
+        def _decode(self, z_ref: Any, u: Any) -> dict[str, Any]:
+            B = z_ref.shape[0]
+            h = self.dec_fc(torch.cat([z_ref, u], dim=-1)).view(B, -1, self.seed_LEN)
+            h = F.interpolate(h, size=self.seq_len, mode="linear", align_corners=False) + self.pos_queries
+            h = self.dec_net(h)
+            if self.modality == "gen":
+                pos_pred = torch.sigmoid(self.pos_head(h).squeeze(1))
+                dos_logits = self.dosage_logits_head(h)  # (B, 3, L)
+                probs = F.softmax(dos_logits, dim=1)
+                expected_dos = probs[:, 1, :] + 2.0 * probs[:, 2, :]
+                return {"pos_norm": pos_pred, "dosage_logits": dos_logits, "dosages": expected_dos}
+            code_logits = self.code_head(h)  # (B, V, L)
+            val_pred = self.val_head(h).squeeze(1)
+            time_pred = torch.sigmoid(self.time_head(h).squeeze(1))
+            return {"code_logits": code_logits, "values": val_pred, "times_norm": time_pred}
+
+        def forward_elbo(self, target: dict[str, Any], z_ref: Any, kl_weight: float = 0.01) -> Any:
+            mu, logvar = self._encode_posterior(target, z_ref)
+            std = torch.exp(0.5 * logvar)
+            u = mu + std * torch.randn_like(std)
+            dec = self._decode(z_ref, u)
+
+            if self.modality == "gen":
+                pos_loss = F.mse_loss(dec["pos_norm"], target["pos_norm"])
+                dos_targets = target["dosages"].round().clamp(0, 2).long()
+                dos_ce = F.cross_entropy(dec["dosage_logits"], dos_targets)
+                dos_mse = F.mse_loss(dec["dosages"], target["dosages"])
+                recon_loss = pos_loss + dos_ce + 0.5 * dos_mse
+            else:
+                ce_loss = F.cross_entropy(dec["code_logits"], target["codes"], ignore_index=0)
+                valid_mask = (target["codes"] > 0).float()
+                denom = valid_mask.sum().clamp_min(1.0)
+                val_mse = (((dec["values"] - target["values"]) ** 2) * valid_mask).sum() / denom
+                time_mse = (((dec["times_norm"] - target["times_norm"]) ** 2) * valid_mask).sum() / denom
+                recon_loss = ce_loss + (0.5 * val_mse if self.modality == "ehr_tab" else 0.05 * val_mse) + 0.25 * time_mse
+
+            kl_loss = -0.5 * torch.mean(1.0 + logvar - mu.pow(2) - logvar.exp())
+            total = recon_loss + kl_weight * kl_loss
+            return _ELBOResult(total, recon_loss, kl_loss)
+
+        def sample(self, z_ref: Any, u: Any | None = None) -> Any:
+            if u is None:
+                u = torch.zeros(z_ref.shape[0], self.nuisance_dim, device=z_ref.device, dtype=z_ref.dtype)
+            dec = self._decode(z_ref, u)
+            if self.modality == "gen":
+                return torch.stack([dec["pos_norm"], dec["dosages"] / 2.0], dim=1)
+            probs = F.softmax(dec["code_logits"], dim=1)
+            return torch.cat([probs, dec["values"].unsqueeze(1), dec["times_norm"].unsqueeze(1)], dim=1)
+
+    return ConditionalSequenceCVAE(modality, vocab_size, seq_len, jepa_dim, nuisance_dim)
+
+
+def _prepare_gen_decoder_target(payload: Any, seq_len: int, device: Any) -> tuple[dict[str, Any], Any, Any]:
+    import torch
+
+    if isinstance(payload, dict):
+        if "positions" in payload and "dosages" in payload:
+            pos = payload["positions"].long().view(-1)
+            dos = payload["dosages"].float().view(-1)
+        elif "common_positions" in payload and "common_dosages" in payload:
+            pos = payload["common_positions"].long().view(-1)
+            dos = payload["common_dosages"].float().view(-1)
+        else:
+            raise KeyError(f"Unrecognized genomic tensor keys: {list(payload.keys())}")
+    else:
+        raise TypeError("Expected dict payload for genomic tensor")
+
+    pos = pos[:seq_len]
+    dos = dos[:seq_len].clamp(0.0, 2.0)
+    if pos.numel() < seq_len:
+        pad_n = seq_len - pos.numel()
+        last_p = int(pos[-1].item()) if pos.numel() > 0 else 0
+        pos = torch.cat([pos, last_p + torch.arange(1, pad_n + 1, dtype=torch.long)])
+        dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
+
+    p_min = float(pos.min().item())
+    p_max = float(pos.max().item())
+    pos_norm = ((pos.float() - p_min) / max(1.0, p_max - p_min)).clamp(0.0, 1.0)
+    target = {"pos_norm": pos_norm.to(device), "dosages": dos.to(device)}
+    return target, pos.to(device), dos.to(device)
+
+
+def _prepare_ehr_decoder_target(payload: Any, vocab_size: int, seq_len: int, device: Any) -> tuple[dict[str, Any], Any, Any, Any]:
+    import torch
+
+    codes = None
+    vals = None
+    times = None
+    if isinstance(payload, dict):
+        for ck in ("codes", "concept_ids", "token_ids", "input_ids", "tokens"):
+            if ck in payload and hasattr(payload[ck], "shape"):
+                codes = payload[ck].long().view(-1)
+                break
+        for vk in ("values", "numeric_values", "vals", "weights"):
+            if vk in payload and hasattr(payload[vk], "shape"):
+                vals = payload[vk].float().view(-1)
+                break
+        for tk in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
+            if tk in payload and hasattr(payload[tk], "shape") and payload[tk].ndim >= 1:
+                times = payload[tk].float().view(-1)
+                break
+    elif hasattr(payload, "shape"):
+        codes = payload.long().view(-1)
+
+    if codes is None or codes.numel() == 0:
+        raise KeyError("No valid EHR token/code tensor found")
+
+    n = min(seq_len, int(codes.numel()))
+    codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
+    vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n, dtype=torch.float32)
+    vals = vals.clamp(-10.0, 10.0)
+    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
+
+    if n < seq_len:
+        pad = seq_len - n
+        codes = torch.cat([codes, torch.zeros(pad, dtype=torch.long)])
+        vals = torch.cat([vals, torch.zeros(pad, dtype=torch.float32)])
+        last_t = float(times[-1].item()) if n > 0 else 0.0
+        times = torch.cat([times, torch.full((pad,), last_t, dtype=torch.float32)])
+
+    t_min = float(times.min().item())
+    t_max = float(times.max().item())
+    times_norm = ((times - t_min) / max(1.0, t_max - t_min)).clamp(0.0, 1.0)
+    target = {
+        "codes": codes.to(device),
+        "values": vals.to(device),
+        "times_norm": times_norm.to(device),
+    }
+    return target, codes.to(device), vals.to(device), times.to(device)
+
+
 def run_stage3_only(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="submit_job.py --stage3-only")
-    parser.add_argument("--fusion-ckpt", type=Path, required=True, help="Path to Stage 2 fusion_predictor.pt")
-    parser.add_argument("--im-ckpt", type=Path, default=None, help="Optional explicit path to jepa_im.pt")
-    parser.add_argument("--cohorts", nargs="*", default=None, help="Optional subset of imaging cohorts.")
-    parser.add_argument("--max-volumes", type=int, default=0, help="0 = load all Tier-3 brain MRI volumes.")
-    parser.add_argument("--base-grid", type=int, default=32, help="3D spatial resolution for ImagingLatentCVAE.")
-    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/cvae_im_stage3"))
+    parser = argparse.ArgumentParser(
+        prog="submit_job.py --stage3-only",
+        description="Symmetrical Stage 3 Generative Decoders: reconstructs EVERY active front-end modality from fused latents.",
+    )
+    parser.add_argument("--fusion-ckpt", type=Path, required=True, help="Path to Stage 2 fusion_predictor.pt or mulbio_unified.pt")
+    parser.add_argument(
+        "--modalities",
+        nargs="*",
+        default=None,
+        help="Optional subset of modalities to train decoders for (default: all active modalities in Stage 2 checkpoint).",
+    )
+    parser.add_argument("--head-ckpts", nargs="*", default=[], help="Optional explicit <head>=<path> overrides.")
+    parser.add_argument("--cohorts", nargs="*", default=None, help="Optional subset of cohorts under datasets/.")
+    parser.add_argument("--max-subjects-per-cohort", type=int, default=0, help="0 = load all Tier-3 subjects.")
+    parser.add_argument("--base-grid", type=int, default=32, help="3D spatial resolution for `im` CVAE decoder.")
+    parser.add_argument("--gen-seq-len", type=int, default=256, help="Genomic sequence window reconstructed by `gen` decoder.")
+    parser.add_argument("--ehr-seq-len", type=int, default=64, help="Event/token window reconstructed by `ehr_*` decoders.")
+    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/decoders_stage3"))
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--latent-dim", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -2212,8 +2506,12 @@ def run_stage3_only(argv: list[str]) -> int:
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
     parser.add_argument("--no-pages", action="store_true")
+    # Backwards-compatibility aliases
+    parser.add_argument("--im-ckpt", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--max-volumes", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    import random
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -2224,7 +2522,9 @@ def run_stage3_only(argv: list[str]) -> int:
             sys.path.insert(0, str(_p))
 
     from mulbio.models.cvae_decoders import ImagingLatentCVAE
+    from mulbio.models.ehr_jepa import EHRJEPA
     from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
 
@@ -2244,9 +2544,13 @@ def run_stage3_only(argv: list[str]) -> int:
         raise ValueError(f"Invalid Stage 2 checkpoint format in {args.fusion_ckpt}")
 
     latent_dim = int(bundle.get("latent_dim", args.latent_dim))
-    mods = tuple(bundle.get("modalities") or ("im",))
+    fusion_mods = tuple(bundle.get("modalities") or bundle.get("heads") or ("im",))
+    target_mods = tuple(m for m in (args.modalities or fusion_mods) if m in KNOWN_JEPA_HEADS)
+    if not target_mods:
+        raise ValueError(f"No valid modalities selected for Stage 3 decoding (got {args.modalities}).")
 
-    fusion = ModalityFusionBlock(modalities=mods, latent_dim=latent_dim, num_heads=4).to(device)
+    # 1. Restore frozen Stage 2 Fusion + Continuous-Time SharedLatentSpace
+    fusion = ModalityFusionBlock(modalities=fusion_mods, latent_dim=latent_dim, num_heads=4).to(device)
     latent_space = SharedLatentSpace(
         genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
     ).to(device)
@@ -2254,208 +2558,375 @@ def run_stage3_only(argv: list[str]) -> int:
     _load_state_dict_lenient(latent_space, bundle["latent_space"], f"latent_space <- {args.fusion_ckpt}")
     fusion.eval()
     latent_space.eval()
-
-    # Resolve ImagingJEPA checkpoint (explicit --im-ckpt, Stage 2 loaded_sources['im'], or unified bundle)
-    im_ckpt_path: Path | None = args.im_ckpt
-    if im_ckpt_path is None:
-        sources = (bundle.get("loaded_sources") or {}).get("im") or []
-        for cand in sources:
-            if Path(cand).is_file():
-                im_ckpt_path = Path(cand)
-                break
-    if im_ckpt_path is None and "jepa_encoders" in bundle and "im" in bundle["jepa_encoders"]:
-        im_ckpt_path = args.fusion_ckpt
-    if im_ckpt_path is None:
-        discovered_im = discover_trained_jepa_heads(CHECKPOINTS_DIR).get("im") or []
-        if discovered_im:
-            im_ckpt_path = discovered_im[-1]
-
-    if im_ckpt_path is None or not im_ckpt_path.is_file():
-        raise FileNotFoundError(
-            "Stage 3 requires a trained ImagingJEPA checkpoint (`im`) to condition CVAE on real MRI latents. "
-            "Pass --im-ckpt or train Stage 1 `im` first."
-        )
-
-    im_raw = torch.load(im_ckpt_path, map_location="cpu", weights_only=False)
-    im_sd = _extract_head_state_dict(im_raw, "im")
-    if im_sd is None:
-        raise ValueError(f"Could not extract 'im' state_dict from {im_ckpt_path}")
-    im_arch = _infer_jepa_arch_from_state_dict(im_sd, "im", fallback_dim=latent_dim)
-    im_enc = ImagingJEPA(
-        in_channels=im_arch["in_channels"],
-        patch_size=im_arch["patch_size"],
-        embed_dim=im_arch["embed_dim"],
-        num_heads=im_arch["num_heads"],
-        depth=im_arch["depth"],
-    ).to(device)
-    _load_state_dict_lenient(im_enc, im_sd, f"im_encoder <- {im_ckpt_path}")
-    im_enc.eval()
-    for p in im_enc.parameters():
+    for p in list(fusion.parameters()) + list(latent_space.parameters()):
         p.requires_grad_(False)
 
-    # Restore Stage 2 'im' adapter if saved in fusion_predictor.pt
-    im_adapter: nn.Module | None = None
-    if "adapters" in bundle and any(k.startswith("im.") for k in bundle["adapters"].keys()):
-        in_d = int(im_arch["embed_dim"])
-        im_adapter = nn.Sequential(
-            nn.LayerNorm(in_d),
-            nn.Linear(in_d, latent_dim),
-            nn.GELU(),
-            nn.Linear(latent_dim, latent_dim),
-        ).to(device)
-        sub_sd = {k[len("im.") :]: v for k, v in bundle["adapters"].items() if k.startswith("im.")}
-        im_adapter.load_state_dict(sub_sd, strict=False)
-        im_adapter.eval()
+    # 2. Restore frozen Stage 1 JEPA encoders + Stage 2 adapters for every modality in fusion_mods
+    explicit_overrides: dict[str, Path] = {}
+    if args.im_ckpt is not None:
+        explicit_overrides["im"] = args.im_ckpt
+    for spec in args.head_ckpts:
+        if "=" in spec:
+             k, v = spec.split("=", 1)
+             explicit_overrides[k.strip()] = Path(v.strip())
 
-    # Collect all real Tier-3 MRI volume paths across cohorts
-    records = _index_tier3_subjects(DATA_DIR, cohorts=args.cohorts, max_subjects_per_cohort=0)
-    im_files: list[tuple[str, Path]] = []
-    for r in records:
-        for pt_p in r["files"].get("im", []):
-            im_files.append((r["cohort"], pt_p))
-            if args.max_volumes > 0 and len(im_files) >= args.max_volumes:
-                break
-        if args.max_volumes > 0 and len(im_files) >= args.max_volumes:
-            break
+    discovered_heads = discover_trained_jepa_heads(CHECKPOINTS_DIR)
+    encoders: dict[str, nn.Module] = {}
+    head_specs: dict[str, dict[str, int]] = {}
+    adapters = nn.ModuleDict()
+    resolved_ckpts: dict[str, str] = {}
 
-    if not im_files:
-        raise FileNotFoundError(f"No Tier-3 MRI `.pt` volumes found under {DATA_DIR}/*/3_tensor/*/im/.")
+    for h in fusion_mods:
+        ckpt_p: Path | None = explicit_overrides.get(h)
+        if ckpt_p is None:
+            for cand in ((bundle.get("loaded_sources") or {}).get(h) or []):
+                if Path(cand).is_file():
+                    ckpt_p = Path(cand)
+                    break
+        if ckpt_p is None and "jepa_encoders" in bundle and h in (bundle.get("jepa_encoders") or {}):
+            ckpt_p = args.fusion_ckpt
+        if ckpt_p is None and discovered_heads.get(h):
+            ckpt_p = discovered_heads[h][-1]
 
-    cohort_vol_counts: dict[str, int] = {}
-    for c_name, _ in im_files:
-        cohort_vol_counts[c_name] = cohort_vol_counts.get(c_name, 0) + 1
-    print(f"[STAGE3-DATA] Indexed {len(im_files)} real Tier-3 MRI volume(s) across cohorts={cohort_vol_counts}")
+        if ckpt_p is None or not ckpt_p.is_file():
+            print(f"[WARN] Could not locate Stage 1 checkpoint for '{h}'; skipping '{h}' encoder.")
+            continue
 
+        raw_h = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+        sd_h = _extract_head_state_dict(raw_h, h)
+        if sd_h is None:
+            continue
+        arch = _infer_jepa_arch_from_state_dict(sd_h, h, fallback_dim=latent_dim)
+        if h == "im":
+            enc = ImagingJEPA(
+                in_channels=arch["in_channels"],
+                patch_size=arch["patch_size"],
+                embed_dim=arch["embed_dim"],
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+            ).to(device)
+        elif h == "gen":
+            enc = GenomicJEPA(
+                embed_dim=arch["embed_dim"],
+                block_size=16,
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+                predictor_depth=arch["predictor_depth"],
+                vocab_size=arch["vocab_size"],
+                ntv3_dim=16,
+            ).to(device)
+        else:
+            enc = EHRJEPA(
+                vocab_size=arch["vocab_size"],
+                embed_dim=arch["embed_dim"],
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+            ).to(device)
+
+        _load_state_dict_lenient(enc, sd_h, f"{h}_encoder <- {ckpt_p}")
+        enc.eval()
+        for p in enc.parameters():
+            p.requires_grad_(False)
+        encoders[h] = enc
+        head_specs[h] = arch
+        resolved_ckpts[h] = str(ckpt_p)
+
+        if "adapters" in bundle and any(k.startswith(f"{h}.") for k in bundle["adapters"].keys()):
+            in_d = int(arch["embed_dim"])
+            ad = nn.Sequential(
+                nn.LayerNorm(in_d),
+                nn.Linear(in_d, latent_dim),
+                nn.GELU(),
+                nn.Linear(latent_dim, latent_dim),
+            ).to(device)
+            sub_sd = {k[len(h) + 1 :]: v for k, v in bundle["adapters"].items() if k.startswith(f"{h}.")}
+            ad.load_state_dict(sub_sd, strict=False)
+            ad.eval()
+            for p in ad.parameters():
+                p.requires_grad_(False)
+            adapters[h] = ad
+
+    # 3. Index real Tier-3 subjects across datasets/*/3_tensor
+    max_subj = int(args.max_subjects_per_cohort) or int(args.max_volumes)
+    records = _index_tier3_subjects(DATA_DIR, cohorts=args.cohorts, max_subjects_per_cohort=max_subj)
+    if not records:
+        raise FileNotFoundError(f"No Tier-3 subject folders found under {DATA_DIR}/*/3_tensor.")
+
+    mod_counts = {
+        h: sum(1 for r in records if h in r["files"])
+        for h in target_mods
+        if h in encoders
+    }
+    print(f"[STAGE3-DATA] Indexed {len(records)} real Tier-3 subjects across {DATA_DIR}: {mod_counts}")
+
+    active_dec_mods = tuple(h for h, cnt in mod_counts.items() if cnt > 0)
+    dropped = [h for h in target_mods if h not in active_dec_mods]
+    if dropped:
+        print(
+            f"[STAGE3-DATA] Skipping decoder(s) for {dropped} (0 real Tier-3 tensors or missing Stage 1 encoder)."
+        )
+    if not active_dec_mods:
+        raise RuntimeError(f"None of target modalities {target_mods} have both a Stage 1 checkpoint and Tier-3 data.")
+
+    usable_records = [r for r in records if any(h in r["files"] for h in active_dec_mods)]
+    cohort_counts: dict[str, int] = {}
+    for r in usable_records:
+        cohort_counts[r["cohort"]] = cohort_counts.get(r["cohort"], 0) + 1
+
+    # 4. Build one generative decoder per active input modality (front -> back symmetry)
     base_grid = int(args.base_grid)
-    patch_sz = int(im_arch["patch_size"])
-    enc_grid = max(base_grid, patch_sz * 4)
-    enc_grid = (enc_grid // patch_sz) * patch_sz
+    gen_seq_len = int(args.gen_seq_len)
+    ehr_seq_len = int(args.ehr_seq_len)
 
-    class Tier3MRIVolumeDataset(Dataset):
-        def __init__(self, items: list[tuple[str, Path]]) -> None:
-            self.items = items
+    decoders = nn.ModuleDict()
+    for h in active_dec_mods:
+        if h == "im":
+            decoders["im"] = ImagingLatentCVAE(
+                spatial_dims=3,
+                in_channels=int(head_specs["im"]["in_channels"]),
+                base_grid=base_grid,
+                jepa_dim=latent_dim,
+                nuisance_dim=16,
+                base_ch=16,
+            ).to(device)
+        elif h == "gen":
+            decoders["gen"] = _build_sequence_cvae(
+                "gen", int(head_specs["gen"]["vocab_size"]), gen_seq_len, latent_dim, nuisance_dim=16
+            ).to(device)
+        elif h in ("ehr_tab", "ehr_txt"):
+            decoders[h] = _build_sequence_cvae(
+                h, int(head_specs[h]["vocab_size"]), ehr_seq_len, latent_dim, nuisance_dim=16
+            ).to(device)
+
+    print(
+        f"[STAGE3-MODELS] Instantiated symmetrical back-end generative decoders for {list(decoders.keys())} | "
+        f"subjects={len(usable_records)} ({cohort_counts})"
+    )
+
+    class Tier3MultiModalDecoderDataset(Dataset):
+        def __init__(self, subj_records: list[dict[str, Any]]) -> None:
+            self.records = subj_records
 
         def __len__(self) -> int:
-            return len(self.items)
+            return len(self.records)
 
-        def __getitem__(self, idx: int) -> tuple[Any, Any]:
-            _, path = self.items[idx]
-            d = torch.load(path, map_location="cpu", weights_only=False)
-            v = (d["volume"] if isinstance(d, dict) and "volume" in d else d).float()
-            if v.ndim == 3:
-                v = v.unsqueeze(0).unsqueeze(0)
-            elif v.ndim == 4:
-                v = v.unsqueeze(0)
-            # Robust min-max / percentile scaling per volume for stable CVAE reconstruction
-            vmin = float(v.min().item())
-            vmax = float(v.max().item())
-            if vmax > vmin:
-                v = (v - vmin) / (vmax - vmin)
-            v_cvae = F.interpolate(v, size=(base_grid, base_grid, base_grid), mode="trilinear", align_corners=False).squeeze(0)
-            v_enc = F.interpolate(v, size=(enc_grid, enc_grid, enc_grid), mode="trilinear", align_corners=False).squeeze(0)
-            return v_cvae, v_enc
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            rec = self.records[idx]
+            payloads: dict[str, Any] = {}
+            for h in fusion_mods:
+                paths = rec["files"].get(h, [])
+                if paths and h in encoders:
+                    chosen_p = random.choice(paths)
+                    payloads[h] = torch.load(chosen_p, map_location="cpu", weights_only=False)
+            return {"subject_id": rec["subject_id"], "cohort": rec["cohort"], "payloads": payloads}
 
-    vol_ds = Tier3MRIVolumeDataset(im_files)
-    bsz = min(max(1, int(args.batch_size)), len(vol_ds))
+    def _collate_raw(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return items
+
+    ds = Tier3MultiModalDecoderDataset(usable_records)
+    bsz = min(max(1, int(args.batch_size)), len(ds))
     loader = DataLoader(
-        vol_ds,
+        ds,
         batch_size=bsz,
         shuffle=True,
         num_workers=max(0, int(args.num_workers)),
+        collate_fn=_collate_raw,
         drop_last=False,
     )
 
-    cvae = ImagingLatentCVAE(
-        spatial_dims=3,
-        in_channels=1,
-        base_grid=base_grid,
-        jepa_dim=latent_dim,
-        nuisance_dim=16,
-        base_ch=16,
-    ).to(device)
-    opt = torch.optim.AdamW(cvae.parameters(), lr=float(args.lr), weight_decay=1e-5)
+    opt = torch.optim.AdamW(decoders.parameters(), lr=float(args.lr), weight_decay=1e-5)
     epochs = max(1, int(args.epochs))
 
     print(
         f"[STAGE3-TRAIN] Starting {epochs} epoch(s) x {len(loader)} batch(es)/epoch "
-        f"(volumes={len(vol_ds)}, batch_size={bsz}, base_grid={base_grid}^3, device={device})"
+        f"(batch_size={bsz}, decoders={list(decoders.keys())}, device={device})"
     )
 
-    cvae_loss = 0.0
-    last_z_ref = None
+    per_mod_final_loss: dict[str, float] = {h: 0.0 for h in active_dec_mods}
+    last_z_ref: Any = None
+
     for ep in range(1, epochs + 1):
         t_ep = time.time()
-        cvae.train()
-        running_elbo = 0.0
+        decoders.train()
+        mod_loss_sums: dict[str, float] = {h: 0.0 for h in active_dec_mods}
+        mod_step_counts: dict[str, int] = {h: 0 for h in active_dec_mods}
+        total_loss_sum = 0.0
         n_batches = 0
 
-        for v_cvae_b, v_enc_b in loader:
-            v_cvae_b = v_cvae_b.to(device)
-            v_enc_b = v_enc_b.to(device)
-            B = v_cvae_b.shape[0]
+        for step_i, batch_items in enumerate(loader, start=1):
+            B = len(batch_items)
+            front_bank: dict[str, Any] = {
+                m: torch.zeros(B, latent_dim, device=device) for m in fusion_mods
+            }
+            im_targets: list[tuple[int, Any]] = []
+            gen_targets: list[tuple[int, dict[str, Any]]] = []
+            ehr_targets: dict[str, list[tuple[int, dict[str, Any]]]] = {"ehr_tab": [], "ehr_txt": []}
 
             with torch.no_grad():
-                patches = v_enc_b.unfold(2, patch_sz, patch_sz).unfold(3, patch_sz, patch_sz).unfold(4, patch_sz, patch_sz)
-                num_p = (enc_grid // patch_sz) ** 3
-                patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(B, num_p, -1)
-                z_im = im_enc.forward_jepa(patches, mask_ratio=0.0).pooled_embedding
-                if im_adapter is not None:
-                    z_im = F.normalize(im_adapter(z_im), p=2, dim=-1)
-                elif z_im.shape[-1] != latent_dim:
-                    z_im = F.adaptive_avg_pool1d(z_im.unsqueeze(1), latent_dim).squeeze(1)
-                bank = {
-                    m: (z_im if m == "im" else torch.zeros(B, latent_dim, device=device))
-                    for m in mods
-                }
-                z_ref = F.normalize(fusion(bank), p=2, dim=-1)
-                last_z_ref = z_ref
+                for b_i, item in enumerate(batch_items):
+                    pays = item["payloads"]
+                    for h, pay in pays.items():
+                        try:
+                            if h == "im":
+                                p_sz = int(head_specs["im"]["patch_size"])
+                                enc_g = (max(base_grid, p_sz * 4) // p_sz) * p_sz
+                                vol_raw = (pay["volume"] if isinstance(pay, dict) and "volume" in pay else pay).float()
+                                if vol_raw.ndim == 3:
+                                    vol_raw = vol_raw.unsqueeze(0).unsqueeze(0)
+                                elif vol_raw.ndim == 4:
+                                    vol_raw = vol_raw.unsqueeze(0)
+                                vmin = float(vol_raw.min().item())
+                                vmax = float(vol_raw.max().item())
+                                if vmax > vmin:
+                                    vol_raw = (vol_raw - vmin) / (vmax - vmin)
+                                emb, _ = _encode_im_payload(encoders["im"], {"volume": vol_raw.squeeze(0)}, p_sz, enc_g, device)
+                                if "im" in adapters:
+                                    emb = F.normalize(adapters["im"](emb.unsqueeze(0)).squeeze(0), p=2, dim=-1)
+                                front_bank["im"][b_i] = emb
+                                if "im" in decoders:
+                                    v_cvae = F.interpolate(
+                                        vol_raw, size=(base_grid, base_grid, base_grid), mode="trilinear", align_corners=False
+                                    ).squeeze(0).to(device)
+                                    im_targets.append((b_i, v_cvae))
+
+                            elif h == "gen":
+                                t_dict, pos_t, dos_t = _prepare_gen_decoder_target(pay, gen_seq_len, device)
+                                out_g = encoders["gen"].forward_jepa(pos_t.unsqueeze(0), dos_t.unsqueeze(0), mask_ratio=0.0)
+                                emb = out_g.pooled_embedding.squeeze(0)
+                                if "gen" in adapters:
+                                    emb = F.normalize(adapters["gen"](emb.unsqueeze(0)).squeeze(0), p=2, dim=-1)
+                                front_bank["gen"][b_i] = emb
+                                if "gen" in decoders:
+                                    gen_targets.append((b_i, t_dict))
+
+                            elif h in ("ehr_tab", "ehr_txt"):
+                                v_sz = int(head_specs[h]["vocab_size"])
+                                t_dict, c_t, v_t, tm_t = _prepare_ehr_decoder_target(pay, v_sz, ehr_seq_len, device)
+                                out_e = encoders[h].forward_jepa(
+                                    c_t.unsqueeze(0), v_t.unsqueeze(0), tm_t.unsqueeze(0), forecast_horizon_ratio=0.25
+                                )
+                                emb = out_e.pooled_embedding.squeeze(0)
+                                if h in adapters:
+                                    emb = F.normalize(adapters[h](emb.unsqueeze(0)).squeeze(0), p=2, dim=-1)
+                                front_bank[h][b_i] = emb
+                                if h in decoders:
+                                    ehr_targets[h].append((b_i, t_dict))
+                        except Exception as exc:
+                            if ep == 1 and step_i == 1:
+                                print(f"[WARN] Skipping malformed '{h}' sample for {item['subject_id']}: {exc}")
+
+                z_fused = F.normalize(fusion(front_bank), p=2, dim=-1)
+                last_z_ref = z_fused
 
             opt.zero_grad()
-            c_out = cvae.forward_elbo(v_cvae_b, z_ref)
-            c_out.loss.backward()
-            torch.nn.utils.clip_grad_norm_(cvae.parameters(), 1.0)
+            batch_losses: list[Any] = []
+
+            if "im" in decoders and im_targets:
+                idxs = [i for i, _ in im_targets]
+                v_stack = torch.stack([v for _, v in im_targets], dim=0)
+                c_out = decoders["im"].forward_elbo(v_stack, z_fused[idxs])
+                batch_losses.append(c_out.loss)
+                mod_loss_sums["im"] += float(c_out.loss.detach().cpu().item())
+                mod_step_counts["im"] += 1
+
+            if "gen" in decoders and gen_targets:
+                idxs = [i for i, _ in gen_targets]
+                g_stack = {
+                    k: torch.stack([td[k] for _, td in gen_targets], dim=0)
+                    for k in ("pos_norm", "dosages")
+                }
+                g_out = decoders["gen"].forward_elbo(g_stack, z_fused[idxs])
+                batch_losses.append(g_out.loss)
+                mod_loss_sums["gen"] += float(g_out.loss.detach().cpu().item())
+                mod_step_counts["gen"] += 1
+
+            for eh in ("ehr_tab", "ehr_txt"):
+                if eh in decoders and ehr_targets[eh]:
+                    idxs = [i for i, _ in ehr_targets[eh]]
+                    e_stack = {
+                        k: torch.stack([td[k] for _, td in ehr_targets[eh]], dim=0)
+                        for k in ("codes", "values", "times_norm")
+                    }
+                    e_out = decoders[eh].forward_elbo(e_stack, z_fused[idxs])
+                    batch_losses.append(e_out.loss)
+                    mod_loss_sums[eh] += float(e_out.loss.detach().cpu().item())
+                    mod_step_counts[eh] += 1
+
+            if not batch_losses:
+                continue
+
+            loss = torch.stack(batch_losses).sum()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(decoders.parameters(), 1.0)
             opt.step()
 
-            running_elbo += float(c_out.loss.detach().cpu().item())
+            total_loss_sum += float(loss.detach().cpu().item())
             n_batches += 1
 
-        cvae_loss = running_elbo / max(1, n_batches)
+        for h in active_dec_mods:
+            if mod_step_counts[h] > 0:
+                per_mod_final_loss[h] = mod_loss_sums[h] / mod_step_counts[h]
+
+        breakdown_str = " | ".join(f"{h}_elbo={per_mod_final_loss[h]:.5f}" for h in active_dec_mods)
         print(
             f"[STAGE3] epoch={ep:02d}/{epochs:02d} | batches={n_batches} | "
-            f"elbo_loss={cvae_loss:.5f} | {time.time() - t_ep:.1f}s"
+            f"total={total_loss_sum / max(1, n_batches):.5f} | {breakdown_str} | {time.time() - t_ep:.1f}s"
         )
 
-    cvae.eval()
+    # 5. Run `age + 0` (horizon_months=0.0) generative identity check across EVERY active back-end decoder
+    decoders.eval()
+    age0_mse_by_mod: dict[str, float] = {}
     with torch.no_grad():
         assert last_z_ref is not None
         z_base = F.normalize(last_z_ref, p=2, dim=-1)
-        u_fixed = torch.zeros(z_base.shape[0], 16, device=device)
         z_age0 = latent_space.rollout_trajectory(z_base, horizon_months=0.0)
         latent_age0_diff = float((z_age0 - z_base).abs().max().item())
-        recon_t0 = cvae.sample(z_base, u=u_fixed)
-        recon_age0 = cvae.sample(z_age0, u=u_fixed)
-        age0_mse = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
+        u_fixed = torch.zeros(z_base.shape[0], 16, device=device)
 
-    ckpt_out = out_dir / "cvae_im.pt"
+        for h in active_dec_mods:
+            recon_t0 = decoders[h].sample(z_base, u=u_fixed)
+            recon_age0 = decoders[h].sample(z_age0, u=u_fixed)
+            age0_mse_by_mod[h] = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
+            # Save individual per-modality decoder artifact (`cvae_<head>.pt`)
+            single_path = out_dir / f"cvae_{h}.pt"
+            torch.save(
+                {
+                    "schema_version": "1.2",
+                    "stage": f"stage3_cvae_{h}",
+                    "modality": h,
+                    "fusion_checkpoint": str(args.fusion_ckpt),
+                    "encoder_checkpoint": resolved_ckpts.get(h, ""),
+                    "latent_dim": latent_dim,
+                    "state_dict": decoders[h].state_dict(),
+                    "elbo_loss": per_mod_final_loss[h],
+                    "age_plus_0_identity_mse": age0_mse_by_mod[h],
+                },
+                single_path,
+            )
+
+    bundle_out = out_dir / "decoders_stage3.pt"
     torch.save(
         {
-            "schema_version": "1.1",
-            "stage": "stage3_cvae_im",
+            "schema_version": "1.2",
+            "stage": "stage3_multimodal_decoders",
+            "modalities": list(active_dec_mods),
             "fusion_checkpoint": str(args.fusion_ckpt),
-            "im_checkpoint": str(im_ckpt_path),
-            "cohort_volumes": cohort_vol_counts,
+            "encoder_checkpoints": resolved_ckpts,
+            "cohort_subjects": cohort_counts,
             "latent_dim": latent_dim,
             "base_grid": base_grid,
-            "cvae_im": cvae.state_dict(),
-            "elbo_loss": cvae_loss,
+            "gen_seq_len": gen_seq_len,
+            "ehr_seq_len": ehr_seq_len,
+            "decoders": {h: decoders[h].state_dict() for h in active_dec_mods},
+            "elbo_losses": per_mod_final_loss,
             "latent_age_plus_0_max_diff": latent_age0_diff,
-            "age_plus_0_identity_mse": age0_mse,
+            "age_plus_0_identity_mse_by_modality": age0_mse_by_mod,
         },
-        ckpt_out,
+        bundle_out,
     )
     print(
-        f"[EXPORT] Saved Stage 3 CVAE -> {ckpt_out} | "
-        f"volumes={len(im_files)} | latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
+        f"[EXPORT] Saved Stage 3 multi-modal decoders -> {bundle_out} (+ cvae_<mod>.pt for {list(active_dec_mods)}) | "
+        f"latent age+0 max_diff={latent_age0_diff:.2e} | age+0 MSE={age0_mse_by_mod}"
     )
 
     if not args.no_pages:
@@ -2463,21 +2934,21 @@ def run_stage3_only(argv: list[str]) -> int:
             args.pages_out,
             {
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "mode": "stage3_real_tier3",
+                "mode": "stage3_multimodal_decoders",
+                "modalities": list(active_dec_mods),
                 "fusion_checkpoint": str(args.fusion_ckpt),
-                "im_checkpoint": str(im_ckpt_path),
-                "cohort_volumes": cohort_vol_counts,
+                "cohort_subjects": cohort_counts,
                 "epochs": epochs,
                 "latent_dim": latent_dim,
                 "stages": {
-                    "stage3_cvae_im": {
-                        "elbo_loss": cvae_loss,
-                        "num_volumes": len(im_files),
+                    "stage3_decoders": {
+                        "elbo_losses": per_mod_final_loss,
+                        "num_subjects": len(usable_records),
                         "latent_age_plus_0_max_diff": latent_age0_diff,
-                        "age_plus_0_identity_mse": age0_mse,
+                        "age_plus_0_identity_mse": age0_mse_by_mod,
                     }
                 },
-                "checkpoint": str(ckpt_out),
+                "checkpoint": str(bundle_out),
             },
         )
     return 0
@@ -2588,7 +3059,7 @@ def main() -> int:
         cvae_badge = f"  [🟢 RUNNING: {len(active_cvae)}]" if active_cvae else ""
         top_options.append(
             MenuOption(
-                label=f"Stage 3: Train CVAE Decoder (Load Stage 2 Checkpoint) + age+0{cvae_badge}",
+                label=f"Stage 3: Train Multi-Modal Generative Decoders (All Active Inputs) + age+0{cvae_badge}",
                 value="__cvae__",
                 detail=STAGE_ESTIMATES["cvae_im"],
             )
