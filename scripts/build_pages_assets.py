@@ -938,20 +938,28 @@ def build_stage3(
 # Stage 4: held-out clinical readout
 # ---------------------------------------------------------------------------
 
-@torch.no_grad()
 def _encode_all(encoders: dict[str, Any], cohort: SyntheticCohort, idx: torch.Tensor,
                 device: torch.device) -> dict[str, torch.Tensor]:
-    """Encode one split with each frozen trunk."""
+    """Encode one split with each frozen trunk.
+
+    `torch.no_grad()` is entered inside the body rather than used as a decorator: a
+    decorator is evaluated at import time, which would break `--validate-only` on a
+    machine without the render stack installed -- exactly the case the Pages deploy job
+    runs in.
+    """
     out: dict[str, torch.Tensor] = {}
-    for name, model in encoders.items():
-        model.eval()
-        if name == "im":
-            out[name] = model.encode(cohort.im_patches[idx].to(device)).cpu()
-        elif name == "gen":
-            out[name] = model.encode(cohort.gen_pos[idx].to(device), cohort.gen_dos[idx].to(device)).cpu()
-        else:
-            c, v, t = (x[idx].to(device) for x in cohort.ehr[name])
-            out[name] = model.encode(c, v, t).cpu()
+    with torch.no_grad():
+        for name, model in encoders.items():
+            model.eval()
+            if name == "im":
+                out[name] = model.encode(cohort.im_patches[idx].to(device)).cpu()
+            elif name == "gen":
+                out[name] = model.encode(
+                    cohort.gen_pos[idx].to(device), cohort.gen_dos[idx].to(device)
+                ).cpu()
+            else:
+                c, v, t = (x[idx].to(device) for x in cohort.ehr[name])
+                out[name] = model.encode(c, v, t).cpu()
     return out
 
 
