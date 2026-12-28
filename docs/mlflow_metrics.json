@@ -1,0 +1,247 @@
+[
+  {
+    "timestamp_utc": "2026-12-28T18:52:54Z",
+    "heads": [
+      "im",
+      "gen",
+      "ehr_tab",
+      "ehr_txt"
+    ],
+    "epochs": 2,
+    "latent_dim": 64,
+    "stages": {
+      "stage1_jepa": {
+        "im": 0.5094746947288513,
+        "gen": 1.0127766132354736,
+        "ehr_tab": 0.45368000864982605,
+        "ehr_txt": 0.5219172835350037
+      },
+      "stage2_fusion_predictor": {
+        "loss": 0.0,
+        "modalities": [
+          "im",
+          "ehr_tab",
+          "ehr_txt",
+          "gen"
+        ]
+      },
+      "stage3_cvae_im": {
+        "elbo_loss": 1.0434319972991943,
+        "age_plus_0_identity_mse": 0.02513836696743965
+      }
+    },
+    "unified_checkpoint": "checkpoints/smoke_e2e/mulbio_unified.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T19:01:03Z",
+    "mode": "data_smoke",
+    "tier3_tensor_probes": {
+      "1000_genomes": 8,
+      "abide": 5,
+      "adni": 8,
+      "oasis": 8,
+      "openneuro": 8
+    },
+    "heads": [
+      "im",
+      "gen",
+      "ehr_tab",
+      "ehr_txt"
+    ],
+    "epochs": 2,
+    "latent_dim": 64,
+    "stages": {
+      "stage1_jepa": {
+        "im": 0.5236298441886902,
+        "gen": 0.9854245185852051,
+        "ehr_tab": 0.5347164869308472,
+        "ehr_txt": 0.46407437324523926
+      },
+      "stage2_fusion_predictor": {
+        "loss": 0.0,
+        "modalities": [
+          "im",
+          "ehr_tab",
+          "ehr_txt",
+          "gen"
+        ]
+      },
+      "stage3_cvae_im": {
+        "elbo_loss": 1.0244593620300293,
+        "latent_age_plus_0_max_diff": 0.0,
+        "age_plus_0_identity_mse": 0.0
+      }
+    },
+    "unified_checkpoint": "checkpoints/data_smoke_e2e/mulbio_unified.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T20:45:27Z",
+    "mode": "synthetic_smoke",
+    "tier3_tensor_probes": {},
+    "heads": [
+      "im",
+      "gen",
+      "ehr_tab",
+      "ehr_txt"
+    ],
+    "epochs": 10,
+    "latent_dim": 64,
+    "stages": {
+      "stage1_jepa": {
+        "im": 0.4598434567451477,
+        "gen": 0.6310335397720337,
+        "ehr_tab": 0.39881154894828796,
+        "ehr_txt": 0.38159555196762085
+      },
+      "stage2_fusion_predictor": {
+        "loss": 0.0,
+        "modalities": [
+          "im",
+          "ehr_tab",
+          "ehr_txt",
+          "gen"
+        ]
+      },
+      "stage3_cvae_im": {
+        "elbo_loss": 0.861993670463562,
+        "latent_age_plus_0_max_diff": 2.9802322387695312e-08,
+        "age_plus_0_identity_mse": 3.07212984265975e-15
+      }
+    },
+    "unified_checkpoint": "checkpoints/smoke_fusion_stage2/mulbio_unified.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T20:55:04Z",
+    "mode": "stage2_only",
+    "modalities": [
+      "im",
+      "ehr_tab",
+      "ehr_txt",
+      "gen"
+    ],
+    "loaded_sources": {
+      "im": [
+        "checkpoints/data_smoke_e2e/jepa_im.pt"
+      ],
+      "gen": [
+        "checkpoints/smoke_e2e/jepa_gen.pt"
+      ],
+      "ehr_tab": [
+        "checkpoints/data_smoke_e2e/mulbio_unified.pt"
+      ],
+      "ehr_txt": [
+        "checkpoints/smoke_e2e/jepa_ehr_txt.pt"
+      ]
+    },
+    "epochs": 10,
+    "latent_dim": 64,
+    "stages": {
+      "stage2_fusion_predictor": {
+        "loss": 0.48783835768699646,
+        "modalities": [
+          "im",
+          "ehr_tab",
+          "ehr_txt",
+          "gen"
+        ]
+      }
+    },
+    "checkpoint": "checkpoints/fusion_stage2/fusion_predictor.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T21:02:19Z",
+    "mode": "stage2_real_tier3",
+    "modalities": [
+      "im",
+      "gen"
+    ],
+    "cohort_subjects": {
+      "1000_genomes": 20,
+      "abide": 5,
+      "adni": 1,
+      "oasis": 20,
+      "openneuro": 20
+    },
+    "loaded_sources": {
+      "im": [
+        "checkpoints/data_smoke_e2e/jepa_im.pt"
+      ],
+      "gen": [
+        "checkpoints/data_smoke_e2e/mulbio_unified.pt"
+      ],
+      "ehr_tab": [
+        "checkpoints/smoke_e2e/mulbio_unified.pt"
+      ],
+      "ehr_txt": [
+        "checkpoints/data_smoke_e2e/jepa_ehr_txt.pt"
+      ]
+    },
+    "epochs": 10,
+    "latent_dim": 64,
+    "stages": {
+      "stage2_fusion_predictor": {
+        "loss": 0.6563145108520985,
+        "modalities": [
+          "im",
+          "gen"
+        ],
+        "num_subjects": 66
+      }
+    },
+    "checkpoint": "checkpoints/fusion_stage2/fusion_predictor.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T21:03:28Z",
+    "mode": "stage3_real_tier3",
+    "fusion_checkpoint": "checkpoints/fusion_stage2/fusion_predictor.pt",
+    "im_checkpoint": "checkpoints/data_smoke_e2e/jepa_im.pt",
+    "cohort_volumes": {
+      "abide": 5,
+      "adni": 5
+    },
+    "epochs": 10,
+    "latent_dim": 64,
+    "stages": {
+      "stage3_cvae_im": {
+        "elbo_loss": 0.11211078986525536,
+        "num_volumes": 10,
+        "latent_age_plus_0_max_diff": 0.11422218382358551,
+        "age_plus_0_identity_mse": 5.711921858164715e-06
+      }
+    },
+    "checkpoint": "checkpoints/cvae_im_stage3/cvae_im.pt"
+  },
+  {
+    "timestamp_utc": "2026-12-28T21:08:59Z",
+    "mode": "stage3_multimodal_decoders",
+    "modalities": [
+      "im",
+      "gen"
+    ],
+    "fusion_checkpoint": "checkpoints/fusion_stage2/fusion_predictor.pt",
+    "cohort_subjects": {
+      "1000_genomes": 20,
+      "abide": 5,
+      "adni": 1,
+      "oasis": 38,
+      "openneuro": 26
+    },
+    "epochs": 10,
+    "latent_dim": 64,
+    "stages": {
+      "stage3_decoders": {
+        "elbo_losses": {
+          "im": 0.04522445766876141,
+          "gen": 0.7632319405674934
+        },
+        "num_subjects": 90,
+        "latent_age_plus_0_max_diff": 0.11425965279340744,
+        "age_plus_0_identity_mse": {
+          "im": 0.00013001267507206649,
+          "gen": 0.0005713314167223871
+        }
+      }
+    },
+    "checkpoint": "checkpoints/decoders_stage3/decoders_stage3.pt"
+  }
+]
