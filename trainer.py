@@ -211,13 +211,17 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
 
     if modality == "gen":
         return GenomicJEPA(
-        embed_dim=embed_dim,
-        block_size=int(model_cfg.get("block_size", 64)),
-        num_heads=num_heads,
-        depth=depth,
-        predictor_depth=int(model_cfg.get("predictor_depth", 2)),
-        vocab_size=int(model_cfg.get("vocab_size", 65536)),
-        ntv3_dim=int(model_cfg.get("ntv3_dim", 64)),
+            embed_dim=embed_dim,
+            block_size=int(model_cfg.get("block_size", 64)),
+            num_heads=num_heads,
+            depth=depth,
+            predictor_depth=int(model_cfg.get("predictor_depth", 2)),
+            vocab_size=int(model_cfg.get("vocab_size", 65536)),
+            ntv3_dim=int(model_cfg.get("ntv3_dim", 64)),
+            num_window_set_queries=int(model_cfg.get("num_window_set_queries", 4)),
+            num_global_set_tokens=int(model_cfg.get("num_global_set_tokens", 4)),
+            decomp_weight=float(model_cfg.get("decomp_weight", 0.5)),
+            good_view_weight=float(model_cfg.get("good_view_weight", 0.5)),
         )
     if modality == "im":
         return ImagingJEPA(
