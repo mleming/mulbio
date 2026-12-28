@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-data/1000_genomes/3_tensorize.py
+datasets/1000_genomes/3_tensorize.py
 
 Step 3 (2_preprocessed -> 3_tensor) strictly for `1000_genomes`:
 Fits the chromosome-partitioned 50 kb Set-BPE haplotype grammar and writes
-`data/1000_genomes/3_tensor/<subject_id>/gen/static_gen.pt` + `manifest.parquet`.
+`datasets/1000_genomes/3_tensor/<subject_id>/gen/static_gen.pt` + `manifest.parquet`.
 """
 from __future__ import annotations
 
@@ -12,11 +12,13 @@ import argparse
 from pathlib import Path
 import sys
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "src"
+if __package__ in (None, "") and str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-from data.genomics_utils import run_genomics_tensorize
-from data.utils import DiskSpaceError, build_tensor_manifest, get_tier_dir
+from mulbio.data.genomics_utils import run_genomics_tensorize
+from mulbio.data.utils import DiskSpaceError, build_tensor_manifest, get_tier_dir
 
 DATASET_NAME = "1000_genomes"
 
