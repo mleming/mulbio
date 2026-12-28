@@ -247,6 +247,33 @@ class MulbioPipeline:
             return self.tab_decoder(z, target_fields, context)
 
 
+def build_pipeline(
+    config: MulbioConfig | None = None,
+    *,
+    im_encoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    im_decoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    predictor: Callable[..., torch.Tensor] | None = None,
+    prior_sampler: Callable[..., torch.Tensor] | None = None,
+    note_decoder: Callable[[torch.Tensor, float, ConditioningBundle | None], str] | None = None,
+    tab_decoder: Callable[[torch.Tensor, list[str] | None, ConditioningBundle | None], dict[str, float]] | None = None,
+) -> MulbioPipeline:
+    """Construct a `MulbioPipeline` wired with a default `ContinuousTimePredictor`."""
+    cfg = config or MulbioConfig()
+    if predictor is None:
+        from mulbio.models.predictor import ContinuousTimePredictor
+
+        predictor = ContinuousTimePredictor(latent_dim=cfg.latent_dim, ode_steps=cfg.ode_steps)
+    return MulbioPipeline(
+        cfg,
+        im_encoder=im_encoder,
+        im_decoder=im_decoder,
+        predictor=predictor,
+        prior_sampler=prior_sampler,
+        note_decoder=note_decoder,
+        tab_decoder=tab_decoder,
+    )
+
+
 def build_cli_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mulbio", description="Cross-modal biomedical JEPA aging & synthesis CLI.")
     p.add_argument("--input", type=Path, default=None, help="Input NIfTI volume (e.g. mybrain.nii.gz).")
@@ -279,7 +306,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_cli_parser().parse_args(argv)
     context = load_context_bundle(args)
-    pipe = MulbioPipeline(
+    pipe = build_pipeline(
         MulbioConfig(cache_dir=args.cache_dir, device=args.device, genome_build=args.genome_build)
     )
 

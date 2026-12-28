@@ -2,24 +2,34 @@
 """
 submit_job.py (or scripts/submit_job.py)
 
-Interactive arrow-key terminal launcher & live status tracker for detached
-(`nohup`-style) MulBio data preprocessing, tensorization, and training jobs.
+Single-file interactive arrow-key terminal launcher & live status tracker for
+detached (`nohup`-style) MulBio data preprocessing, tensorization, JEPA
+pretraining, fusion/predictor training, CVAE decoder training, end-to-end smoke
+testing, and MLflow-to-GitHub-Pages syncing.
 
 Features:
   - Reconciles `logs/jobs_history.jsonl` against active OS process groups (`PGID`)
-    so you can see which previously submitted jobs are currently RUNNING (with
-    aggregated CPU% & RSS RAM across child `python3`/`pigz` processes) vs.
-    DONE / FAILED / OOM-killed.
-  - Inline `[RUNNING]` indicators on the main menu + interactive log tailing
-    and clean process-group termination (`kill -- -<PGID>`).
-  - Auto-discovers datasets under `data/*/` and configs under `configs/*.json`.
+    with aggregated CPU% & RSS RAM across child `python3`/`pigz` processes.
+  - Inline `[RUNNING]` indicators on the main menu + duplicate-job warnings +
+    interactive log tailing & clean PGID stop (`kill -- -<PGID>`).
+  - Auto-discovers datasets under `datasets/*/` (fallback `data/*/`) and configs under `configs/*.json`.
+  - Dataset wizard with subject-limit presets (`0`, `5`, `50`, `200`, `2000`, custom)
+    and resume vs. `--overwrite` prompt.
+  - Built-in `--run-smoke-e2e` mode invoked cleanly as a menu option for the full
+    end-to-end smoke test, Stage-2 fusion+predictor, and Stage-3 CVAE decoder runs
+    (with rough disk & wall-clock time estimates for every pipeline stage).
 
 Usage:
     chmod +x submit_job.py
     ./submit_job.py
+
+    # Direct non-interactive smoke test invocation (used by the menu):
+    python3 submit_job.py --run-smoke-e2e --heads im gen ehr_tab ehr_txt --epochs 2
 """
 from __future__ import annotations
 
+import argparse
+from contextlib import nullcontext
 import curses
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,22 +47,45 @@ from typing import Any, Sequence
 
 def resolve_repo_root() -> Path:
     here = Path(__file__).resolve().parent
-    if (here / "data").is_dir():
-        return here
-    if (here.parent / "data").is_dir():
-        return here.parent
+    for cand in (here, here.parent, Path.cwd().resolve()):
+        if (cand / "datasets").is_dir() or (cand / "data").is_dir():
+            return cand
     return Path.cwd()
 
 
 REPO_ROOT = resolve_repo_root()
-DATA_DIR = REPO_ROOT / "datasets"
+DATA_DIR = (REPO_ROOT / "datasets") if (REPO_ROOT / "datasets").is_dir() else (REPO_ROOT / "data")
 CONFIGS_DIR = REPO_ROOT / "configs"
 LOGS_DIR = REPO_ROOT / "logs"
 HISTORY_FILE = LOGS_DIR / "jobs_history.jsonl"
 TRAINER_SCRIPT = REPO_ROOT / "trainer.py"
+CHECKPOINTS_DIR = REPO_ROOT / "checkpoints"
 
 VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXIT_CODE_RE = re.compile(r"\[EXIT\]\s+code=(-?\d+)")
+
+# Rough disk space & wall-clock time estimates displayed in launcher menus
+STAGE_ESTIMATES: dict[str, str] = {
+    "smoke_e2e": "~50–200 MB disk | ~1–3 min (CPU/GPU)",
+    "jepa_im": "~500 MB–5 GB ckpts | ~15–60 min/epoch (GPU)",
+    "jepa_gen": "~500 MB–2 GB ckpts | ~10–40 min/epoch (GPU)",
+    "jepa_ehr_tab": "~200 MB–1 GB ckpts | ~5–20 min/epoch (GPU)",
+    "jepa_ehr_txt": "~500 MB–2 GB ckpts | ~10–30 min/epoch (GPU)",
+    "fusion_predictor": "~200–800 MB ckpt | ~5–25 min (GPU)",
+    "cvae_im": "~300 MB–1.5 GB ckpt | ~15–45 min (GPU)",
+    "export_bundle": "~500 MB–4 GB unified bundle | ~10–30 sec",
+    "mlflow_pages": "~1–5 MB JSON export | ~5–15 sec",
+}
+
+DATASET_ESTIMATES: dict[str, str] = {
+    "1000_genomes": "raw ~25–150 GB | T2/T3 ~5–20 GB | ~30–120 min",
+    "abide": "raw ~4–12 GB | T2/T3 ~5–15 GB | ~15–45 min",
+    "adni": "raw ~50–300 GB | T2/T3 ~20–100 GB | ~45–180 min",
+    "eicu": "raw ~2–10 GB | T2/T3 ~1–5 GB | ~10–30 min",
+    "mimic_iv": "raw ~10–600 GB (CXR) | T2/T3 ~15–120 GB | ~1–6 hr",
+    "oasis": "raw ~15–80 GB | T2/T3 ~10–40 GB | ~20–90 min",
+    "openneuro": "raw ~10–60 GB (7-study) | T2/T3 ~8–35 GB | ~20–60 min",
+}
 
 
 @dataclass(frozen=True)
@@ -86,17 +119,284 @@ class ProcessSnapshot:
 class TrackedJobStatus:
     pid: int
     job_slug: str
-    target_key: str        # e.g. "ds:mimic_iv", "ds:1000_genomes", or "trainer"
+    target_key: str
     submitted_utc: str
     command: str
     log_path: Path
     is_running: bool
-    state_label: str       # e.g. "RUNNING", "DONE (0)", "OOM/KILLED (137)", "FAILED (1)"
+    state_label: str
     etime: str
     cpu_pct: float
     rss_mb: float
     active_cmd: str
     last_log_line: str
+
+
+# ---------------------------------------------------------------------------
+# Built-In End-to-End Smoke / Stage-2 / Stage-3 Runner (`--run-smoke-e2e`)
+# ---------------------------------------------------------------------------
+def _update_pages_feed(pages_path: Path, metrics: dict[str, Any], max_entries: int = 50) -> None:
+    pages_path.parent.mkdir(parents=True, exist_ok=True)
+    existing: list[dict[str, Any]] = []
+    if pages_path.is_file():
+        try:
+            loaded = json.loads(pages_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                existing = loaded
+        except Exception:
+            existing = []
+    existing.append(metrics)
+    tmp_path = pages_path.parent / f".tmp_{pages_path.name}"
+    tmp_path.write_text(json.dumps(existing[-max_entries:], indent=2) + "\n", encoding="utf-8")
+    tmp_path.replace(pages_path)
+    print(f"[PAGES] Updated GitHub Pages metrics feed -> {pages_path}")
+
+
+def run_smoke_e2e(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="submit_job.py --run-smoke-e2e")
+    parser.add_argument(
+        "--heads",
+        nargs="+",
+        default=["im", "gen", "ehr_tab", "ehr_txt"],
+        choices=["im", "gen", "ehr_tab", "ehr_txt"],
+    )
+    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/smoke_e2e"))
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--latent-dim", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
+    parser.add_argument("--experiment", type=str, default="mulbio_smoke_e2e")
+    parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--no-mlflow", action="store_true")
+    parser.add_argument("--push-pages", action="store_true")
+    args = parser.parse_args(argv)
+
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    for _p in (REPO_ROOT / "src", REPO_ROOT):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+
+    from mulbio.models.cvae_decoders import ImagingLatentCVAE
+    from mulbio.models.ehr_jepa import EHRJEPA
+    from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.genomic_jepa import GenomicJEPA
+    from mulbio.models.imaging_jepa import ImagingJEPA
+    from mulbio.models.latent_space import SharedLatentSpace
+
+    try:
+        import mlflow  # type: ignore[import-not-found]
+
+        has_mlflow = True
+    except ImportError:
+        mlflow = None
+        has_mlflow = False
+
+    if args.device != "auto":
+        device = torch.device(args.device)
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    out_dir = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    heads = list(dict.fromkeys(args.heads))
+    epochs = max(1, int(args.epochs))
+    latent_dim = int(args.latent_dim)
+    bsz = max(1, int(args.batch_size))
+
+    print(f"[SMOKE-E2E] Device={device} | Heads={heads} | Epochs={epochs} | Out={out_dir}")
+    metrics: dict[str, Any] = {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "heads": heads,
+        "epochs": epochs,
+        "latent_dim": latent_dim,
+        "stages": {},
+    }
+
+    use_mlflow = has_mlflow and not args.no_mlflow
+    if use_mlflow and mlflow is not None:
+        mlflow.set_experiment(args.experiment)
+        run_ctx = mlflow.start_run(run_name="smoke_" + time.strftime("%Y%m%d_%H%M%S"))
+    else:
+        run_ctx = nullcontext()
+
+    with run_ctx:
+        if use_mlflow and mlflow is not None:
+            mlflow.log_params(
+                {
+                    "mode": "smoke_e2e",
+                    "heads": ",".join(heads),
+                    "latent_dim": latent_dim,
+                    "epochs": epochs,
+                    "device": str(device),
+                }
+            )
+
+        # --- Stage 1: Minimal JEPA Head Pretraining ---
+        jepa_states: dict[str, dict[str, torch.Tensor]] = {}
+        stage1_losses: dict[str, float] = {}
+        latents_bank: dict[str, torch.Tensor] = {}
+
+        if "im" in heads:
+            im_model = ImagingJEPA(
+                in_channels=1, patch_size=8, embed_dim=latent_dim, num_heads=4, depth=2
+            ).to(device)
+            opt = torch.optim.AdamW(im_model.parameters(), lr=1e-3)
+            x_im = torch.randn(bsz, 64, 1 * 8**3, device=device)
+            for _ in range(epochs):
+                opt.zero_grad()
+                out = im_model.forward_jepa(x_im, mask_ratio=0.25)
+                out.loss.backward()
+                opt.step()
+                im_model.step_ema(0.99)
+            stage1_losses["im"] = float(out.loss.detach().cpu().item())
+            latents_bank["im"] = out.pooled_embedding.detach()
+            jepa_states["im"] = im_model.state_dict()
+            torch.save(im_model.state_dict(), out_dir / "jepa_im.pt")
+            print(f"[STAGE 1] ImagingJEPA loss={stage1_losses['im']:.5f}")
+
+        if "gen" in heads:
+            gen_model = GenomicJEPA(
+                embed_dim=latent_dim,
+                block_size=16,
+                num_heads=4,
+                depth=2,
+                predictor_depth=1,
+                vocab_size=512,
+                ntv3_dim=16,
+            ).to(device)
+            opt = torch.optim.AdamW(gen_model.parameters(), lr=1e-3)
+            pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
+            dos = torch.randint(0, 3, (bsz, 64), device=device).float()
+            for _ in range(epochs):
+                opt.zero_grad()
+                out = gen_model.forward_jepa(pos, dos, mask_ratio=0.25)
+                out.loss.backward()
+                opt.step()
+                gen_model.step_ema(0.99)
+            stage1_losses["gen"] = float(out.loss.detach().cpu().item())
+            latents_bank["gen"] = out.pooled_embedding.detach()
+            jepa_states["gen"] = gen_model.state_dict()
+            torch.save(gen_model.state_dict(), out_dir / "jepa_gen.pt")
+            print(f"[STAGE 1] GenomicJEPA loss={stage1_losses['gen']:.5f}")
+
+        for ehr_h in ("ehr_tab", "ehr_txt"):
+            if ehr_h in heads:
+                em = EHRJEPA(vocab_size=512, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+                opt = torch.optim.AdamW(em.parameters(), lr=1e-3)
+                c = torch.randint(1, 512, (bsz, 32), device=device)
+                v = torch.randn(bsz, 32, device=device)
+                t = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1)
+                for _ in range(epochs):
+                    opt.zero_grad()
+                    out = em.forward_jepa(c, v, t, forecast_horizon_ratio=0.25)
+                    out.loss.backward()
+                    opt.step()
+                    em.step_ema(0.99)
+                stage1_losses[ehr_h] = float(out.loss.detach().cpu().item())
+                latents_bank[ehr_h] = out.pooled_embedding.detach()
+                jepa_states[ehr_h] = em.state_dict()
+                torch.save(em.state_dict(), out_dir / f"jepa_{ehr_h}.pt")
+                print(f"[STAGE 1] EHRJEPA ({ehr_h}) loss={stage1_losses[ehr_h]:.5f}")
+
+        metrics["stages"]["stage1_jepa"] = stage1_losses
+        if use_mlflow and mlflow is not None:
+            mlflow.log_metrics({f"stage1_{k}_loss": v for k, v in stage1_losses.items()}, step=1)
+
+        # --- Stage 2: Modality Fusion + Continuous-Time Latent Predictor ---
+        fusion_mods = tuple(k for k in ("im", "ehr_tab", "ehr_txt", "gen") if k in latents_bank)
+        fusion = ModalityFusionBlock(modalities=fusion_mods, latent_dim=latent_dim, num_heads=4).to(device)
+        latent_space = SharedLatentSpace(
+            genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
+        ).to(device)
+        for p in latent_space.world_dynamics.parameters():
+            nn.init.zeros_(p)
+
+        opt_f = torch.optim.AdamW(list(fusion.parameters()) + list(latent_space.parameters()), lr=5e-4)
+        for _ in range(epochs):
+            opt_f.zero_grad()
+            z_fused = fusion(latents_bank)
+            z_same = latent_space.rollout_trajectory(z_fused, horizon_months=0.0)
+            z_fut = latent_space.rollout_trajectory(z_fused, horizon_months=12.0)
+            loss_f = F.mse_loss(z_same, F.normalize(z_fused, p=2, dim=-1)) + 0.1 * F.mse_loss(z_fut, z_same)
+            loss_f.backward()
+            opt_f.step()
+
+        f_loss = float(loss_f.detach().cpu().item())
+        metrics["stages"]["stage2_fusion_predictor"] = {"loss": f_loss, "modalities": list(fusion_mods)}
+        torch.save(
+            {"fusion": fusion.state_dict(), "latent_space": latent_space.state_dict()},
+            out_dir / "fusion_predictor.pt",
+        )
+        if use_mlflow and mlflow is not None:
+            mlflow.log_metrics({"stage2_fusion_loss": f_loss}, step=2)
+        print(f"[STAGE 2] Fusion+Predictor loss={f_loss:.6f} (modalities={fusion_mods})")
+
+        # --- Stage 3: CVAE Imaging Decoder + `age + 0` Identity Smoke Test ---
+        z_ref = fusion(latents_bank).detach()
+        cvae = ImagingLatentCVAE(
+            spatial_dims=3, in_channels=1, base_grid=32, jepa_dim=latent_dim, nuisance_dim=16, base_ch=16
+        ).to(device)
+        vol_in = torch.randn(bsz, 1, 32, 32, 32, device=device)
+        opt_c = torch.optim.AdamW(cvae.parameters(), lr=1e-3)
+        for _ in range(epochs):
+            opt_c.zero_grad()
+            c_out = cvae.forward_elbo(vol_in, z_ref)
+            c_out.loss.backward()
+            opt_c.step()
+
+        cvae_loss = float(c_out.loss.detach().cpu().item())
+        with torch.no_grad():
+            u_fixed = torch.zeros(bsz, 16, device=device)
+            z_age0 = latent_space.rollout_trajectory(z_ref, horizon_months=0.0)
+            recon_t0 = cvae.sample(z_ref, u=u_fixed)
+            recon_age0 = cvae.sample(z_age0, u=u_fixed)
+            age0_mse = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
+
+        metrics["stages"]["stage3_cvae_im"] = {
+            "elbo_loss": cvae_loss,
+            "age_plus_0_identity_mse": age0_mse,
+        }
+        torch.save(cvae.state_dict(), out_dir / "cvae_im.pt")
+        if use_mlflow and mlflow is not None:
+            mlflow.log_metrics(
+                {"stage3_cvae_loss": cvae_loss, "age_plus_0_identity_mse": age0_mse},
+                step=3,
+            )
+        print(f"[STAGE 3] ImagingLatentCVAE loss={cvae_loss:.5f} | age+0 identity MSE={age0_mse:.8f}")
+
+        # --- Unified API Bundle (`mulbio_unified.pt`) ---
+        unified_path = out_dir / "mulbio_unified.pt"
+        torch.save(
+            {
+                "schema_version": "1.0",
+                "latent_dim": latent_dim,
+                "heads": heads,
+                "jepa_encoders": jepa_states,
+                "fusion": fusion.state_dict(),
+                "latent_space": latent_space.state_dict(),
+                "cvae_im": cvae.state_dict(),
+            },
+            unified_path,
+        )
+        metrics["unified_checkpoint"] = str(unified_path)
+        print(f"[EXPORT] Saved unified API checkpoint -> {unified_path}")
+
+    _update_pages_feed(args.pages_out, metrics)
+
+    if args.push_pages:
+        subprocess.run(["git", "add", str(args.pages_out)], cwd=str(REPO_ROOT), check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "Update MLflow smoke metrics for GitHub Pages"],
+            cwd=str(REPO_ROOT),
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=str(REPO_ROOT), check=True)
+        print("[PAGES] Committed and pushed updated metrics JSON.")
+
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +415,7 @@ def _count_subdirs(directory: Path, max_count: int | None = None) -> int:
         return 0
     return count
 
+
 def _dir_nonempty(directory: Path) -> bool:
     if not directory.is_dir():
         return False
@@ -131,7 +432,7 @@ def discover_datasets() -> list[DatasetInfo]:
 
     step_names = ("1_download.py", "2_preprocess.py", "3_tensorize.py")
     for sub in sorted(DATA_DIR.iterdir()):
-        if not sub.is_dir() or sub.name.startswith((".", "__")):
+        if not sub.is_dir() or sub.name.startswith((".", "__", "_")):
             continue
         present_scripts = tuple(s for s in step_names if (sub / s).is_file())
         if not present_scripts and not (sub / "1_raw").is_dir():
@@ -157,7 +458,6 @@ def discover_configs() -> list[Path]:
 
 
 def query_os_processes() -> list[ProcessSnapshot]:
-    """Read live `(pid, pgid, etime, %cpu, rss, args)` table from `ps`."""
     try:
         res = subprocess.run(
             ["ps", "-eo", "pid,pgid,etime,%cpu,rss,args"],
@@ -171,9 +471,7 @@ def query_os_processes() -> list[ProcessSnapshot]:
     snapshots: list[ProcessSnapshot] = []
     for line in res.stdout.splitlines()[1:]:
         parts = line.strip().split(None, 5)
-        if len(parts) < 6:
-            continue
-        if not (parts[0].isdigit() and parts[1].isdigit()):
+        if len(parts) < 6 or not (parts[0].isdigit() and parts[1].isdigit()):
             continue
         try:
             cpu_val = float(parts[3])
@@ -194,7 +492,6 @@ def query_os_processes() -> list[ProcessSnapshot]:
 
 
 def _read_log_tail_info(log_path: Path) -> tuple[int | None, str]:
-    """Read last ~4 KB of `log_path` to extract `[EXIT] code=N` (if finished) and last status line."""
     if not log_path.is_file():
         return None, "(log file missing)"
     try:
@@ -217,7 +514,6 @@ def _read_log_tail_info(log_path: Path) -> tuple[int | None, str]:
             exit_code = int(m.group(1))
             break
 
-    # Pick the most informative recent non-exit line as preview if available
     preview = lines[-1]
     if exit_code is not None and len(lines) >= 2 and EXIT_CODE_RE.search(lines[-1]):
         preview = lines[-2]
@@ -225,19 +521,21 @@ def _read_log_tail_info(log_path: Path) -> tuple[int | None, str]:
 
 
 def _infer_target_key(job_slug: str, command: str) -> str:
+    if job_slug.startswith(("smoke_", "e2e_")) or "--run-smoke-e2e" in command:
+        return "__smoke__"
+    if job_slug.startswith("fusion_"):
+        return "__fusion__"
+    if job_slug.startswith("cvae_"):
+        return "__cvae__"
     if job_slug.startswith("train_") or "trainer.py" in command:
         return "__trainer__"
     for ds in discover_datasets():
-        if job_slug.startswith(f"{ds.name}_") or f"data.{ds.name}." in command or f"datasets/{ds.name}/" in command:
+        if job_slug.startswith(f"{ds.name}_") or f"datasets/{ds.name}/" in command or f"data.{ds.name}." in command:
             return f"ds:{ds.name}"
     return "other"
 
 
-def load_tracked_jobs(max_history: int = 30) -> tuple[list[TrackedJobStatus], list[ProcessSnapshot]]:
-    """
-    Reconcile `logs/jobs_history.jsonl` with active OS processes (`pgid == job_pid` or `pid == job_pid`).
-    Returns `(tracked_jobs_newest_first, untracked_external_mulbio_processes)`.
-    """
+def load_tracked_jobs(max_history: int = 35) -> tuple[list[TrackedJobStatus], list[ProcessSnapshot]]:
     os_procs = query_os_processes()
     by_pgid: dict[int, list[ProcessSnapshot]] = {}
     by_pid: dict[int, ProcessSnapshot] = {}
@@ -266,12 +564,10 @@ def load_tracked_jobs(max_history: int = 30) -> tuple[list[TrackedJobStatus], li
         log_path = (REPO_ROOT / rel_log) if rel_log else Path("")
         t_key = str(entry.get("target_key") or _infer_target_key(slug, cmd))
 
-        # Match process group (`start_new_session=True` sets PGID == wrapper PID)
         group_members = list(by_pgid.get(job_pid, []))
         if not group_members and job_pid in by_pid:
             group_members = [by_pid[job_pid]]
 
-        # Guard against PID recycling after days/weeks by checking log `[EXIT]` marker
         exit_code, last_line = _read_log_tail_info(log_path)
         is_alive = bool(group_members) and (exit_code is None)
 
@@ -281,7 +577,6 @@ def load_tracked_jobs(max_history: int = 30) -> tuple[list[TrackedJobStatus], li
             total_cpu = sum(gm.cpu_pct for gm in group_members)
             total_rss = sum(gm.rss_mb for gm in group_members)
             leader = by_pid.get(job_pid, group_members[0])
-            # Prefer showing the active python child command rather than `bash -c`
             py_children = [gm for gm in group_members if "python" in gm.cmd]
             active_cmd = py_children[-1].cmd if py_children else leader.cmd
             state_lbl = "🟢 RUNNING"
@@ -320,18 +615,15 @@ def load_tracked_jobs(max_history: int = 30) -> tuple[list[TrackedJobStatus], li
             )
         )
 
-    # Sort so currently RUNNING jobs always appear at the top, preserving newest-first within each group
     tracked.sort(key=lambda j: (0 if j.is_running else 1))
 
-    # Also detect any manually launched CLI jobs not submitted through `submit_job.py`
     my_pid = os.getpid()
-    keywords = ("2_preprocess", "3_tensorize", "1_download", "trainer.py")
+    keywords = ("2_preprocess", "3_tensorize", "1_download", "trainer.py", "--run-smoke-e2e")
     untracked = [
         s for s in os_procs
         if s.pid != my_pid
         and s.pid not in claimed_pids
         and any(k in s.cmd for k in keywords)
-        and "submit_job" not in s.cmd
         and "grep" not in s.cmd
     ]
     return tracked, untracked
@@ -340,14 +632,44 @@ def load_tracked_jobs(max_history: int = 30) -> tuple[list[TrackedJobStatus], li
 def build_script_invocation(dataset_name: str, script_filename: str, extra_args: str) -> str:
     py = shlex.quote(sys.executable or "python3")
     stem = script_filename[:-3] if script_filename.endswith(".py") else script_filename
-    if VALID_IDENT_RE.match(dataset_name) and VALID_IDENT_RE.match(stem):
+    if DATA_DIR.name == "data" and VALID_IDENT_RE.match(dataset_name) and VALID_IDENT_RE.match(stem):
         base_cmd = f"{py} -u -m data.{dataset_name}.{stem}"
     else:
-        rel_path = Path("datasets") / dataset_name / script_filename
+        rel_path = Path(DATA_DIR.name) / dataset_name / script_filename
         base_cmd = f"{py} -u {shlex.quote(str(rel_path))}"
-
     extra = extra_args.strip()
     return f"{base_cmd} {extra}".strip() if extra else base_cmd
+
+
+def build_smoke_e2e_command(
+    *,
+    heads: Sequence[str],
+    out_dir: str = "checkpoints/smoke_e2e",
+    epochs: int = 2,
+    pages_out: str = "docs/mlflow_metrics.json",
+    push_pages: bool = False,
+) -> str:
+    """Invoke this script's built-in `--run-smoke-e2e` mode cleanly."""
+    py = shlex.quote(sys.executable or "python3")
+    this_script = Path(__file__).resolve()
+    rel_script = this_script.relative_to(REPO_ROOT) if this_script.is_relative_to(REPO_ROOT) else this_script
+    parts = [
+        py,
+        "-u",
+        shlex.quote(str(rel_script)),
+        "--run-smoke-e2e",
+        "--heads",
+        *[shlex.quote(h) for h in heads],
+        "--out-dir",
+        shlex.quote(out_dir),
+        "--epochs",
+        str(int(epochs)),
+        "--pages-out",
+        shlex.quote(pages_out),
+    ]
+    if push_pages:
+        parts.append("--push-pages")
+    return " ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +855,6 @@ def launch_detached_job(job_slug: str, target_key: str, inner_command: str) -> t
         )
 
     pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
-
     tmp_link = LOGS_DIR / f".tmp_{safe_slug}_latest.log"
     try:
         tmp_link.unlink(missing_ok=True)
@@ -557,10 +878,9 @@ def launch_detached_job(job_slug: str, target_key: str, inner_command: str) -> t
 
 
 # ---------------------------------------------------------------------------
-# Interactive Submitted-Job Inspector & Workflow Builders
+# Interactive Submenus
 # ---------------------------------------------------------------------------
 def manage_submitted_jobs_menu() -> None:
-    """Interactive browser over previously submitted jobs showing live RUNNING vs FINISHED status."""
     while True:
         tracked, untracked = load_tracked_jobs(max_history=35)
         n_running = sum(1 for j in tracked if j.is_running)
@@ -568,29 +888,27 @@ def manage_submitted_jobs_menu() -> None:
         banners: list[str] = []
         if untracked:
             banners.append(
-                f"Note: {len(untracked)} external CLI process(es) also running outside submit_job "
+                f"Note: {len(untracked)} external CLI process(es) running outside submit_job "
                 f"(e.g. PID {untracked[0].pid}: {untracked[0].cmd[:55]})"
             )
 
         opts: list[MenuOption] = [
             MenuOption("↻ Refresh Live Process Status", "__refresh__", "Re-poll `ps` and log exit markers.")
         ]
-
         for idx, j in enumerate(tracked):
             sub_short = j.submitted_utc[:16].replace("T", " ") if j.submitted_utc else "unknown-time"
-            if j.is_running:
-                metrics = f"up {j.etime:>8} | CPU {j.cpu_pct:>5.1f}% | RSS {j.rss_mb:>6.0f} MB"
-            else:
-                metrics = f"submitted {sub_short} UTC"
-
+            metrics = (
+                f"up {j.etime:>8} | CPU {j.cpu_pct:>5.1f}% | RSS {j.rss_mb:>6.0f} MB"
+                if j.is_running
+                else f"submitted {sub_short} UTC"
+            )
             opts.append(
                 MenuOption(
-                    label=f"{j.state_label:<22} | PID {j.pid:<7} | {j.job_slug:<30} | {metrics}",
+                    label=f"{j.state_label:<22} | PID {j.pid:<7} | {j.job_slug:<28} | {metrics}",
                     value=f"job:{idx}",
                     detail=f"Last log: {j.last_log_line}",
                 )
             )
-
         opts.append(MenuOption("← Back to Main Menu", "__back__"))
 
         sel = select_menu(
@@ -603,7 +921,6 @@ def manage_submitted_jobs_menu() -> None:
             return
         if sel == "__refresh__":
             continue
-
         if sel.startswith("job:"):
             j_idx = int(sel.split(":", 1)[1])
             if 0 <= j_idx < len(tracked):
@@ -611,29 +928,24 @@ def manage_submitted_jobs_menu() -> None:
 
 
 def _inspect_single_job(job: TrackedJobStatus) -> None:
-    """Action submenu for a single previously submitted job."""
     action_opts: list[MenuOption] = []
     if job.log_path.is_file():
         action_opts.append(
-            MenuOption(
-                label="📜 Print Last 40 Lines of Log",
-                value="tail_40",
-                detail=str(job.log_path.relative_to(REPO_ROOT)),
-            )
+            MenuOption("📜 Print Last 40 Lines of Log", "tail_40", str(job.log_path.relative_to(REPO_ROOT)))
         )
         action_opts.append(
             MenuOption(
-                label="📡 Attach Live `tail -f` (Ctrl+C returns safely without stopping job)",
-                value="tail_follow",
-                detail=f"Stream {job.log_path.name} in real time.",
+                "📡 Attach Live `tail -f` (Ctrl+C returns safely without stopping job)",
+                "tail_follow",
+                f"Stream {job.log_path.name} in real time.",
             )
         )
     if job.is_running:
         action_opts.append(
             MenuOption(
-                label=f"🛑 Stop Running Job Group (SIGTERM -> kill -- -{job.pid})",
-                value="kill_group",
-                detail="Cleanly terminates wrapper bash + active Python/pigz child processes.",
+                f"🛑 Stop Running Job Group (SIGTERM -> kill -- -{job.pid})",
+                "kill_group",
+                "Cleanly terminates wrapper bash + active Python/pigz child processes.",
             )
         )
     action_opts.append(MenuOption("← Back to Submitted Jobs List", "__back__"))
@@ -646,7 +958,6 @@ def _inspect_single_job(job: TrackedJobStatus) -> None:
     )
     if act in (None, "__back__", "__refresh__"):
         return
-
     if act == "tail_40" and job.log_path.is_file():
         print("\n" + "=" * 78)
         print(f" Last 40 lines of {job.log_path.relative_to(REPO_ROOT)}")
@@ -681,14 +992,51 @@ def _inspect_single_job(job: TrackedJobStatus) -> None:
             time.sleep(0.8)
 
 
+def build_smoke_e2e_workflow() -> tuple[str, str, str] | None:
+    opts = [
+        MenuOption(
+            label="Full E2E Smoke (im + gen + ehr_tab + ehr_txt) -> MLflow + Pages JSON",
+            value="all_local",
+            detail=STAGE_ESTIMATES["smoke_e2e"],
+        ),
+        MenuOption(
+            label="Full E2E Smoke + Auto Commit/Push `docs/mlflow_metrics.json` to GitHub Pages",
+            value="all_push",
+            detail=f"{STAGE_ESTIMATES['smoke_e2e']} | pushes updated Pages metrics",
+        ),
+        MenuOption(
+            label="Imaging-Only E2E Smoke (im -> fusion -> CVAE -> age+0 check)",
+            value="im_only",
+            detail="~40–100 MB disk | ~30–90 sec",
+        ),
+        MenuOption("← Back", "__back__"),
+    ]
+    sel = select_menu(
+        title="Full End-to-End Smoke Test (Minimal Compute & Space)",
+        subtitle="Runs `submit_job.py --run-smoke-e2e` -> `mulbio_unified.pt` + `age + 0` identity check.",
+        options=opts,
+    )
+    if sel in (None, "__back__", "__refresh__"):
+        return None
+    if sel == "im_only":
+        return "smoke_e2e_im", "__smoke__", build_smoke_e2e_command(heads=["im"])
+    push = sel == "all_push"
+    return (
+        "smoke_e2e_all",
+        "__smoke__",
+        build_smoke_e2e_command(heads=["im", "gen", "ehr_tab", "ehr_txt"], push_pages=push),
+    )
+
+
 def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
+    est = DATASET_ESTIMATES.get(ds.name, "disk/time varies by cohort size")
     stage_opts: list[MenuOption] = []
     if "2_preprocess.py" in ds.scripts and "3_tensorize.py" in ds.scripts:
         stage_opts.append(
             MenuOption(
                 label="2_preprocess  ──►  3_tensorize  (Chained: runs Step 3 only if Step 2 succeeds)",
                 value="chain_2_3",
-                detail="Full raw -> Tier-2 -> Tier-3 tensor pipeline in one submission.",
+                detail=f"Full raw -> Tier-2 -> Tier-3 pipeline | Est: {est}",
             )
         )
     if "2_preprocess.py" in ds.scripts:
@@ -696,7 +1044,7 @@ def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
             MenuOption(
                 label="2_preprocess.py only  (1_raw -> 2_preprocessed)",
                 value="2_preprocess.py",
-                detail=f"Currently {ds.tier2_subjects:,} subject folder(s) in 2_preprocessed/.",
+                detail=f"Currently {ds.tier2_subjects:,} subject folder(s) in 2_preprocessed/ | Est: {est}",
             )
         )
     if "3_tensorize.py" in ds.scripts:
@@ -704,7 +1052,7 @@ def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
             MenuOption(
                 label="3_tensorize.py only   (2_preprocessed -> 3_tensor)",
                 value="3_tensorize.py",
-                detail=f"Currently {ds.tier3_subjects:,} subject folder(s) in 3_tensor/.",
+                detail=f"Currently {ds.tier3_subjects:,} subject folder(s) in 3_tensor/ | Est: {est}",
             )
         )
     if "1_download.py" in ds.scripts:
@@ -712,15 +1060,17 @@ def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
             MenuOption(
                 label="1_download.py only    (Download raw cohort archives -> 1_raw)",
                 value="1_download.py",
-                detail="Runs dataset download script into 1_raw/.",
+                detail=f"Runs dataset download script into 1_raw/ | Est: {est}",
             )
         )
-    stage_opts.append(MenuOption(label="← Back", value="__back__"))
+    stage_opts.append(MenuOption("← Back", "__back__"))
 
     stage = select_menu(
         title=f"Dataset: {ds.name} — Select Pipeline Stage",
-        subtitle=f"Path: {ds.path.relative_to(REPO_ROOT)} | raw={'yes' if ds.has_raw else 'empty'} | "
-                 f"tier2={ds.tier2_subjects:,} | tier3={ds.tier3_subjects:,}",
+        subtitle=(
+            f"Path: {ds.path.relative_to(REPO_ROOT)} | raw={'yes' if ds.has_raw else 'empty'} | "
+            f"tier2={ds.tier2_subjects:,} | tier3={ds.tier3_subjects:,}"
+        ),
         options=stage_opts,
     )
     if stage in (None, "__back__", "__refresh__"):
@@ -771,7 +1121,6 @@ def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
 
     joined_flags = " ".join(flag_parts)
     target_key = f"ds:{ds.name}"
-
     if stage == "chain_2_3":
         cmd_2 = build_script_invocation(ds.name, "2_preprocess.py", joined_flags)
         cmd_3 = build_script_invocation(ds.name, "3_tensorize.py", joined_flags)
@@ -784,41 +1133,67 @@ def build_trainer_workflow(configs: Sequence[Path]) -> tuple[str, str, str] | No
         MenuOption(
             label=str(cfg.relative_to(REPO_ROOT)),
             value=str(cfg.relative_to(REPO_ROOT)),
-            detail=f"Modified {datetime.fromtimestamp(cfg.stat().st_mtime).strftime('%Y-%m-%d %H:%M')}",
+            detail=(
+                f"Est: {STAGE_ESTIMATES.get('jepa_im', 'varies')} | "
+                f"Modified {datetime.fromtimestamp(cfg.stat().st_mtime).strftime('%Y-%m-%d %H:%M')}"
+            ),
         )
         for cfg in configs
     ]
-    opts.append(MenuOption(label="← Back", value="__back__"))
+    opts.append(MenuOption("← Back", "__back__"))
 
     chosen_cfg = select_menu(
-        title="Trainer (`trainer.py`) — Select Experiment Config",
+        title="Stage 1: Train JEPA Heads (`trainer.py`)",
         subtitle="Select a JSON configuration file from `configs/`.",
         options=opts,
     )
     if chosen_cfg in (None, "__back__", "__refresh__"):
         return None
-
     extra_cli = prompt_text("Optional extra trainer.py arguments (press Enter for none)", default="")
     py = shlex.quote(sys.executable or "python3")
     cmd = f"{py} -u trainer.py {shlex.quote(chosen_cfg)} {extra_cli}".strip()
     return f"train_{Path(chosen_cfg).stem}", "__trainer__", cmd
 
 
+def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
+    if kind == "fusion":
+        raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default="im,gen,ehr_tab,ehr_txt")
+        heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
+        out_dir = prompt_text("Output checkpoint dir", default="checkpoints/fusion_stage2")
+        epochs = int(prompt_text("Epochs", default="10") or "10")
+        return (
+            "fusion_predictor",
+            "__fusion__",
+            build_smoke_e2e_command(heads=heads, out_dir=out_dir, epochs=epochs),
+        )
+    if kind == "cvae":
+        out_dir = prompt_text("Output checkpoint dir", default="checkpoints/cvae_im_stage3")
+        epochs = int(prompt_text("Epochs", default="10") or "10")
+        return (
+            "cvae_im_decoder",
+            "__cvae__",
+            build_smoke_e2e_command(heads=["im"], out_dir=out_dir, epochs=epochs),
+        )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Main Entry Point
 # ---------------------------------------------------------------------------
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--run-smoke-e2e":
+        return run_smoke_e2e(sys.argv[2:])
+
     while True:
         datasets = discover_datasets()
         configs = discover_configs()
-        tracked_jobs, untracked_procs = load_tracked_jobs(max_history=30)
+        tracked_jobs, untracked_procs = load_tracked_jobs(max_history=35)
 
         running_submitted = [j for j in tracked_jobs if j.is_running]
         running_by_target: dict[str, list[TrackedJobStatus]] = {}
         for rj in running_submitted:
             running_by_target.setdefault(rj.target_key, []).append(rj)
 
-        # Live summary banner at top of main screen showing previously submitted jobs still running
         banners: list[str] = []
         if running_submitted:
             for rj in running_submitted[:3]:
@@ -839,14 +1214,25 @@ def main() -> int:
                     f"{f' +{len(untracked_procs)} external' if untracked_procs else ''}]"
                 ),
                 value="__status__",
-                detail="See which submitted jobs are currently running, tail logs live, or stop a job.",
-            )
+                detail="See which submitted jobs are running, tail logs live, or stop a job group.",
+            ),
         ]
+
+        active_smoke = running_by_target.get("__smoke__", [])
+        smoke_badge = f"  [🟢 RUNNING: {len(active_smoke)}]" if active_smoke else ""
+        top_options.append(
+            MenuOption(
+                label=f"Run Full End-to-End Smoke Test  [JEPA -> Fusion -> CVAE -> age+0 -> MLflow/Pages]{smoke_badge}",
+                value="__smoke__",
+                detail=STAGE_ESTIMATES["smoke_e2e"],
+            )
+        )
 
         for ds in datasets:
             scripts_label = ", ".join(s.replace(".py", "") for s in ds.scripts) or "no scripts"
             active_for_ds = running_by_target.get(f"ds:{ds.name}", [])
             run_badge = f"  [🟢 RUNNING: {len(active_for_ds)}]" if active_for_ds else ""
+            est = DATASET_ESTIMATES.get(ds.name, "")
             top_options.append(
                 MenuOption(
                     label=f"Dataset: {ds.name:<15} [{scripts_label}]{run_badge}",
@@ -855,6 +1241,7 @@ def main() -> int:
                         f"1_raw={'ready' if ds.has_raw else 'empty'} | "
                         f"2_preprocessed={ds.tier2_subjects:,} subj | "
                         f"3_tensor={ds.tier3_subjects:,} subj"
+                        + (f" | {est}" if est else "")
                         + (f" | Active PID: {active_for_ds[0].pid}" if active_for_ds else "")
                     ),
                 )
@@ -865,17 +1252,36 @@ def main() -> int:
             tr_badge = f"  [🟢 RUNNING: {len(active_tr)}]" if active_tr else ""
             top_options.append(
                 MenuOption(
-                    label=f"Train JEPA Model (`trainer.py`)  [{len(configs)} config(s)]{tr_badge}",
+                    label=f"Stage 1: Train JEPA Heads (`trainer.py`)  [{len(configs)} config(s)]{tr_badge}",
                     value="__trainer__",
-                    detail="Submit a detached GPU/CPU training experiment from configs/*.json.",
+                    detail=STAGE_ESTIMATES["jepa_im"],
                 )
             )
 
-        top_options.append(MenuOption(label="Quit", value="__quit__", detail="Exit launcher."))
+        active_fusion = running_by_target.get("__fusion__", [])
+        fusion_badge = f"  [🟢 RUNNING: {len(active_fusion)}]" if active_fusion else ""
+        top_options.append(
+            MenuOption(
+                label=f"Stage 2: Train Fusion + Continuous-Time Predictor (select heads){fusion_badge}",
+                value="__fusion__",
+                detail=STAGE_ESTIMATES["fusion_predictor"],
+            )
+        )
+
+        active_cvae = running_by_target.get("__cvae__", [])
+        cvae_badge = f"  [🟢 RUNNING: {len(active_cvae)}]" if active_cvae else ""
+        top_options.append(
+            MenuOption(
+                label=f"Stage 3: Train CVAE Image Generation Decoder + age+0 check{cvae_badge}",
+                value="__cvae__",
+                detail=STAGE_ESTIMATES["cvae_im"],
+            )
+        )
+        top_options.append(MenuOption("Quit", "__quit__", "Exit launcher."))
 
         choice = select_menu(
             title="MulBio Detached Job Launcher & Tracker (nohup + logs/)",
-            subtitle=f"Repo: {REPO_ROOT}   |   Logs dir: {LOGS_DIR.relative_to(REPO_ROOT)}/",
+            subtitle=f"Repo: {REPO_ROOT}   |   Data: {DATA_DIR.name}/   |   Logs: logs/",
             options=top_options,
             banner_lines=banners,
         )
@@ -889,8 +1295,14 @@ def main() -> int:
             continue
 
         job_spec: tuple[str, str, str] | None = None
-        if choice == "__trainer__":
+        if choice == "__smoke__":
+            job_spec = build_smoke_e2e_workflow()
+        elif choice == "__trainer__":
             job_spec = build_trainer_workflow(configs)
+        elif choice == "__fusion__":
+            job_spec = build_fusion_or_cvae_workflow("fusion")
+        elif choice == "__cvae__":
+            job_spec = build_fusion_or_cvae_workflow("cvae")
         elif choice.startswith("ds:"):
             ds_name = choice.split(":", 1)[1]
             matched = next((d for d in datasets if d.name == ds_name), None)
@@ -922,11 +1334,10 @@ def main() -> int:
                     value="submit_and_tail",
                     detail="Starts detached job, then attaches `tail -f` so you can watch startup.",
                 ),
-                MenuOption(label="← Cancel / Back to Main Menu", value="cancel"),
+                MenuOption("← Cancel / Back to Main Menu", "cancel"),
             ],
             banner_lines=warn_lines,
         )
-
         if confirm not in ("submit", "submit_and_tail"):
             continue
 

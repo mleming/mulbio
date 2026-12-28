@@ -1,37 +1,20 @@
-"""MulBio: Modality-specific JEPA models mapped onto a shared patient latent space."""
+"""Top-level `mulbio` package exports."""
 from __future__ import annotations
 
-from mulbio.data.preprocessed import PairedMultimodalDataset, PreprocessedDirectoryDataset
-from mulbio.hub import (
-    MODEL_REGISTRY,
-    ModelID,
-    PretrainedSpec,
-    download_weights,
-    list_models,
-    load_pretrained,
-)
-from mulbio.models.ehr_jepa import EHRJEPA
-from mulbio.models.genomic_jepa import GenomicJEPA
-from mulbio.models.heads import CensoredSurvivalHead, PhenotypeProbeHead
-from mulbio.models.imaging_jepa import ImagingJEPA
-from mulbio.models.latent_space import SharedLatentSpace
-
-__version__ = "0.1.0"
+from mulbio.api import ConditioningBundle, MulbioConfig, MulbioPipeline, TimedInput, build_pipeline
+from mulbio.hub import MODEL_REGISTRY, ModelID, download_weights, load_pretrained
+from mulbio.models.predictor import ContinuousTimePredictor, FiLMConditioner
 
 __all__ = [
-    "__version__",
+    "ConditioningBundle",
+    "ContinuousTimePredictor",
+    "FiLMConditioner",
     "MODEL_REGISTRY",
     "ModelID",
-    "PretrainedSpec",
-    "list_models",
+    "MulbioConfig",
+    "MulbioPipeline",
+    "TimedInput",
+    "build_pipeline",
     "download_weights",
     "load_pretrained",
-    "GenomicJEPA",
-    "ImagingJEPA",
-    "EHRJEPA",
-    "SharedLatentSpace",
-    "CensoredSurvivalHead",
-    "PhenotypeProbeHead",
-    "PreprocessedDirectoryDataset",
-    "PairedMultimodalDataset",
 ]
