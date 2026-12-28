@@ -845,6 +845,154 @@ def _curses_select(
             return None
 
 
+def _curses_multiselect(
+    stdscr: curses.window,
+    title: str,
+    subtitle: str,
+    options: Sequence[MenuOption],
+    banner_lines: Sequence[str] = (),
+    preselected: Sequence[str] | None = None,
+) -> list[str] | None:
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    stdscr.keypad(True)
+
+    has_colors = False
+    if curses.has_colors():
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            curses.init_pair(1, curses.COLOR_CYAN, -1)
+            curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            curses.init_pair(3, curses.COLOR_YELLOW, -1)
+            curses.init_pair(4, curses.COLOR_GREEN, -1)
+            has_colors = True
+        except curses.error:
+            has_colors = False
+
+    selected_vals: set[str] = set(preselected) if preselected is not None else {o.value for o in options}
+    idx = 0
+    scroll_top = 0
+
+    while True:
+        stdscr.erase()
+        max_y, max_x = stdscr.getmaxyx()
+
+        title_attr = (curses.color_pair(1) | curses.A_BOLD) if has_colors else curses.A_BOLD
+        hint_attr = curses.color_pair(3) if has_colors else curses.A_DIM
+        sel_attr = (curses.color_pair(2) | curses.A_BOLD) if has_colors else curses.A_REVERSE
+        on_attr = (curses.color_pair(4) | curses.A_BOLD) if has_colors else curses.A_BOLD
+
+        stdscr.addnstr(1, 2, title, max(1, max_x - 4), title_attr)
+        if subtitle:
+            stdscr.addnstr(2, 2, subtitle, max(1, max_x - 4), curses.A_NORMAL)
+        stdscr.addnstr(
+            3, 2,
+            "↑/↓ move | Space toggle | a all | n none | Enter confirm | q/Esc cancel",
+            max(1, max_x - 4),
+            hint_attr,
+        )
+
+        cur_y = 5
+        if banner_lines:
+            for b_line in banner_lines[:4]:
+                if cur_y < max_y - 6:
+                    stdscr.addnstr(cur_y, 2, b_line, max(1, max_x - 4), on_attr)
+                    cur_y += 1
+            cur_y += 1
+
+        list_start_y = cur_y
+        detail_box_rows = 3
+        avail_rows = max(3, max_y - list_start_y - detail_box_rows)
+
+        if idx < scroll_top:
+            scroll_top = idx
+        elif idx >= scroll_top + avail_rows:
+            scroll_top = idx - avail_rows + 1
+
+        visible = options[scroll_top : scroll_top + avail_rows]
+        for row_offset, opt in enumerate(visible):
+            real_i = scroll_top + row_offset
+            y = list_start_y + row_offset
+            if y >= max_y - detail_box_rows:
+                break
+            box = "[x]" if opt.value in selected_vals else "[ ]"
+            prefix = " ▶ " if real_i == idx else "   "
+            line_text = f"{prefix}{box} {opt.label}"
+            padded = line_text.ljust(max(1, min(len(line_text) + 2, max_x - 4)))
+            if real_i == idx:
+                attr = sel_attr
+            elif opt.value in selected_vals:
+                attr = on_attr
+            else:
+                attr = curses.A_NORMAL
+            stdscr.addnstr(y, 2, padded, max(1, max_x - 4), attr)
+
+        current_detail = options[idx].detail
+        if current_detail and max_y >= list_start_y + 3:
+            stdscr.addnstr(max_y - 2, 2, f"Info: {current_detail}", max(1, max_x - 4), hint_attr)
+
+        stdscr.refresh()
+        key = stdscr.getch()
+
+        if key in (curses.KEY_UP, ord("k"), ord("K")):
+            idx = (idx - 1) % len(options)
+        elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
+            idx = (idx + 1) % len(options)
+        elif key == ord(" "):
+            val = options[idx].value
+            if val in selected_vals:
+                selected_vals.remove(val)
+            else:
+                selected_vals.add(val)
+        elif key in (ord("a"), ord("A")):
+            selected_vals = {o.value for o in options}
+        elif key in (ord("n"), ord("N")):
+            selected_vals.clear()
+        elif key in (curses.KEY_ENTER, 10, 13):
+            return [o.value for o in options if o.value in selected_vals]
+        elif key in (27, ord("q"), ord("Q")):
+            return None
+
+
+def select_multi_menu(
+    title: str,
+    options: Sequence[MenuOption],
+    subtitle: str = "",
+    banner_lines: Sequence[str] = (),
+    preselected: Sequence[str] | None = None,
+) -> list[str] | None:
+    if not options:
+        return []
+    if sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        try:
+            return curses.wrapper(_curses_multiselect, title, subtitle, options, banner_lines, preselected)
+        except curses.error:
+            pass
+
+    print(f"\n=== {title} ===")
+    if subtitle:
+        print(subtitle)
+    for b_line in banner_lines:
+        print(f"  {b_line}")
+    for i, opt in enumerate(options, start=1):
+        extra = f"  ({opt.detail})" if opt.detail else ""
+        print(f"  [{i}] {opt.label}{extra}")
+    raw = input("Enter comma-separated numbers to select (blank=all, q=cancel): ").strip()
+    if raw.lower() in ("q", "quit", "exit"):
+        return None
+    if not raw:
+        return [o.value for o in options]
+    chosen: list[str] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part.isdigit() and 1 <= int(part) <= len(options):
+            chosen.append(options[int(part) - 1].value)
+    return chosen
+
+
 def select_menu(
     title: str,
     options: Sequence[MenuOption],
@@ -1254,37 +1402,48 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
         detected = discover_trained_jepa_heads(CHECKPOINTS_DIR)
         detected_heads = [h for h in KNOWN_JEPA_HEADS if h in detected]
         if detected_heads:
-            banner = [
-                f"Detected trained JEPA heads in checkpoints/: {', '.join(detected_heads)}",
-                *[f"  - {h}: {paths[-1].relative_to(REPO_ROOT)}" for h, paths in detected.items()],
-            ]
-            default_heads = ",".join(detected_heads)
-            mode_opts = [
-                MenuOption(
-                    label=f"Use Auto-Detected Trained Heads ({default_heads})",
-                    value="auto",
-                    detail="Selects only JEPA heads that already have checkpoints on disk.",
-                ),
-                MenuOption(
-                    label="Override / Enter Custom Comma-Separated Heads...",
-                    value="custom",
-                    detail="Manually specify head subset.",
-                ),
-                MenuOption("← Back", "__back__"),
-            ]
-            mode = select_menu(
-                title="Stage 2: Auto-Select Trained JEPA Heads",
-                subtitle="Heads are discovered from `jepa_<head>.pt` and `mulbio_unified.pt` bundles.",
-                options=mode_opts,
-                banner_lines=banner,
+            # Build one toggleable option per unique (head, checkpoint_path) so
+            # multiple trained checkpoints for the same head can be chosen individually.
+            ckpt_options: list[MenuOption] = []
+            for h in detected_heads:
+                seen_paths: set[str] = set()
+                for p in detected[h]:
+                    rel = str(p.relative_to(REPO_ROOT))
+                    if rel in seen_paths:
+                        continue
+                    seen_paths.add(rel)
+                    mtime = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+                    size_mb = p.stat().st_size / (1024 * 1024)
+                    ckpt_options.append(
+                        MenuOption(
+                            label=f"{h:<8} | {rel}",
+                            value=f"{h}::{rel}",
+                            detail=f"Modified {mtime} | {size_mb:.1f} MB",
+                        )
+                    )
+
+            chosen = select_multi_menu(
+                title="Stage 2: Choose Which Trained JEPA Heads to Fuse",
+                subtitle="Toggle specific checkpoints (multiple checkpoints per head are supported).",
+                options=ckpt_options,
+                banner_lines=[
+                    f"Found {len(ckpt_options)} checkpoint(s) across {len(detected_heads)} head(s): {', '.join(detected_heads)}"
+                ],
+                preselected=[o.value for o in ckpt_options],
             )
-            if mode in (None, "__back__", "__refresh__"):
+            if chosen is None:
                 return None
-            if mode == "auto":
-                heads = detected_heads
-            else:
-                raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default=default_heads)
-                heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
+            if not chosen:
+                print("[INFO] No heads selected; cancelling Stage 2 submission.")
+                return None
+
+            # Preserve order while deduplicating head names for `--heads`
+            selected_heads = list(dict.fromkeys(item.split("::", 1)[0] for item in chosen))
+            selected_ckpts = [item.split("::", 1)[1] for item in chosen]
+            print("[STAGE 2] Selected head checkpoints:")
+            for c in selected_ckpts:
+                print(f"  - {c}")
+            heads = selected_heads
         else:
             print("[WARN] No trained JEPA checkpoints found under checkpoints/; falling back to manual entry.")
             raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default="im,gen,ehr_tab,ehr_txt")
