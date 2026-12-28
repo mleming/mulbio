@@ -162,4 +162,4 @@ cookies.txt
 *.7z
 
 # Temporary scripts directory
-tempscripts/
+tempscript/
