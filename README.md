@@ -68,15 +68,15 @@ chmod +x scripts/submit_job.py
 ./scripts/submit_job.py
 ```
 
-Key workflows available from the menu (or directly via `scripts/stage_pipeline.py`):
+Key workflows available from the menu (or directly via the `submit_job.py` stage flags):
 
 - **Dataset ETL (`1_download.py`, `2_preprocess.py`, `3_tensorize.py`):** Run individual stages or chained `2_preprocess -> 3_tensorize` with zero required CLI arguments across discovered cohorts in `datasets/`.
-- **Full End-to-End Smoke Test (`~50 MB disk | ~10–30 sec`):** Pools tiny/synthetic inputs through JEPA heads, Stage-2 fusion + continuous-time predictor, exports a unified `MulbioPipeline` bundle, runs the **`age + 0` identity check**, logs to MLflow, and writes `docs/mlflow_metrics.json` for GitHub Pages (`python3 scripts/stage_pipeline.py smoke`).
+- **Full End-to-End Smoke Test (`~50 MB disk | ~10–30 sec`):** Pools tiny/synthetic inputs through JEPA heads, Stage-2 fusion + continuous-time predictor, exports a unified `MulbioPipeline` bundle, runs the **`age + 0` identity check**, logs to MLflow, and writes the GitHub Pages stage artifacts (`python3 scripts/submit_job.py --run-smoke-e2e`).
 - **Stage-1 JEPA Heads (`trainer.py configs/*.json`):** Pretrain individual or pooled modality encoders (`im`, `ehr_tab`, `ehr_txt`, `gen`).
-- **Stage-2 Fusion & Predictor (`~200 MB–1 GB | ~5–30 min GPU`):** Train `SharedLatentSpace` / `ModalityFusionBlock` and the continuous-time predictor with selected heads (`python3 scripts/stage_pipeline.py fusion --heads im ehr_tab ehr_txt gen`).
-- **Stage-3 CVAE Decoders (`~500 MB–2 GB | ~15–60 min GPU`):** Train frozen-JEPA-conditioned output decoders for imaging, tabular, text, or genomic synthesis (`python3 scripts/stage_pipeline.py decoder --modality im`).
-- **Export & Verify (`export` / `verify`):** Package weights into a unified `.pt` bundle compatible with `mulbio.api.MulbioPipeline` and verify `age_out = age_in + 0` identity preservation (`python3 scripts/stage_pipeline.py verify --bundle checkpoints/smoke_mulbio_bundle.pt`).
-- **MLflow $\rightarrow$ GitHub Pages Export:** Dump recent MLflow experiments and metrics into `docs/mlflow_metrics.json` (`python3 scripts/stage_pipeline.py mlflow_export`).
+- **Stage-2 Fusion & Predictor (`~200 MB–1 GB | ~5–30 min GPU`):** Train `SharedLatentSpace` / `ModalityFusionBlock` and the continuous-time predictor with selected heads (`python3 scripts/submit_job.py --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.pt`).
+- **Stage-3 CVAE Decoders (`~500 MB–2 GB | ~15–60 min GPU`):** Train frozen-JEPA-conditioned output decoders for imaging, tabular, text, or genomic synthesis (`python3 scripts/submit_job.py --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im`).
+- **Export & Verify:** `--run-smoke-e2e` packages weights into a unified `.pt` bundle compatible with `mulbio.api.MulbioPipeline` and verifies `age_out = age_in + 0` identity preservation (`checkpoints/smoke_e2e/mulbio_unified.pt`).
+- **GitHub Pages stage artifacts:** Render per-stage metrics and figures into `web/data/` (`python3 scripts/build_pages_assets.py`). See [Deploying the Interactive Website](#deploying-the-interactive-website-githubio--google-cloud-run-services).
 
 ## Viewers & Inspection
 
@@ -84,7 +84,7 @@ Inspect preprocessed or generated artifacts locally with standard viewers or the
 
 - **3D Neuroimaging (`.nii.gz`):** Open canonical RAS+ volumes in `datasets/<cohort>/2_preprocessed/<sid>/im/brain/` or rolled-out NIfTI outputs from `mulbio --input ... --age ... --out-age ...` with **FSLeyes**, **ITK-SNAP**, **3D Slicer**, or any browser NIfTI viewer.
 - **Chest Radiographs (`.dcm` / `.jpg`):** Inspect Tier-2 scans and CheXpert sidecar JSONs under `datasets/mimic_iv/2_preprocessed/<sid>/im/chest/`.
-- **Timelines & MLflow Metrics:** Each subject folder includes a human-readable `subject_timeline.json`; training runs log locally to `mlflow` and export static summaries to `docs/mlflow_metrics.json` for viewing on GitHub Pages (`https://mleming.github.io/mulbio/`).
+- **Timelines & MLflow Metrics:** Each subject folder includes a human-readable `subject_timeline.json`; training runs log to `mlflow`, and `scripts/build_pages_assets.py` renders per-stage metrics and figures into `web/data/` for viewing on GitHub Pages (`https://mleming.github.io/mulbio/`).
 
 ## Installation & Downloading Pretrained Models
 
@@ -110,8 +110,7 @@ from mulbio import load_pretrained
 
 genomic_jepa = load_pretrained("mulbio-genomic-jepa-base", device="cpu")
 imaging_jepa = load_pretrained("mulbio-imaging-jepa-base", device="cpu")
-ehr_txt_jepa = load_pretrained("mulbio-ehr-text-jepa-base", device="cpu")
-ehr_tab_jepa = load_pretrained("mulbio-ehr-tab-jepa-base", device="cpu")
+ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base", device="cpu")  # shared by ehr_tab and ehr_txt
 shared_space = load_pretrained("mulbio-shared-latent-v1", device="cpu")
 survival     = load_pretrained("mulbio-survival-head-v1", device="cpu")
 ```
@@ -148,9 +147,22 @@ Because unimodal corpora rarely contain all four modalities at once, large unimo
 
 ## Deploying the Interactive Website (`github.io`) & Google Cloud Run Services
 
-1. **Enable GitHub Pages:** In your GitHub repo, open **Settings** $\rightarrow$ **Pages**, set **Source** to **GitHub Actions**. Every push to `main` triggers `.github/workflows/pages.yml`, deploying:
-   * Interactive project portal & live model sandbox at `https://mleming.github.io/mulbio/`
-   * Auto-generated Python API reference (built from function type annotations via `mkdocstrings`) at `https://mleming.github.io/mulbio/docs/`
+1. **Enable GitHub Pages:** In your GitHub repo, open **Settings** $\rightarrow$ **Pages**, set **Source** to **GitHub Actions**. Add `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` under **Settings** $\rightarrow$ **Secrets and variables** $\rightarrow$ **Actions**. Pushes to `main` that touch `web/`, `src/`, `docs/`, `mkdocs.yml` or the build scripts trigger `.github/workflows/publish-pages.yaml`, deploying:
+   * Project portal at `https://mleming.github.io/mulbio/`
+   * Per-stage metrics, figures and the sanitized MLflow leaderboard at `https://mleming.github.io/mulbio/experiments/`
+   * Auto-generated Python API reference (via `mkdocstrings`) at `https://mleming.github.io/mulbio/api/`
+
+   The site renders from artifacts committed under `web/data/` (written by `scripts/build_pages_assets.py`), so it always shows real content; live MLflow runs are layered on at deploy time by `scripts/export_mlflow_public.py` and the dashboard reports their absence rather than substituting placeholder numbers. Refresh and publish with:
+
+   ```bash
+   python3 scripts/build_pages_assets.py            # regenerate web/data/ stage metrics + figures
+   git add web/data && git commit -m "Refresh Pages stage artifacts"
+   git push origin main                             # the push triggers the deploy
+
+   gh workflow run publish-pages.yaml --ref main    # or redeploy without a commit (re-pulls MLflow)
+   gh api repos/mleming/mulbio/dispatches \
+     -f event_type=mlflow-run-completed             # or trigger from a training box when a run finishes
+   ```
 
 2. **Deploy the Inference Backend to Google Cloud Run:**
 

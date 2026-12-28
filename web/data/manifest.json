@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-28T21:45:32Z",
+  "provenance": {
+    "source": "synthetic_smoke",
+    "source_label": "Synthetic smoke run (randomly generated inputs)",
+    "git_commit": "1b22bb4",
+    "git_dirty": true,
+    "generated_at": "2026-12-28T21:45:32Z",
+    "seed": 42,
+    "device": "cpu",
+    "torch_version": "2.16.0+cu132",
+    "mulbio_version": "0.1.0",
+    "tier3_cohorts": {}
+  },
+  "stages": [
+    {
+      "id": "stage1_jepa",
+      "title": "Stage 1 \u2014 Modality JEPA pretraining",
+      "summary": "Four modality trunks pretrained by masked latent prediction against a stop-gradient EMA target encoder, with a VICReg variance floor to prevent collapse.",
+      "metrics_path": "stages/stage1_jepa/metrics.json",
+      "headline": [
+        {
+          "label": "im final loss",
+          "value": 0.396575
+        },
+        {
+          "label": "gen final loss",
+          "value": 0.509644
+        },
+        {
+          "label": "R\u00b2 vs EMA target",
+          "value": 0.039807
+        }
+      ],
+      "figures": [
+        {
+          "path": "stages/stage1_jepa/jepa_losses.png",
+          "title": "JEPA head pretraining loss",
+          "caption": "Masked latent-prediction loss per modality trunk against its stop-gradient EMA target encoder. Log y-axis.",
+          "width": 1204,
+          "height": 504
+        },
+        {
+          "path": "stages/stage1_jepa/latent_prediction.png",
+          "title": "Predicted vs EMA-target latents",
+          "caption": "JEPA predicts in representation space, not pixel space: the predictor output at masked patch positions is compared against the stop-gradient EMA target encoder.",
+          "width": 1484,
+          "height": 490
+        },
+        {
+          "path": "stages/stage1_jepa/modality_inputs.png",
+          "title": "Trunk inputs and masking",
+          "caption": "The context/target split each trunk sees: a masked genomic window set, an EHR trajectory split at the forecast horizon, and the 3D patch grid with target patches held out.",
+          "width": 1484,
+          "height": 476
+        }
+      ]
+    },
+    {
+      "id": "stage2_fusion",
+      "title": "Stage 2 \u2014 Shared latent space and rollout",
+      "summary": "Projection adapters align each trunk onto the common patient manifold Z, where a continuous-time predictor rolls the latent forward and a Mahalanobis check verifies it stays on-manifold.",
+      "metrics_path": "stages/stage2_fusion/metrics.json",
+      "headline": [
+        {
+          "label": "fusion loss",
+          "value": 1.2e-05
+        },
+        {
+          "label": "modalities",
+          "value": 4
+        },
+        {
+          "label": "D_M at \u0394t=0",
+          "value": 6.628111
+        }
+      ],
+      "figures": [
+        {
+          "path": "stages/stage2_fusion/latent_projection.png",
+          "title": "Graceful missing-modality projection",
+          "caption": "PCA of the fused patient latent for every modality subset. Patients with any subset of 1 to 4 modalities map into the same manifold; the bar panel shows how far each subset lands from the full-modality latent.",
+          "width": 1484,
+          "height": 532
+        },
+        {
+          "path": "stages/stage2_fusion/rollout_drift.png",
+          "title": "Rollout drift and reality check",
+          "caption": "Mahalanobis distance of the rolled-out latent from the fitted training manifold, against rollout horizon, with the in-distribution threshold marked.",
+          "width": 1484,
+          "height": 490
+        }
+      ]
+    },
+    {
+      "id": "stage3_decoders",
+      "title": "Stage 3 \u2014 Conditioned decoders",
+      "summary": "Frozen-JEPA-conditioned CVAE decoders translate points in Z back into a target modality, verified by the age + 0 identity check.",
+      "metrics_path": "stages/stage3_decoders/metrics.json",
+      "headline": [
+        {
+          "label": "ELBO",
+          "value": 0.031868
+        },
+        {
+          "label": "age+0 voxel MSE",
+          "value": 8.581520887673832e-06
+        },
+        {
+          "label": "recon MSE",
+          "value": 0.006015
+        }
+      ],
+      "figures": [
+        {
+          "path": "stages/stage3_decoders/age_identity.png",
+          "title": "age + 0 identity preservation",
+          "caption": "Decoding the latent before and after a zero-length continuous-time rollout, at fixed nuisance u. A correct world model leaves the volume unchanged.",
+          "width": 1484,
+          "height": 462
+        },
+        {
+          "path": "stages/stage3_decoders/decoder_reconstruction.png",
+          "title": "Conditioned decoder reconstruction",
+          "caption": "Mid-plane slices of the synthetic phantom, its CVAE reconstruction conditioned on the frozen shared latent, and the absolute error.",
+          "width": 1176,
+          "height": 616
+        }
+      ]
+    }
+  ],
+  "runs_feed": {
+    "path": "runs.json",
+    "note": "Written at deploy time by scripts/export_mlflow_public.py; absent when the MLflow server is unreachable."
+  }
+}

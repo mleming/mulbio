@@ -152,6 +152,26 @@
       <span id="mobileRunSummary" class="font-mono tabular-nums"></span>
     </div>
 
+    <!-- SECTION 0: Committed Pipeline Stage Artifacts (web/data/manifest.json) -->
+    <section id="stagesSection" class="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Pipeline Stages
+          </h2>
+          <span id="stageProvenanceBadge" class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            loading manifest…
+          </span>
+        </div>
+        <span class="text-[11px] text-slate-500 dark:text-slate-400">
+          Rendered by <code class="font-mono">scripts/build_pages_assets.py</code> and committed to the repository
+        </span>
+      </div>
+      <div id="stagesBody" class="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+        <!-- Populated from ../data/manifest.json -->
+      </div>
+    </section>
+
     <!-- SECTION 1: Interactive Multi-Run Step Curve Viewer -->
     <section class="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <!-- Curve Toolbar -->
@@ -333,7 +353,7 @@
       // Application State
       const state = {
         payload: null,
-        sourceMode: 'loading', // 'live' | 'demo' | 'local'
+        sourceMode: 'loading', // 'live' | 'unavailable' | 'local'
         sourceFilename: 'runs.json',
         activeExpIndex: 0,
         activeCurveKey: null,
@@ -369,351 +389,6 @@
           pts.push({ step: i * stepStride, value: Number(val.toFixed(6)) });
         }
         return pts;
-      }
-
-      function buildDemoPayload() {
-        return {
-          generated_at: '2026-12-25 18:30:00 UTC',
-          experiments: [
-            {
-              experiment_name: 'mulbio-pretrain',
-              run_count: 5,
-              runs: [
-                {
-                  run_id: 'a84f91c2',
-                  run_name: 'quad-jepa-vit3d-large-vicreg',
-                  started_at: '2026-12-24 14:10 UTC',
-                  duration_min: 412.6,
-                  params: {
-                    model_arch: 'QuadJEPA-Large',
-                    modalities: 'im,ehr_txt,ehr_tab,gen',
-                    embed_dim: '768',
-                    jepa_ema: '0.996',
-                    lr: '3e-4',
-                    batch_size: '128',
-                    epochs: '100',
-                    predictor_depth: '6'
-                  },
-                  metrics: {
-                    train_loss: 0.14821,
-                    val_vicreg_loss: 0.16204,
-                    val_latent_mse: 0.03142
-                  },
-                  tags: { 'git.commit': 'e4b19a7c2d10' },
-                  curves: {
-                    train_loss: generateCurve(30, 500, 1.42, 0.145, 3.8, 0.048, 11),
-                    val_vicreg_loss: generateCurve(30, 500, 1.51, 0.160, 3.4, 0.055, 29)
-                  }
-                },
-                {
-                  run_id: '7c31d09e',
-                  run_name: 'quad-jepa-base-z512-ema998',
-                  started_at: '2026-12-23 09:45 UTC',
-                  duration_min: 268.4,
-                  params: {
-                    model_arch: 'QuadJEPA-Base',
-                    modalities: 'im,ehr_txt,ehr_tab,gen',
-                    embed_dim: '512',
-                    jepa_ema: '0.998',
-                    lr: '5e-4',
-                    batch_size: '256',
-                    epochs: '100',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    train_loss: 0.17105,
-                    val_vicreg_loss: 0.18490,
-                    val_latent_mse: 0.03688
-                  },
-                  tags: { 'git.commit': '91c03f8b4a11' },
-                  curves: {
-                    train_loss: generateCurve(30, 500, 1.49, 0.169, 3.3, 0.052, 43),
-                    val_vicreg_loss: generateCurve(30, 500, 1.58, 0.183, 3.1, 0.060, 67)
-                  }
-                },
-                {
-                  run_id: '5f19b2a4',
-                  run_name: 'trimodal-clin-jepa-no-wgs',
-                  started_at: '2026-12-21 20:15 UTC',
-                  duration_min: 194.2,
-                  params: {
-                    model_arch: 'TriJEPA-Base',
-                    modalities: 'im,ehr_txt,ehr_tab',
-                    embed_dim: '512',
-                    jepa_ema: '0.996',
-                    lr: '5e-4',
-                    batch_size: '256',
-                    epochs: '80',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    train_loss: 0.19430,
-                    val_vicreg_loss: 0.21180,
-                    val_latent_mse: 0.04415
-                  },
-                  tags: { 'git.commit': '62d7a901bc4e' },
-                  curves: {
-                    train_loss: generateCurve(30, 500, 1.55, 0.192, 3.0, 0.058, 97),
-                    val_vicreg_loss: generateCurve(30, 500, 1.62, 0.210, 2.8, 0.064, 105)
-                  }
-                },
-                {
-                  run_id: '2d08e771',
-                  run_name: 'imaging-jepa-3dvit-adni-oasis',
-                  started_at: '2026-12-19 16:02 UTC',
-                  duration_min: 152.0,
-                  params: {
-                    model_arch: 'ImagingJEPA-ViT3D',
-                    modalities: 'im',
-                    embed_dim: '512',
-                    jepa_ema: '0.995',
-                    lr: '2e-4',
-                    batch_size: '64',
-                    epochs: '60',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    train_loss: 0.21890,
-                    val_vicreg_loss: 0.23912,
-                    val_latent_mse: 0.05120
-                  },
-                  tags: { 'git.commit': '3b18c440ef09' },
-                  curves: {
-                    train_loss: generateCurve(30, 500, 1.60, 0.216, 2.7, 0.065, 131),
-                    val_vicreg_loss: generateCurve(30, 500, 1.68, 0.238, 2.5, 0.070, 149)
-                  }
-                },
-                {
-                  run_id: 'c9014e3a',
-                  run_name: 'genomic-jepa-1000g-zarr-set',
-                  started_at: '2026-12-18 11:20 UTC',
-                  duration_min: 118.5,
-                  params: {
-                    model_arch: 'GenomicJEPA-SetTx',
-                    modalities: 'gen',
-                    embed_dim: '384',
-                    jepa_ema: '0.992',
-                    lr: '1e-3',
-                    batch_size: '512',
-                    epochs: '50',
-                    predictor_depth: '3'
-                  },
-                  metrics: {
-                    train_loss: 0.25640,
-                    val_vicreg_loss: 0.27805,
-                    val_latent_mse: 0.06290
-                  },
-                  tags: { 'git.commit': '19fa08d2e771' },
-                  curves: {
-                    train_loss: generateCurve(30, 500, 1.72, 0.254, 2.5, 0.074, 181),
-                    val_vicreg_loss: generateCurve(30, 500, 1.80, 0.276, 2.3, 0.082, 211)
-                  }
-                }
-              ]
-            },
-            {
-              experiment_name: 'mulbio-longitudinal-outcomes',
-              run_count: 4,
-              runs: [
-                {
-                  run_id: 'f31b80d4',
-                  run_name: 'z-rollout-fourier-dt-survival-4mod',
-                  started_at: '2026-12-25 10:12 UTC',
-                  duration_min: 94.8,
-                  params: {
-                    model_arch: 'LatentWorldRollout-v2',
-                    modalities: 'im,ehr_txt,ehr_tab,gen',
-                    embed_dim: '768',
-                    jepa_ema: '0.996',
-                    lr: '1e-4',
-                    batch_size: '128',
-                    epochs: '40',
-                    predictor_depth: '6'
-                  },
-                  metrics: {
-                    c_index: 0.8642,
-                    brier_score: 0.0984,
-                    val_latent_mse: 0.0291,
-                    train_loss: 0.2145
-                  },
-                  tags: { 'git.commit': 'e4b19a7c2d10' },
-                  curves: {
-                    c_index: generateCurve(30, 200, 0.56, 0.866, 3.6, 0.018, 307),
-                    train_loss: generateCurve(30, 200, 0.98, 0.212, 3.4, 0.032, 313)
-                  }
-                },
-                {
-                  run_id: 'b72a49c0',
-                  run_name: 'z-rollout-ehr-im-bridge-mimic-adni',
-                  started_at: '2026-12-24 03:40 UTC',
-                  duration_min: 81.3,
-                  params: {
-                    model_arch: 'LatentWorldRollout-v2',
-                    modalities: 'im,ehr_txt,ehr_tab',
-                    embed_dim: '512',
-                    jepa_ema: '0.996',
-                    lr: '2e-4',
-                    batch_size: '128',
-                    epochs: '40',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    c_index: 0.8395,
-                    brier_score: 0.1128,
-                    val_latent_mse: 0.0357,
-                    train_loss: 0.2490
-                  },
-                  tags: { 'git.commit': '91c03f8b4a11' },
-                  curves: {
-                    c_index: generateCurve(30, 200, 0.55, 0.841, 3.2, 0.020, 401),
-                    train_loss: generateCurve(30, 200, 1.04, 0.248, 3.1, 0.035, 419)
-                  }
-                },
-                {
-                  run_id: '89e12d55',
-                  run_name: 'ehr-tab-jepa-mimic-icu-mortality',
-                  started_at: '2026-12-22 17:55 UTC',
-                  duration_min: 63.7,
-                  params: {
-                    model_arch: 'EHRTabularJEPA-Surv',
-                    modalities: 'ehr_tab,ehr_txt',
-                    embed_dim: '512',
-                    jepa_ema: '0.995',
-                    lr: '3e-4',
-                    batch_size: '256',
-                    epochs: '35',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    c_index: 0.8112,
-                    brier_score: 0.1264,
-                    val_latent_mse: 0.0439,
-                    train_loss: 0.2874
-                  },
-                  tags: { 'git.commit': '62d7a901bc4e' },
-                  curves: {
-                    c_index: generateCurve(30, 200, 0.53, 0.813, 2.9, 0.022, 503),
-                    train_loss: generateCurve(30, 200, 1.12, 0.285, 2.9, 0.038, 521)
-                  }
-                },
-                {
-                  run_id: '44a09f1e',
-                  run_name: 'unimodal-tab-cox-baseline',
-                  started_at: '2026-12-20 12:05 UTC',
-                  duration_min: 29.5,
-                  params: {
-                    model_arch: 'EHRTabularJEPA-LinearSurv',
-                    modalities: 'ehr_tab',
-                    embed_dim: '256',
-                    jepa_ema: '0.990',
-                    lr: '5e-4',
-                    batch_size: '512',
-                    epochs: '30',
-                    predictor_depth: '2'
-                  },
-                  metrics: {
-                    c_index: 0.7684,
-                    brier_score: 0.1492,
-                    val_latent_mse: 0.0588,
-                    train_loss: 0.3410
-                  },
-                  tags: { 'git.commit': '19fa08d2e771' },
-                  curves: {
-                    c_index: generateCurve(30, 200, 0.51, 0.770, 2.6, 0.025, 607),
-                    train_loss: generateCurve(30, 200, 1.25, 0.339, 2.5, 0.042, 619)
-                  }
-                }
-              ]
-            },
-            {
-              experiment_name: 'mulbio-crossmodal-synth',
-              run_count: 3,
-              runs: [
-                {
-                  run_id: 'd19c73b8',
-                  run_name: 'z-to-mri3d-flow-conditioned-gen-ehr',
-                  started_at: '2026-12-25 06:20 UTC',
-                  duration_min: 318.9,
-                  params: {
-                    model_arch: 'CrossModalFlowDecoder-L',
-                    modalities: 'im,ehr_txt,ehr_tab,gen',
-                    embed_dim: '768',
-                    jepa_ema: '0.996',
-                    lr: '2e-4',
-                    batch_size: '64',
-                    epochs: '75',
-                    predictor_depth: '6'
-                  },
-                  metrics: {
-                    synth_ssim: 0.8914,
-                    synth_r2: 0.8240,
-                    val_latent_mse: 0.0278,
-                    train_loss: 0.1632
-                  },
-                  tags: { 'git.commit': 'e4b19a7c2d10' },
-                  curves: {
-                    train_loss: generateCurve(30, 300, 1.18, 0.161, 3.5, 0.036, 701),
-                    val_vicreg_loss: generateCurve(30, 300, 1.24, 0.179, 3.3, 0.041, 733)
-                  }
-                },
-                {
-                  run_id: '9a52e01c',
-                  run_name: 'cxr-from-radnote-ehr-translator',
-                  started_at: '2026-12-23 22:10 UTC',
-                  duration_min: 224.0,
-                  params: {
-                    model_arch: 'CrossModalFlowDecoder-B',
-                    modalities: 'im,ehr_txt,ehr_tab',
-                    embed_dim: '512',
-                    jepa_ema: '0.996',
-                    lr: '3e-4',
-                    batch_size: '128',
-                    epochs: '60',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    synth_ssim: 0.8580,
-                    synth_r2: 0.7895,
-                    val_latent_mse: 0.0349,
-                    train_loss: 0.1984
-                  },
-                  tags: { 'git.commit': '91c03f8b4a11' },
-                  curves: {
-                    train_loss: generateCurve(30, 300, 1.27, 0.196, 3.1, 0.042, 809),
-                    val_vicreg_loss: generateCurve(30, 300, 1.35, 0.214, 2.9, 0.047, 827)
-                  }
-                },
-                {
-                  run_id: '60f41b29',
-                  run_name: 'ehr-trajectory-synth-from-gen-im',
-                  started_at: '2026-12-21 08:00 UTC',
-                  duration_min: 145.6,
-                  params: {
-                    model_arch: 'LatentTabSynthesizer',
-                    modalities: 'im,ehr_tab,gen',
-                    embed_dim: '512',
-                    jepa_ema: '0.995',
-                    lr: '4e-4',
-                    batch_size: '128',
-                    epochs: '50',
-                    predictor_depth: '4'
-                  },
-                  metrics: {
-                    synth_ssim: 0.8125,
-                    synth_r2: 0.7612,
-                    val_latent_mse: 0.0421,
-                    train_loss: 0.2318
-                  },
-                  tags: { 'git.commit': '62d7a901bc4e' },
-                  curves: {
-                    train_loss: generateCurve(30, 300, 1.34, 0.230, 2.8, 0.048, 907),
-                    val_vicreg_loss: generateCurve(30, 300, 1.41, 0.249, 2.7, 0.053, 919)
-                  }
-                }
-              ]
-            }
-          ]
-        };
       }
 
       // -----------------------------------------------------------------------
@@ -1257,7 +932,7 @@
         } else {
           badge.className = 'inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-300';
           dot.className = 'h-1.5 w-1.5 rounded-full bg-amber-500';
-          text.textContent = 'Demo Data (runs.json not found)';
+          text.textContent = 'No published MLflow runs';
         }
 
         const genAt = state.payload?.generated_at || '—';
@@ -1614,13 +1289,14 @@
 
       async function fetchRemoteRuns() {
         try {
-          const resp = await fetch('./runs.json', { cache: 'no-store' });
+          const resp = await fetch('../data/runs.json', { cache: 'no-store' });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const json = await resp.json();
           ingestPayload(json, 'live', 'runs.json');
         } catch (_err) {
-          // Graceful fallback to realistic MulBio demo dataset when runs.json is absent
-          ingestPayload(buildDemoPayload(), 'demo', 'demo');
+          // No placeholder data: an empty feed is reported as empty. The committed stage
+          // artifacts above are the page's source of truth when MLflow is unreachable.
+          ingestPayload({ generated_at: null, experiments: [] }, 'unavailable', 'runs.json');
         }
       }
 
@@ -1826,9 +1502,92 @@
         });
       }
 
+      // -----------------------------------------------------------------------
+      // 8. Committed Stage Artifacts (`../data/manifest.json`)
+      // -----------------------------------------------------------------------
+      function formatHeadline(val) {
+        if (typeof val === 'number' && Number.isInteger(val)) return String(val);
+        if (typeof val !== 'number') return String(val);
+        return formatNumber(val);
+      }
+
+      function renderStageProvenance(manifest) {
+        const badge = document.getElementById('stageProvenanceBadge');
+        if (!manifest) {
+          badge.textContent = 'manifest.json not found';
+          badge.className = 'inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-300';
+          return;
+        }
+        const p = manifest.provenance || {};
+        badge.textContent = [p.source, p.git_commit ? `@${p.git_commit}` : '', p.generated_at]
+          .filter(Boolean)
+          .join(' · ');
+        badge.title = p.source_label || '';
+      }
+
+      function renderStages(manifest) {
+        const body = document.getElementById('stagesBody');
+        renderStageProvenance(manifest);
+
+        if (!manifest || !Array.isArray(manifest.stages) || manifest.stages.length === 0) {
+          body.innerHTML = `
+            <div class="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p class="font-medium text-slate-700 dark:text-slate-300">No stage artifacts published.</p>
+              <p class="mt-1.5">Run <code class="font-mono">python3 scripts/build_pages_assets.py</code> and commit <code class="font-mono">web/data/</code>.</p>
+            </div>`;
+          return;
+        }
+
+        body.innerHTML = manifest.stages.map((stage) => {
+          const chips = (stage.headline || []).map((h) => `
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950/60">
+              <div class="text-[10px] uppercase tracking-wide text-slate-500 dark:text-slate-400">${escapeHtml(h.label)}</div>
+              <div class="font-mono tabular-nums text-sm font-semibold text-slate-800 dark:text-slate-100">${escapeHtml(formatHeadline(h.value))}</div>
+            </div>`).join('');
+
+          const figures = (stage.figures || []).map((f) => `
+            <figure class="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950/40">
+              <a href="../data/${encodeURI(f.path)}" target="_blank" rel="noopener" title="Open full size">
+                <img src="../data/${encodeURI(f.path)}" alt="${escapeHtml(f.title || '')}" loading="lazy"
+                     width="${Number(f.width) || ''}" height="${Number(f.height) || ''}"
+                     class="block w-full bg-white transition hover:opacity-95" />
+              </a>
+              <figcaption class="border-t border-slate-200/80 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                <span class="font-medium text-slate-800 dark:text-slate-200">${escapeHtml(f.title || '')}</span>
+                ${f.caption ? ` — ${escapeHtml(f.caption)}` : ''}
+              </figcaption>
+            </figure>`).join('');
+
+          return `
+            <article class="px-4 py-5">
+              <div class="flex flex-wrap items-start justify-between gap-4">
+                <div class="min-w-[260px] flex-1">
+                  <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100">${escapeHtml(stage.title || stage.id)}</h3>
+                  <p class="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">${escapeHtml(stage.summary || '')}</p>
+                  <a href="../data/${encodeURI(stage.metrics_path || '')}" target="_blank" rel="noopener"
+                     class="mt-1.5 inline-block font-mono text-[10px] text-brand-600 hover:underline dark:text-brand-300">${escapeHtml(stage.metrics_path || '')}</a>
+                </div>
+                <div class="flex flex-wrap gap-2">${chips}</div>
+              </div>
+              <div class="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2">${figures}</div>
+            </article>`;
+        }).join('');
+      }
+
+      async function fetchStages() {
+        try {
+          const resp = await fetch('../data/manifest.json', { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          renderStages(await resp.json());
+        } catch (_err) {
+          renderStages(null);
+        }
+      }
+
       // Boot Dashboard on Window Load
       window.addEventListener('load', () => {
         bindEvents();
+        fetchStages();
         fetchRemoteRuns();
       });
     })();

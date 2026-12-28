@@ -1,0 +1,56 @@
+{
+  "stage_id": "stage3_decoders",
+  "provenance": {
+    "source": "synthetic_smoke",
+    "source_label": "Synthetic smoke run (randomly generated inputs)",
+    "git_commit": "1b22bb4",
+    "git_dirty": true,
+    "generated_at": "2026-12-28T21:45:32Z",
+    "seed": 42,
+    "device": "cpu",
+    "torch_version": "2.16.0+cu132",
+    "mulbio_version": "0.1.0",
+    "tier3_cohorts": {}
+  },
+  "elbo_loss": 0.031868,
+  "loss_curve": [
+    0.378462,
+    0.282061,
+    0.193994,
+    0.133664,
+    0.102111,
+    0.083923,
+    0.071895,
+    0.063933,
+    0.058763,
+    0.055147,
+    0.051932,
+    0.049091,
+    0.047414,
+    0.044655,
+    0.042617,
+    0.040412,
+    0.03886,
+    0.037777,
+    0.036026,
+    0.034646,
+    0.033329,
+    0.032723,
+    0.032315,
+    0.031868
+  ],
+  "age_identity": {
+    "latent_max_abs_delta": 0.12892669439315796,
+    "voxel_mse": 8.581520887673832e-06,
+    "voxel_mse_tolerance": 0.0001,
+    "within_tolerance": true,
+    "note": "rollout_trajectory is normalize(z + f(z, dt)) and does not scale f by dt, so f(z, 0) = 0 is learned rather than structural; this residual is what the smoke-scale anchor achieves, not an exact invariant."
+  },
+  "reconstruction_mse": 0.006015,
+  "config": {
+    "epochs": 24,
+    "latent_dim": 64,
+    "base_grid": 32,
+    "nuisance_dim": 16
+  }
+}

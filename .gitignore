@@ -78,7 +78,7 @@ nohup.out
 mlflow.db*
 mlruns/
 mlartifacts/
-/web/experiments/runs.json
+/web/data/runs.json
 /web/api/
 
 # ==============================================================================

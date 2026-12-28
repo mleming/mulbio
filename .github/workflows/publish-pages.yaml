@@ -1,23 +1,24 @@
-# .github/workflows/publish-pages.yml
-name: Build Docs & MLflow Leaderboard to GitHub Pages
+# .github/workflows/publish-pages.yaml
+name: Build Docs & Stage Metrics to GitHub Pages
 
 on:
-  schedule:
-    - cron: "0 */6 * * *"
   workflow_dispatch:
+  # Fired by a training box when a long run finishes:
+  #   gh api repos/mleming/mulbio/dispatches -f event_type=mlflow-run-completed
   repository_dispatch:
     types: [mlflow-run-completed]
   push:
     branches: [main]
     paths:
       - "web/**"
+      - "docs/**"
       - "src/**"
-      - "mulbio/**"
-      - "data/**/*.py"
+      - "datasets/**/*.py"
       - "scripts/export_mlflow_public.py"
+      - "scripts/build_pages_assets.py"
       - "pyproject.toml"
       - "mkdocs.yml"
-      - ".github/workflows/publish-pages.yml"
+      - ".github/workflows/publish-pages.yaml"
 
 permissions:
   contents: read
@@ -40,59 +41,42 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Install package, doc builder, and lightweight MLflow client
         run: |
           python -m pip install --upgrade pip
-          # CPU-only torch wheel avoids 2.5 GB CUDA download while letting modules import cleanly for autodoc
+          # CPU-only torch wheel avoids a 2.5 GB CUDA download while letting modules import for autodoc
           pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
-          pip install --no-cache-dir "mlflow-skinny>=2.20,<3.0" pdoc numpy nibabel
-          if [ -f pyproject.toml ]; then
-            pip install --no-cache-dir --no-deps -e . || true
-          fi
+          pip install --no-cache-dir "mlflow-skinny>=2.20,<3.0" numpy nibabel
+          pip install --no-cache-dir --no-deps -e .
 
-      - name: Build Python API Reference into web/api
+      - name: Verify committed stage assets
+        # web/data/stages/** is committed, so the site always has real content. This fails
+        # loudly if a commit references a figure that was never generated.
+        run: python3 scripts/build_pages_assets.py --validate-only
+
+      - name: Build Python API reference into web/api
         run: |
           export PYTHONPATH="${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}/src:${PYTHONPATH:-}"
           mkdir -p web/api
-
-          # If using MkDocs, build MkDocs into web/api; otherwise auto-discover Python packages for pdoc
-          if [ -f mkdocs.yml ]; then
-            pip install --no-cache-dir mkdocs mkdocs-material "mkdocstrings[python]"
-            mkdocs build -d web/api
-          else
-            MODULES=""
-            if [ -d "src/mulbio" ] || [ -d "mulbio" ]; then
-              MODULES="${MODULES} mulbio"
-            fi
-            if [ -f "data/utils.py" ]; then
-              # Ensure data/ is importable as a namespace/package for pdoc
-              touch data/__init__.py
-              MODULES="${MODULES} data"
-            fi
-            echo "Building pdoc API docs for:${MODULES}"
-            pdoc ${MODULES} -o web/api --no-show-source
-          fi
-
-          # Fail loudly in CI if API docs didn't actually populate
+          pip install --no-cache-dir mkdocs mkdocs-material "mkdocstrings[python]"
+          mkdocs build -d web/api
           test -f web/api/index.html
 
       - name: Export sanitized runs from Cloud Run MLflow
+        # Best-effort enrichment: the dashboard reports "no published runs" when this is
+        # absent rather than falling back to placeholder numbers.
         env:
           MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
           MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
           MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
-        run: |
-          if [ -n "${MLFLOW_TRACKING_URI:-}" ]; then
-            python3 scripts/export_mlflow_public.py
-          else
-            echo "MLFLOW_TRACKING_URI secret not set; keeping fallback UI state."
-          fi
+        run: python3 scripts/export_mlflow_public.py --allow-empty
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload unified site artifact (landing + experiments + api)
+      - name: Upload unified site artifact (landing + stages + experiments + api)
         uses: actions/upload-pages-artifact@v3
         with:
           path: "web"
