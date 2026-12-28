@@ -155,6 +155,7 @@ Because unimodal corpora rarely contain all four modalities at once, large unimo
    The site renders from artifacts committed under `web/data/` (written by `scripts/build_pages_assets.py`), so it always shows real content; live MLflow runs are layered on at deploy time by `scripts/export_mlflow_public.py` and the dashboard reports their absence rather than substituting placeholder numbers. Refresh and publish with:
 
    ```bash
+   pip install -e ".[pages]"                        # once: adds matplotlib for rendering
    python3 scripts/build_pages_assets.py            # regenerate web/data/ stage metrics + figures
    git add web/data && git commit -m "Refresh Pages stage artifacts"
    git push origin main                             # the push triggers the deploy

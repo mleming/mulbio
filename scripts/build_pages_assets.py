@@ -15,6 +15,9 @@ Every artifact carries provenance -- source kind, git commit, seed, timestamp --
 in `manifest.json`, in each `metrics.json`, and drawn into the footer of each
 figure so it survives being screenshotted out of context.
 
+Rendering needs matplotlib and the model stack (`pip install -e ".[pages]"`);
+`--validate-only` needs only the standard library.
+
 Usage:
     python3 scripts/build_pages_assets.py
     python3 scripts/build_pages_assets.py --out web/data --epochs 8 --seed 42
@@ -36,23 +39,29 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import matplotlib  # noqa: E402
+# The render stack is optional at import time. `--validate-only` needs nothing but the
+# standard library, so the Pages deploy job can gate on it without installing
+# matplotlib; rendering checks for these and reports what is missing.
+_RENDER_IMPORT_ERROR: ImportError | None = None
+try:
+    import matplotlib  # noqa: E402
 
-# `matplotlib.use` must run before pyplot is imported, so the rest of the imports
-# below are deliberately deferred past it.
-matplotlib.use("Agg")
+    # `matplotlib.use` must run before pyplot is imported.
+    matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-import torch  # noqa: E402
-import torch.nn.functional as F  # noqa: E402
+    import matplotlib.pyplot as plt  # noqa: E402
+    import numpy as np  # noqa: E402
+    import torch  # noqa: E402
+    import torch.nn.functional as F  # noqa: E402
 
-from mulbio.models.cvae_decoders import ImagingLatentCVAE  # noqa: E402
-from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
-from mulbio.models.fusion import ModalityFusionBlock  # noqa: E402
-from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
-from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
-from mulbio.models.latent_space import SharedLatentSpace  # noqa: E402
+    from mulbio.models.cvae_decoders import ImagingLatentCVAE  # noqa: E402
+    from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
+    from mulbio.models.fusion import ModalityFusionBlock  # noqa: E402
+    from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
+    from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
+    from mulbio.models.latent_space import SharedLatentSpace  # noqa: E402
+except ImportError as _exc:  # pragma: no cover - exercised by the stdlib-only CI gate
+    _RENDER_IMPORT_ERROR = _exc
 
 SCHEMA_VERSION = "1.0"
 AGE0_TOLERANCE = 1e-4
@@ -119,6 +128,14 @@ class Provenance:
             f"MulBio {self.mulbio_version} | {self.as_dict()['source_label']} | "
             f"commit {self.git_commit}{dirty} | seed {self.seed} | {self.generated_at}"
         )
+
+
+def _shown(path: Path) -> str:
+    """Repo-relative path for log lines, or the absolute path when outside the repo."""
+    try:
+        return str(path.resolve().relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
 
 
 def _git(*args: str) -> str:
@@ -193,7 +210,7 @@ def finish(fig: Any, out_path: Path, prov: Provenance, title: str) -> dict[str, 
     fig.savefig(out_path, facecolor="white")
     px_w, px_h = fig.get_size_inches() * fig.dpi
     plt.close(fig)
-    print(f"  [FIG] {out_path.relative_to(REPO_ROOT)}")
+    print(f"  [FIG] {_shown(out_path)}")
     return {"width": int(px_w), "height": int(px_h)}
 
 
@@ -835,6 +852,14 @@ def main(argv: list[str] | None = None) -> int:
         print("[VALID] manifest and assets agree." if not problems else f"[INVALID] {len(problems)} problem(s).")
         return 1 if problems else 0
 
+    if _RENDER_IMPORT_ERROR is not None:
+        print(
+            f"[ERROR] Rendering needs the full model and plotting stack: {_RENDER_IMPORT_ERROR}\n"
+            '        Install it with:  pip install -e ".[pages]"',
+            file=sys.stderr,
+        )
+        return 2
+
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = (
@@ -850,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
     prov = build_provenance(source, args.seed, device)
     prov.tier3_cohorts = cohorts
 
-    print(f"[BUILD] out={out_root.relative_to(REPO_ROOT)} source={source} device={device} seed={args.seed}")
+    print(f"[BUILD] out={_shown(out_root)} source={source} device={device} seed={args.seed}")
     if cohorts:
         print(f"[BUILD] Tier-3 cohorts present: {cohorts}")
 
@@ -877,7 +902,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"[BUILD] Wrote {(out_root / 'manifest.json').relative_to(REPO_ROOT)}")
+    print(f"[BUILD] Wrote {_shown(out_root / 'manifest.json')}")
 
     problems = validate_manifest(out_root)
     for p in problems:
