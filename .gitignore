@@ -1,52 +1,80 @@
 # ==============================================================================
-# Python, Virtual Environments & Build Artifacts
+# OS, macOS Sync & Editor Cruft
+# ==============================================================================
+.DS_Store
+._*
+Thumbs.db
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/
+*~
+*.swp
+*.swo
+
+# ==============================================================================
+# Python, Packaging, Testing & Docs Build
 # ==============================================================================
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
 *.egg-info/
 .eggs/
 build/
 dist/
+wheels/
 .venv/
 venv/
+ENV/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+/site/
 
 # ==============================================================================
-# Dataset Tier Directories — Ignore EVERY file & script inside 1_raw, 2_preprocessed, 3_tensor
+# Dataset Tiers — Prune data directories while keeping datasets/**/*.py tracked
+# (Trailing slash without `/**` lets `git status` skip traversing subject dirs)
 # ==============================================================================
+/datasets/**/1_raw/
+/datasets/**/2_preprocessed/
+/datasets/**/3_tensor/
+/datasets/**/raw/
+/datasets/**/preprocessed/
+/datasets/**/tensor/
+/datasets/**/tensors/
+
+# Legacy /data/ location fallbacks
 /data/**/1_raw/
-/data/**/1_raw/**
 /data/**/2_preprocessed/
-/data/**/2_preprocessed/**
 /data/**/3_tensor/
-/data/**/3_tensor/**
-
-# Legacy unnumbered tier directories (if created by older scripts)
 /data/**/raw/
-/data/**/raw/**
 /data/**/preprocessed/
-/data/**/preprocessed/**
 /data/**/tensor/
-/data/**/tensor/**
 /data/**/tensors/
-/data/**/tensors/**
 
-# Atomic staging & temporary scratch folders/files
+# Atomic staging, partial transfers & temporary scratch
 .tmp_*
 .scratch_*
+*.tmp
+*.temp
 *.part
+*.aria2
+.wget-hsts
 
 # ==============================================================================
-# Local Credentials, MLflow Scratch & Generated GitHub Pages Artifacts
+# Training Checkpoints, Job Logs, MLflow & Generated Web Data
 # ==============================================================================
-.env
-.env.*
-.env_mlflow
-*.env.yaml
-.mlflow_cloudrun_env.yaml
+/checkpoints/
+/logs/
+*.log
+*.pid
+nohup.out
 mlflow.db*
 mlruns/
 mlartifacts/
@@ -54,19 +82,47 @@ mlartifacts/
 /web/api/
 
 # ==============================================================================
-# Biomedical, Archive & Tensor Extension Failsafes (Anywhere in Repo)
+# Credentials & Local Environment Secrets
 # ==============================================================================
+.env
+.env.*
+!.env.example
+.env_mlflow
+secrets.env
+*.env.yaml
+.mlflow_cloudrun_env.yaml
+.netrc
+_netrc
+.wgetrc
+mulbio_wgetrc_*
+cookies.txt
+*credentials*.json
+*service-account*.json
+*.pem
+*.key
+
+# ==============================================================================
+# Biomedical, Genomic, Imaging & Tensor Extension Failsafes (Anywhere in Repo)
+# ==============================================================================
+# Model weights & serialized tensors
 *.pt
 *.pth
 *.safetensors
 *.ckpt
 *.onnx
+
+# Neuroimaging & radiology volumes
 *.nii
 *.nii.gz
 *.dcm
 *.ima
 *.mgh
 *.mgz
+*.nrrd
+*.mha
+*.mhd
+
+# Genomics (VCF / BCF / PLINK 1 & 2 / alignments)
 *.vcf
 *.vcf.gz
 *.vcf.gz.tbi
@@ -75,6 +131,15 @@ mlartifacts/
 *.bed
 *.bim
 *.fam
+*.pgen
+*.pvar
+*.psam
+*.bam
+*.bai
+*.cram
+*.crai
+
+# Columnar tables, arrays & compressed archives
 *.zarr/
 *.zarr.tar
 *.parquet
@@ -88,6 +153,10 @@ mlartifacts/
 *.tar
 *.tar.gz
 *.tgz
+*.tar.bz2
+*.tar.xz
+*.tar.zst
+*.bz2
+*.xz
+*.zst
 *.7z
-*.log
-nohup.out
