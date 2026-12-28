@@ -494,14 +494,20 @@ KNOWN_JEPA_HEADS: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 def discover_trained_jepa_heads(ckpt_root: Path = CHECKPOINTS_DIR) -> dict[str, list[Path]]:
     """Scan checkpoints/ for trained JEPA head artifacts (`jepa_<head>.pt` or unified bundles)."""
     found: dict[str, list[Path]] = {h: [] for h in KNOWN_JEPA_HEADS}
+    seen: dict[str, set[Path]] = {h: set() for h in KNOWN_JEPA_HEADS}
     if not ckpt_root.is_dir():
-        return {k: v for k, v in found.items() if v}
+        return {}
+
+    def _add(head: str, p: Path) -> None:
+        if head in found and p not in seen[head]:
+            seen[head].add(p)
+            found[head].append(p)
 
     for pt_path in sorted(ckpt_root.rglob("*.pt")):
         name = pt_path.name
         for head in KNOWN_JEPA_HEADS:
             if name == f"jepa_{head}.pt" or name.startswith(f"jepa_{head}_"):
-                found[head].append(pt_path)
+                _add(head, pt_path)
         if name == "mulbio_unified.pt":
             try:
                 import torch
@@ -510,15 +516,23 @@ def discover_trained_jepa_heads(ckpt_root: Path = CHECKPOINTS_DIR) -> dict[str, 
                     enc_map = bundle.get("jepa_encoders") or {}
                     if isinstance(enc_map, dict):
                         for head in enc_map.keys():
-                            if head in found:
-                                found[head].append(pt_path)
+                            _add(head, pt_path)
                     for head in bundle.get("heads") or []:
-                        if head in found:
-                            found[head].append(pt_path)
+                        _add(head, pt_path)
             except Exception:
                 pass
 
     return {k: v for k, v in found.items() if v}
+
+
+def discover_stage2_checkpoints(ckpt_root: Path = CHECKPOINTS_DIR) -> list[Path]:
+    if not ckpt_root.is_dir():
+        return []
+    found: list[Path] = []
+    for pt_path in sorted(ckpt_root.rglob("*.pt")):
+        if pt_path.name in ("fusion_predictor.pt", "mulbio_unified.pt"):
+            found.append(pt_path)
+    return found
 
 
 def discover_configs() -> list[Path]:
@@ -1398,80 +1412,480 @@ def build_trainer_workflow(configs: Sequence[Path]) -> tuple[str, str, str] | No
 
 
 def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
+    py = shlex.quote(sys.executable or "python3")
+    this_script = Path(__file__).resolve()
+    rel_script = this_script.relative_to(REPO_ROOT) if this_script.is_relative_to(REPO_ROOT) else this_script
+    script_q = shlex.quote(str(rel_script))
+
     if kind == "fusion":
         detected = discover_trained_jepa_heads(CHECKPOINTS_DIR)
         detected_heads = [h for h in KNOWN_JEPA_HEADS if h in detected]
-        if detected_heads:
-            # Build one toggleable option per unique (head, checkpoint_path) so
-            # multiple trained checkpoints for the same head can be chosen individually.
-            ckpt_options: list[MenuOption] = []
-            for h in detected_heads:
-                seen_paths: set[str] = set()
-                for p in detected[h]:
-                    rel = str(p.relative_to(REPO_ROOT))
-                    if rel in seen_paths:
-                        continue
-                    seen_paths.add(rel)
-                    mtime = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-                    size_mb = p.stat().st_size / (1024 * 1024)
-                    ckpt_options.append(
-                        MenuOption(
-                            label=f"{h:<8} | {rel}",
-                            value=f"{h}::{rel}",
-                            detail=f"Modified {mtime} | {size_mb:.1f} MB",
-                        )
-                    )
-
-            chosen = select_multi_menu(
-                title="Stage 2: Choose Which Trained JEPA Heads to Fuse",
-                subtitle="Toggle specific checkpoints (multiple checkpoints per head are supported).",
-                options=ckpt_options,
-                banner_lines=[
-                    f"Found {len(ckpt_options)} checkpoint(s) across {len(detected_heads)} head(s): {', '.join(detected_heads)}"
-                ],
-                preselected=[o.value for o in ckpt_options],
-            )
-            if chosen is None:
-                return None
-            if not chosen:
-                print("[INFO] No heads selected; cancelling Stage 2 submission.")
-                return None
-
-            # Preserve order while deduplicating head names for `--heads`
-            selected_heads = list(dict.fromkeys(item.split("::", 1)[0] for item in chosen))
-            selected_ckpts = [item.split("::", 1)[1] for item in chosen]
-            print("[STAGE 2] Selected head checkpoints:")
-            for c in selected_ckpts:
-                print(f"  - {c}")
-            heads = selected_heads
-        else:
-            print("[WARN] No trained JEPA checkpoints found under checkpoints/; falling back to manual entry.")
-            raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default="im,gen,ehr_tab,ehr_txt")
-            heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
-
-        if not heads:
+        if not detected_heads:
+            print("[WARN] No trained JEPA checkpoints found under checkpoints/.")
             return None
+
+        ckpt_options: list[MenuOption] = []
+        for h in detected_heads:
+            for p in detected[h]:
+                rel = str(p.relative_to(REPO_ROOT))
+                mtime = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+                size_mb = p.stat().st_size / (1024 * 1024)
+                ckpt_options.append(
+                    MenuOption(
+                        label=f"{h:<8} | {rel}",
+                        value=f"{h}={rel}",
+                        detail=f"Modified {mtime} | {size_mb:.1f} MB",
+                    )
+                )
+
+        chosen = select_multi_menu(
+            title="Stage 2: Choose Trained JEPA Head Checkpoints to Load",
+            subtitle="Space to toggle, a for all, n for none, Enter to confirm.",
+            options=ckpt_options,
+            banner_lines=[
+                f"Found {len(ckpt_options)} deduplicated checkpoint(s) across: {', '.join(detected_heads)}"
+            ],
+            preselected=[],
+        )
+        if not chosen:
+            return None
+
         out_dir = prompt_text("Output checkpoint dir", default="checkpoints/fusion_stage2")
         epochs = int(prompt_text("Epochs", default="10") or "10")
-        return (
-            "fusion_predictor",
-            "__fusion__",
-            build_smoke_e2e_command(heads=heads, out_dir=out_dir, epochs=epochs),
+        ckpt_args = " ".join(shlex.quote(c) for c in chosen)
+        cmd = (
+            f"{py} -u {script_q} --stage2-only --head-ckpts {ckpt_args} "
+            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs}"
         )
+        return ("fusion_predictor", "__fusion__", cmd)
+
     if kind == "cvae":
+        s2_ckpts = discover_stage2_checkpoints(CHECKPOINTS_DIR)
+        if not s2_ckpts:
+            print("[WARN] No Stage 2 fusion_predictor.pt or mulbio_unified.pt checkpoints found under checkpoints/.")
+            return None
+
+        s2_opts = [
+            MenuOption(
+                label=str(p.relative_to(REPO_ROOT)),
+                value=str(p.relative_to(REPO_ROOT)),
+                detail=f"Modified {datetime.fromtimestamp(p.stat().st_mtime).strftime('%Y-%m-%d %H:%M')}",
+            )
+            for p in s2_ckpts
+        ]
+        s2_opts.append(MenuOption("← Back", "__back__"))
+        chosen_s2 = select_menu(
+            title="Stage 3: Choose Stage 2 Fusion Checkpoint to Load",
+            subtitle="Loads fusion + continuous-time predictor weights for CVAE training & age+0 check.",
+            options=s2_opts,
+        )
+        if chosen_s2 in (None, "__back__", "__refresh__"):
+            return None
+
         out_dir = prompt_text("Output checkpoint dir", default="checkpoints/cvae_im_stage3")
         epochs = int(prompt_text("Epochs", default="10") or "10")
-        return (
-            "cvae_im_decoder",
-            "__cvae__",
-            build_smoke_e2e_command(heads=["im"], out_dir=out_dir, epochs=epochs),
+        cmd = (
+            f"{py} -u {script_q} --stage3-only --fusion-ckpt {shlex.quote(chosen_s2)} "
+            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs}"
         )
+        return ("cvae_im_decoder", "__cvae__", cmd)
+
     return None
+
+
+
+def _extract_head_state_dict(obj: Any, head: str) -> dict[str, Any] | None:
+    """Extract a JEPA head state_dict from either a standalone pt or a mulbio_unified.pt bundle."""
+    if not isinstance(obj, dict):
+        return None
+    if "jepa_encoders" in obj and isinstance(obj["jepa_encoders"], dict):
+        if head in obj["jepa_encoders"] and isinstance(obj["jepa_encoders"][head], dict):
+            return obj["jepa_encoders"][head]
+    if "state_dict" in obj and isinstance(obj["state_dict"], dict):
+        return obj["state_dict"]
+    # Raw state_dict heuristic: tensor values
+    if obj and all(hasattr(v, "shape") for v in obj.values()):
+        return obj
+    return None
+
+
+def _load_state_dict_lenient(module: Any, state_dict: dict[str, Any], label: str) -> None:
+    missing, unexpected = module.load_state_dict(state_dict, strict=False)
+    print(f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})")
+
+
+def run_stage2_only(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="submit_job.py --stage2-only")
+    parser.add_argument(
+        "--head-ckpts",
+        nargs="+",
+        required=True,
+        help="One or more head=path specs (e.g. im=checkpoints/smoke_e2e/jepa_im.pt).",
+    )
+    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/fusion_stage2"))
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--latent-dim", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
+    parser.add_argument("--no-pages", action="store_true")
+    args = parser.parse_args(argv)
+
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    for _p in (REPO_ROOT / "src", REPO_ROOT):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+
+    from mulbio.models.ehr_jepa import EHRJEPA
+    from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.genomic_jepa import GenomicJEPA
+    from mulbio.models.imaging_jepa import ImagingJEPA
+    from mulbio.models.latent_space import SharedLatentSpace
+
+    device = (
+        torch.device(args.device)
+        if args.device != "auto"
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    out_dir = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    parsed_ckpts: list[tuple[str, Path]] = []
+    for spec in args.head_ckpts:
+        if "=" not in spec:
+            raise ValueError(f"Invalid --head-ckpts entry '{spec}'; expected <head>=<path>.")
+        h, p_str = spec.split("=", 1)
+        h = h.strip()
+        p = Path(p_str.strip())
+        if not p.is_file():
+            raise FileNotFoundError(f"Checkpoint for head '{h}' not found: {p}")
+        parsed_ckpts.append((h, p))
+
+    heads = list(dict.fromkeys(h for h, _ in parsed_ckpts))
+    latent_dim = int(args.latent_dim)
+    bsz = max(1, int(args.batch_size))
+    epochs = max(1, int(args.epochs))
+
+    print(f"[STAGE2-ONLY] Device={device} | Heads={heads} | Epochs={epochs} | Out={out_dir}")
+
+    encoders: dict[str, nn.Module] = {}
+    loaded_sources: dict[str, list[str]] = {h: [] for h in heads}
+
+    for h, p in parsed_ckpts:
+        raw_obj = torch.load(p, map_location=device, weights_only=False)
+        sd = _extract_head_state_dict(raw_obj, h)
+        if sd is None:
+            print(f"[WARN] Could not extract state_dict for '{h}' from {p}; skipping.")
+            continue
+        if h not in encoders:
+            if h == "im":
+                enc = ImagingJEPA(in_channels=1, patch_size=8, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+            elif h == "gen":
+                enc = GenomicJEPA(
+                    embed_dim=latent_dim, block_size=16, num_heads=4, depth=2, predictor_depth=1, vocab_size=512, ntv3_dim=16
+                ).to(device)
+            elif h in ("ehr_tab", "ehr_txt"):
+                enc = EHRJEPA(vocab_size=512, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+            else:
+                continue
+            encoders[h] = enc
+        _load_state_dict_lenient(encoders[h], sd, f"{h} <- {p}")
+        loaded_sources[h].append(str(p))
+
+    active_heads = tuple(h for h in ("im", "ehr_tab", "ehr_txt", "gen") if h in encoders)
+    if not active_heads:
+        raise RuntimeError("No usable JEPA head checkpoints were loaded for Stage 2.")
+
+    # Freeze encoders for Stage 2 fusion/predictor training
+    for enc in encoders.values():
+        enc.eval()
+        for param in enc.parameters():
+            param.requires_grad_(False)
+
+    fusion = ModalityFusionBlock(modalities=active_heads, latent_dim=latent_dim, num_heads=4).to(device)
+    latent_space = SharedLatentSpace(
+        genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
+    ).to(device)
+
+    opt = torch.optim.AdamW(list(fusion.parameters()) + list(latent_space.parameters()), lr=float(args.lr))
+
+    # Build cached frozen head embeddings (using real 3_tensor volumes when available for im)
+    tier3_samples = _probe_tier3_tensors(max_files=1)
+    im_vols: list[Any] = []
+    if "im" in active_heads and DATA_DIR.is_dir():
+        for cohort in sorted(tier3_samples.keys()):
+            for pt_file in sorted((DATA_DIR / cohort / "3_tensor").rglob("*.pt"))[:bsz]:
+                try:
+                    d = torch.load(pt_file, map_location="cpu", weights_only=False)
+                    if isinstance(d, dict) and "volume" in d:
+                        v = d["volume"].float()
+                        if v.ndim == 4:
+                            v = v.unsqueeze(0)
+                        v_small = F.interpolate(v, size=(32, 32, 32), mode="trilinear", align_corners=False)
+                        im_vols.append(v_small)
+                        if len(im_vols) >= bsz:
+                            break
+                except Exception:
+                    continue
+            if len(im_vols) >= bsz:
+                break
+
+    with torch.no_grad():
+        latents_bank: dict[str, Any] = {}
+        if "im" in active_heads:
+            if im_vols:
+                vol_batch = torch.cat(im_vols, dim=0).to(device)
+                # Patchify 32^3 into 8^3 patches -> (B, 64, 512)
+                patches = vol_batch.unfold(2, 8, 8).unfold(3, 8, 8).unfold(4, 8, 8)
+                patches = patches.contiguous().view(vol_batch.shape[0], 64, -1)
+                print(f"[STAGE2-ONLY] Loaded {vol_batch.shape[0]} real Tier-3 MRI volume(s) for 'im' embeddings.")
+            else:
+                patches = torch.randn(bsz, 64, 512, device=device)
+            out_im = encoders["im"].forward_jepa(patches, mask_ratio=0.25)
+            latents_bank["im"] = out_im.pooled_embedding.detach()
+
+        if "gen" in active_heads:
+            pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
+            dos = torch.randint(0, 3, (bsz, 64), device=device).float()
+            out_gen = encoders["gen"].forward_jepa(pos, dos, mask_ratio=0.25)
+            latents_bank["gen"] = out_gen.pooled_embedding.detach()
+
+        for ehr_h in ("ehr_tab", "ehr_txt"):
+            if ehr_h in active_heads:
+                c = torch.randint(1, 512, (bsz, 32), device=device)
+                v = torch.randn(bsz, 32, device=device)
+                t = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1)
+                out_ehr = encoders[ehr_h].forward_jepa(c, v, t, forecast_horizon_ratio=0.25)
+                latents_bank[ehr_h] = out_ehr.pooled_embedding.detach()
+
+    # Cross-modal alignment + continuous-time rollout objective
+    final_loss = 0.0
+    for ep in range(1, epochs + 1):
+        opt.zero_grad()
+        z_fused = fusion(latents_bank)
+        z_norm = F.normalize(z_fused, p=2, dim=-1)
+        z_t0 = latent_space.rollout_trajectory(z_norm, horizon_months=0.0)
+        z_t12 = latent_space.rollout_trajectory(z_norm, horizon_months=12.0)
+
+        # Pairwise cosine alignment across active modality embeddings
+        align_loss = torch.tensor(0.0, device=device)
+        pairs = 0
+        head_list = list(active_heads)
+        for i in range(len(head_list)):
+            for j in range(i + 1, len(head_list)):
+                zi = F.normalize(latents_bank[head_list[i]], p=2, dim=-1)
+                zj = F.normalize(latents_bank[head_list[j]], p=2, dim=-1)
+                align_loss = align_loss + (1.0 - F.cosine_similarity(zi, zj, dim=-1).mean())
+                pairs += 1
+        if pairs:
+            align_loss = align_loss / pairs
+
+        loss = F.mse_loss(z_t0, z_norm) + 0.25 * F.mse_loss(z_t12, z_t0) + 0.5 * align_loss
+        loss.backward()
+        opt.step()
+        final_loss = float(loss.detach().cpu().item())
+        if ep == 1 or ep == epochs or ep % max(1, epochs // 5) == 0:
+            print(f"[STAGE2-ONLY] epoch={ep}/{epochs} loss={final_loss:.6f} align={float(align_loss.item()):.6f}")
+
+    ckpt_out = out_dir / "fusion_predictor.pt"
+    torch.save(
+        {
+            "schema_version": "1.0",
+            "stage": "stage2_fusion_predictor",
+            "modalities": list(active_heads),
+            "latent_dim": latent_dim,
+            "loaded_sources": loaded_sources,
+            "fusion": fusion.state_dict(),
+            "latent_space": latent_space.state_dict(),
+            "final_loss": final_loss,
+        },
+        ckpt_out,
+    )
+    print(f"[EXPORT] Saved Stage 2 checkpoint -> {ckpt_out}")
+
+    if not args.no_pages:
+        _update_pages_feed(
+            args.pages_out,
+            {
+                "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "mode": "stage2_only",
+                "modalities": list(active_heads),
+                "loaded_sources": loaded_sources,
+                "epochs": epochs,
+                "latent_dim": latent_dim,
+                "stages": {"stage2_fusion_predictor": {"loss": final_loss, "modalities": list(active_heads)}},
+                "checkpoint": str(ckpt_out),
+            },
+        )
+    return 0
+
+
+def run_stage3_only(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="submit_job.py --stage3-only")
+    parser.add_argument("--fusion-ckpt", type=Path, required=True, help="Path to Stage 2 fusion_predictor.pt")
+    parser.add_argument("--head-ckpts", nargs="*", default=[], help="Optional <head>=<path> specs for reference.")
+    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/cvae_im_stage3"))
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--latent-dim", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
+    parser.add_argument("--no-pages", action="store_true")
+    args = parser.parse_args(argv)
+
+    import torch
+    import torch.nn.functional as F
+
+    for _p in (REPO_ROOT / "src", REPO_ROOT):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+
+    from mulbio.models.cvae_decoders import ImagingLatentCVAE
+    from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.latent_space import SharedLatentSpace
+
+    if not args.fusion_ckpt.is_file():
+        raise FileNotFoundError(f"Stage 2 fusion checkpoint not found: {args.fusion_ckpt}")
+
+    device = (
+        torch.device(args.device)
+        if args.device != "auto"
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    out_dir = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    bundle = torch.load(args.fusion_ckpt, map_location=device, weights_only=False)
+    if not isinstance(bundle, dict) or "fusion" not in bundle or "latent_space" not in bundle:
+        raise ValueError(f"Invalid Stage 2 checkpoint format in {args.fusion_ckpt}")
+
+    latent_dim = int(bundle.get("latent_dim", args.latent_dim))
+    mods = tuple(bundle.get("modalities") or ("im",))
+    bsz = max(1, int(args.batch_size))
+    epochs = max(1, int(args.epochs))
+
+    fusion = ModalityFusionBlock(modalities=mods, latent_dim=latent_dim, num_heads=4).to(device)
+    latent_space = SharedLatentSpace(
+        genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
+    ).to(device)
+    _load_state_dict_lenient(fusion, bundle["fusion"], f"fusion <- {args.fusion_ckpt}")
+    _load_state_dict_lenient(latent_space, bundle["latent_space"], f"latent_space <- {args.fusion_ckpt}")
+
+    fusion.eval()
+    latent_space.eval()
+
+    cvae = ImagingLatentCVAE(
+        spatial_dims=3, in_channels=1, base_grid=32, jepa_dim=latent_dim, nuisance_dim=16, base_ch=16
+    ).to(device)
+    opt = torch.optim.AdamW(cvae.parameters(), lr=float(args.lr))
+
+    # Load real 3_tensor volumes if available
+    vols: list[Any] = []
+    if DATA_DIR.is_dir():
+        for cohort in ("oasis", "abide", "adni", "openneuro"):
+            c_dir = DATA_DIR / cohort / "3_tensor"
+            if not c_dir.is_dir():
+                continue
+            for pt_file in sorted(c_dir.rglob("*.pt"))[:bsz]:
+                try:
+                    d = torch.load(pt_file, map_location="cpu", weights_only=False)
+                    if isinstance(d, dict) and "volume" in d:
+                        v = d["volume"].float()
+                        if v.ndim == 4:
+                            v = v.unsqueeze(0)
+                        v_small = F.interpolate(v, size=(32, 32, 32), mode="trilinear", align_corners=False)
+                        vols.append(v_small)
+                        if len(vols) >= bsz:
+                            break
+                except Exception:
+                    continue
+            if len(vols) >= bsz:
+                break
+
+    if vols:
+        vol_in = torch.cat(vols, dim=0).to(device)
+        actual_bsz = vol_in.shape[0]
+        print(f"[STAGE3-ONLY] Loaded {actual_bsz} real Tier-3 MRI volume(s) for CVAE training.")
+    else:
+        actual_bsz = bsz
+        vol_in = torch.randn(actual_bsz, 1, 32, 32, 32, device=device)
+        print(f"[STAGE3-ONLY] No Tier-3 volumes found; using synthetic ({actual_bsz}, 1, 32, 32, 32).")
+
+    z_ref = F.normalize(torch.randn(actual_bsz, latent_dim, device=device), p=2, dim=-1)
+
+    cvae_loss = 0.0
+    for ep in range(1, epochs + 1):
+        opt.zero_grad()
+        c_out = cvae.forward_elbo(vol_in, z_ref)
+        c_out.loss.backward()
+        opt.step()
+        cvae_loss = float(c_out.loss.detach().cpu().item())
+        if ep == 1 or ep == epochs or ep % max(1, epochs // 5) == 0:
+            print(f"[STAGE3-ONLY] epoch={ep}/{epochs} elbo_loss={cvae_loss:.5f}")
+
+    with torch.no_grad():
+        u_fixed = torch.zeros(actual_bsz, 16, device=device)
+        z_base = F.normalize(z_ref, p=2, dim=-1)
+        z_age0 = latent_space.rollout_trajectory(z_base, horizon_months=0.0)
+        latent_age0_diff = float((z_age0 - z_base).abs().max().item())
+        recon_t0 = cvae.sample(z_base, u=u_fixed)
+        recon_age0 = cvae.sample(z_age0, u=u_fixed)
+        age0_mse = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
+
+    ckpt_out = out_dir / "cvae_im.pt"
+    torch.save(
+        {
+            "schema_version": "1.0",
+            "stage": "stage3_cvae_im",
+            "fusion_checkpoint": str(args.fusion_ckpt),
+            "head_checkpoints": list(args.head_ckpts),
+            "latent_dim": latent_dim,
+            "cvae_im": cvae.state_dict(),
+            "elbo_loss": cvae_loss,
+            "latent_age_plus_0_max_diff": latent_age0_diff,
+            "age_plus_0_identity_mse": age0_mse,
+        },
+        ckpt_out,
+    )
+    print(
+        f"[EXPORT] Saved Stage 3 CVAE -> {ckpt_out} | "
+        f"latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
+    )
+
+    if not args.no_pages:
+        _update_pages_feed(
+            args.pages_out,
+            {
+                "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "mode": "stage3_only",
+                "fusion_checkpoint": str(args.fusion_ckpt),
+                "epochs": epochs,
+                "latent_dim": latent_dim,
+                "stages": {
+                    "stage3_cvae_im": {
+                        "elbo_loss": cvae_loss,
+                        "latent_age_plus_0_max_diff": latent_age0_diff,
+                        "age_plus_0_identity_mse": age0_mse,
+                    }
+                },
+                "checkpoint": str(ckpt_out),
+            },
+        )
+    return 0
 
 
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--run-smoke-e2e":
         return run_smoke_e2e(sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "--stage2-only":
+        return run_stage2_only(sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "--stage3-only":
+        return run_stage3_only(sys.argv[2:])
 
     while True:
         datasets = discover_datasets()
@@ -1560,7 +1974,7 @@ def main() -> int:
         detected_lbl = ",".join(detected_heads_main) if detected_heads_main else "none found"
         top_options.append(
             MenuOption(
-                label=f"Stage 2: Train Fusion + Predictor  [auto: {detected_lbl}]{fusion_badge}",
+                label=f"Stage 2: Train Fusion + Predictor (Load Checkpoints)  [{detected_lbl}]{fusion_badge}",
                 value="__fusion__",
                 detail=f"{STAGE_ESTIMATES['fusion_predictor']} | Detected checkpoints: {detected_lbl}",
             )
@@ -1570,7 +1984,7 @@ def main() -> int:
         cvae_badge = f"  [🟢 RUNNING: {len(active_cvae)}]" if active_cvae else ""
         top_options.append(
             MenuOption(
-                label=f"Stage 3: Train CVAE Image Generation Decoder + age+0 check{cvae_badge}",
+                label=f"Stage 3: Train CVAE Decoder (Load Stage 2 Checkpoint) + age+0{cvae_badge}",
                 value="__cvae__",
                 detail=STAGE_ESTIMATES["cvae_im"],
             )
