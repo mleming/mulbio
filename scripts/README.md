@@ -31,10 +31,10 @@ Interactive 2D/3D medical image explorer supporting NIfTI (`.nii`, `.nii.gz`), M
 
 ```bash
 # View a Tier-3 resampled 3D MRI tensor directly inside the SSH terminal
-view_medical.py data/adni/3_tensor/002_S_0413/im/*.pt
+view_medical.py data/adni/3_tensor/002_S_0413/im/brain/*.pt
 
 # View a raw NIfTI scan or a directory of DICOM slices
-view_medical.py data/adni/2_preprocessed/002_S_0413/im/2006-05-02_d+00000_MPRAGE.nii.gz
+view_medical.py data/adni/2_preprocessed/002_S_0413/im/brain/2006-05-02_d+00000_MPRAGE.nii.gz
 view_medical.py data/adni/1_raw/002_S_0413/MPRAGE_dir/
 
 # Overlay two aligned grayscale scans into Red/Green channels

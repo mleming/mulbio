@@ -352,3 +352,56 @@ def build_pair_dataset_splits(
         for split_name, sids in split_map.items()
     }
     return datasets, assignment
+
+
+# --- Compound `im/<body_part>` modality filter support ---
+import inspect as _sp_inspect
+from pathlib import Path as _sp_Path
+from mulbio.data.dataset import _matches_modality_filter as _sp_matches_modality_filter
+from mulbio.data.utils import get_tier_dir as _sp_get_tier_dir
+
+if not getattr(build_subject_dataset_splits, "_body_part_splits_wrapped_v2", False):
+    _orig_build_subject_dataset_splits = build_subject_dataset_splits
+    _orig_splits_sig = _sp_inspect.signature(_orig_build_subject_dataset_splits)
+
+    def build_subject_dataset_splits(*args, **kwargs):  # type: ignore[no-redef]
+        bound = _orig_splits_sig.bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+
+        # Keep custom `tier_root` split files isolated from `datasets/<dataset>/3_tensor/`
+        t_root = bound.arguments.get("tier_root")
+        s_file = bound.arguments.get("split_file")
+        ds_name = bound.arguments.get("dataset")
+        if t_root is not None and s_file is None and "split_file" in _orig_splits_sig.parameters:
+            t_root_resolved = _sp_Path(t_root).resolve()
+            default_t3 = _sp_get_tier_dir(str(ds_name), "3_tensor").resolve()
+            if t_root_resolved != default_t3:
+                seed_val = bound.arguments.get("seed", 42)
+                bound.arguments["split_file"] = t_root_resolved / f"splits_seed{seed_val}.json"
+
+        req_mods = bound.arguments.get("modalities")
+        if req_mods is not None and any("/" in str(m) for m in req_mods):
+            req_list = [str(m) for m in req_mods]
+            base_mods = list(dict.fromkeys(m.split("/", 1)[0] for m in req_list))
+            bound.arguments["modalities"] = base_mods
+            splits, assignment = _orig_build_subject_dataset_splits(*bound.args, **bound.kwargs)
+            min_dyn = int(bound.arguments.get("min_dynamic_events", 1))
+            for sp_name, ds in splits.items():
+                for sid in list(ds.subject_events.keys()):
+                    kept = [
+                        r for r in ds.subject_events[sid]
+                        if _sp_matches_modality_filter(r.modality, r.rel_path, req_list)
+                    ]
+                    dyn_n = sum(1 for r in kept if not getattr(r, "is_static", False))
+                    if kept and dyn_n >= min_dyn:
+                        ds.subject_events[sid] = kept
+                    else:
+                        del ds.subject_events[sid]
+                ds.subjects = [s for s in ds.subjects if s in ds.subject_events]
+                if isinstance(assignment, dict) and sp_name in assignment and isinstance(assignment[sp_name], list):
+                    assignment[sp_name] = [s for s in assignment[sp_name] if s in ds.subject_events]
+            return splits, assignment
+
+        return _orig_build_subject_dataset_splits(*bound.args, **bound.kwargs)
+
+    build_subject_dataset_splits._body_part_splits_wrapped_v2 = True  # type: ignore[attr-defined]

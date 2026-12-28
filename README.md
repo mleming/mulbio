@@ -53,7 +53,7 @@ All dataset ETL scripts follow a reproducible three-tier layout under `data/<dat
 
 - **`1_raw/`** stores untouched upstream downloads (unsplit `.zip` archives, multi-sample `.vcf.gz`, bulk `.csv.gz`).
 - **`2_preprocessed/{subj_id}/{im,ehr_txt,ehr_tab,gen}/`** and **`3_tensor/{subj_id}/{im,ehr_txt,ehr_tab,gen}/`** partition each patient's records into flat modality directories with **human-readable, chronologically sorted filenames** anchored to each subject's baseline $t_0$ (`subject_timeline.json`):
-  - **Episodic encounters (`im/`, `ehr_txt/`):** `YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt` (e.g., `2008-05-08_d+00737_ses-m24_t1-mprage.pt`), keeping chronological trajectories obvious in `ls` while embedding exact fractional `days_from_t0` inside every `.pt` dictionary so HIPAA date-shifted cohorts (such as MIMIC-IV) align seamlessly with real-date cohorts (such as ADNI).
+  - **Episodic encounters (`im/brain/`, `ehr_txt/`):** `YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt` (e.g., `2008-05-08_d+00737_ses-m24_t1-mprage.pt`), keeping chronological trajectories obvious in `ls` while embedding exact fractional `days_from_t0` inside every `.pt` dictionary so HIPAA date-shifted cohorts (such as MIMIC-IV) align seamlessly with real-date cohorts (such as ADNI).
   - **Dense tabular streams (`ehr_tab/`):** `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.pt` packing irregular event sequences with per-event `days_from_t0` vectors.
   - **Time-invariant germline priors (`gen/`):** `static_wgs-grch38.pt` conditioning baseline synthesis and longitudinal transitions across all $t$.
 

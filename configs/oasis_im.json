@@ -1,0 +1,47 @@
+{
+  "model": {
+    "modality": "im",
+    "in_channels": 1,
+    "patch_size": 16,
+    "embed_dim": 256,
+    "num_heads": 4,
+    "depth": 4
+  },
+  "data": {
+    "dataset": "oasis",
+    "body_part": "brain",
+    "modalities": [
+      "im/brain"
+    ],
+    "mode": "view",
+    "index_source": "auto",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "split_file": "datasets/oasis/3_tensor/splits_seed42.json",
+    "max_patches": 512,
+    "allow_synthetic_fallback": false,
+    "visit_window_days": 7.0,
+    "sample_unit": "visit",
+    "crop_scale": [
+      0.4,
+      0.9
+    ],
+    "view_mask_ratio": 0.15
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 2,
+    "num_workers": 2,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 10,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996
+  },
+  "mlflow": {
+    "enabled": true
+  }
+}

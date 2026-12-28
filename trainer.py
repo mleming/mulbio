@@ -309,7 +309,7 @@ def build_dataloaders(
                 ratios=ratios,
                 seed=seed,
                 split_file=split_file,
-                modalities=data_cfg.get("modalities") or tier_mods,
+                modalities=data_cfg.get("modalities") or ([f"im/{data_cfg['body_part']}"] if modality == "im" and data_cfg.get("body_part") else tier_mods),
                 min_dynamic_events=int(data_cfg.get("min_dynamic_events", 0 if modality == "gen" else 1)),
                 max_events_per_subject=data_cfg.get("max_events_per_subject"),
                 weights_only=weights_only,
@@ -367,7 +367,7 @@ def build_dataloaders(
                 ratios=ratios,
                 seed=seed,
                 split_file=split_file,
-                modalities=data_cfg.get("modalities") or tier_mods,
+                modalities=data_cfg.get("modalities") or ([f"im/{data_cfg['body_part']}"] if modality == "im" and data_cfg.get("body_part") else tier_mods),
                 min_dynamic_events=1,
                 max_events_per_subject=None,
                 weights_only=weights_only,
@@ -393,8 +393,6 @@ def build_dataloaders(
             collate_fn = collate_visit_views
         else:
             raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject', 'pair', or 'view'.")
-        else:
-            raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject' or 'pair'.")
 
         total_items = sum(len(ds) for ds in splits_ds.values())
         if total_items > 0 and len(splits_ds["train"]) > 0:

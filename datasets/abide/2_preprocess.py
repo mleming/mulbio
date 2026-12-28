@@ -1,7 +1,7 @@
 """
 Converts downloaded ABIDE 3D NIfTI brain volumes (+ phenotypic DX_GROUP labels) from
 data/raw/abide/data/ into standardized 3D patch tensors stored at:
-    data/preprocessed/im/abide/<subject_id>/patches.pt
+    data/preprocessed/im/brain/abide/<subject_id>/patches.pt
 
 Usage:
     python data/raw/abide/data/preprocess.py --grid-size 64 --patch-size 8
@@ -25,7 +25,7 @@ MODALITY = "im"
 RAW_DATA_DIR = Path(__file__).resolve().parent
 DATASET_NAME = RAW_DATA_DIR.parent.name                         # abide
 DATA_ROOT = RAW_DATA_DIR.parents[2]
-PREPROCESSED_ROOT = DATA_ROOT / "preprocessed" / MODALITY / DATASET_NAME
+PREPROCESSED_ROOT = DATA_ROOT / "preprocessed" / MODALITY / "brain" / DATASET_NAME
 
 MIN_LOCAL_FREE_GB = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 

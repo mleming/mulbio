@@ -56,3 +56,83 @@ class VolumePatchDataset(Dataset[torch.Tensor]):
         norm_vol = (vol - vol.mean()) / std
         tokens = extract_3d_patches(norm_vol.unsqueeze(0), patch_size=self.patch_size)
         return tokens.squeeze(0)
+
+
+CANONICAL_BODY_PARTS: tuple[str, ...] = (
+    "brain",
+    "head_neck",
+    "chest",
+    "cardiac",
+    "abdomen",
+    "pelvis",
+    "spine",
+    "msk",
+    "breast",
+    "retina",
+    "whole_body",
+)
+DEFAULT_IMAGING_BODY_PART: str = "brain"
+
+_BODY_PART_ALIASES: dict[str, str] = {
+    "brain": "brain",
+    "neuro": "brain",
+    "cranium": "brain",
+    "skull": "brain",
+    "head": "brain",
+    "head_neck": "head_neck",
+    "headneck": "head_neck",
+    "neck": "head_neck",
+    "chest": "chest",
+    "thorax": "chest",
+    "lung": "chest",
+    "lungs": "chest",
+    "cxr": "chest",
+    "cardiac": "cardiac",
+    "heart": "cardiac",
+    "abdomen": "abdomen",
+    "abdominal": "abdomen",
+    "liver": "abdomen",
+    "pelvis": "pelvis",
+    "pelvic": "pelvis",
+    "prostate": "pelvis",
+    "spine": "spine",
+    "spinal": "spine",
+    "msk": "msk",
+    "knee": "msk",
+    "shoulder": "msk",
+    "extremity": "msk",
+    "breast": "breast",
+    "mammogram": "breast",
+    "retina": "retina",
+    "eye": "retina",
+    "fundus": "retina",
+    "oct": "retina",
+    "whole_body": "whole_body",
+    "wholebody": "whole_body",
+    "total_body": "whole_body",
+}
+
+
+def normalize_body_part(body_part: str | None, default: str = DEFAULT_IMAGING_BODY_PART) -> str:
+    """Normalize an anatomical region label onto `CANONICAL_BODY_PARTS`."""
+    if not body_part:
+        return default
+    cleaned = body_part.strip().lower().replace("-", "_").replace(" ", "_")
+    if cleaned in CANONICAL_BODY_PARTS:
+        return cleaned
+    if cleaned in _BODY_PART_ALIASES:
+        return _BODY_PART_ALIASES[cleaned]
+    raise ValueError(
+        f"Unsupported imaging body_part={body_part!r}; expected one of {CANONICAL_BODY_PARTS}."
+    )
+
+
+def extract_im_body_part(rel_path: object, default: str = DEFAULT_IMAGING_BODY_PART) -> str:
+    """Extract `<body_part>` from `im/<body_part>/<file>` or `<sid>/im/<body_part>/<file>`."""
+    parts = [p for p in str(rel_path).replace("\\", "/").split("/") if p and p != "."]
+    if "im" in parts:
+        idx = parts.index("im")
+        if idx + 2 < len(parts):
+            cand = parts[idx + 1].lower()
+            return _BODY_PART_ALIASES.get(cand, cand)
+    return default

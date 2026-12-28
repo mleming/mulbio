@@ -8,7 +8,7 @@ Converts MIMIC-IV Tier-2 files across the canonical MulBio modalities
 
   - `3_tensor/<sid>/ehr_txt/*.pt` : `input_ids [L]`, `attention_mask [L]`
   - `3_tensor/<sid>/ehr_tab/*.pt` : `values [T_bins, F]`, `obs_mask [T_bins, F]`
-  - `3_tensor/<sid>/im/*.pt`      : `volume [1, 1, H, W]` (2D CXR as D=1 3D slice)
+  - `3_tensor/<sid>/im/brain/*.pt`      : `volume [1, 1, H, W]` (2D CXR as D=1 3D slice)
 
 Run from repo root:
     python3 -m data.mimic.3_tensorize --max-subjects 50 --dry-run
@@ -387,7 +387,7 @@ def main() -> int:
                             counts["ehr_tab"] += 1
                             wrote_mods.add("ehr_tab")
 
-            t2_im_dir = subj_dir / "im"
+            t2_im_dir = subj_dir / "im" / "brain"
             if "im" in req and t2_im_dir.is_dir():
                 out_im_dir = get_subject_dir(args.dataset, "3_tensor", sid, "im")
                 for jpg_path in sorted(t2_im_dir.glob("*.jpg")):

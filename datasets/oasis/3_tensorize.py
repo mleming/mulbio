@@ -2,9 +2,10 @@
 """
 datasets/oasis/3_tensorize.py
 
-Strictly compiles canonical RAS+ `.nii.gz` scans from `datasets/oasis/2_preprocessed/`
-into resampled, foreground-normalized PyTorch `.pt` tensors under `datasets/oasis/3_tensor/`:
-    datasets/oasis/3_tensor/<subject_id>/im/<YYYY-MM-DD>_d+<NNNNN>_<series>.pt
+Strictly compiles canonical RAS+ `.nii.gz` scans from
+`datasets/oasis/2_preprocessed/<subject_id>/im/<body_part>/` into resampled,
+foreground-normalized PyTorch `.pt` tensors under:
+    datasets/oasis/3_tensor/<subject_id>/im/<body_part>/<YYYY-MM-DD>_d+<NNNNN>_<series>.pt
 """
 from __future__ import annotations
 
@@ -14,11 +15,19 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 import nibabel as nib
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "src"
+if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from mulbio.data.imaging import DEFAULT_IMAGING_BODY_PART, extract_im_body_part, normalize_body_part  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
 PREPROC_DIR = COHORT_DIR / "2_preprocessed"
@@ -34,17 +43,10 @@ def ensure_local_space(target_dir: Path, min_free_gb: float) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb < min_free_gb:
-        raise RuntimeError(
-            f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required."
-        )
+        raise RuntimeError(f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required.")
 
 
-def _rescale_affine_for_cubic_grid(
-    affine: np.ndarray,
-    orig_shape: tuple[int, int, int],
-    grid_size: int,
-) -> np.ndarray:
-    """Update 4x4 RAS+ voxel-to-world affine for `F.interpolate(..., align_corners=False)`."""
+def _rescale_affine_for_cubic_grid(affine: np.ndarray, orig_shape: tuple[int, int, int], grid_size: int) -> np.ndarray:
     scales = np.array([s / float(grid_size) for s in orig_shape], dtype=np.float32)
     out_aff = affine.astype(np.float32).copy()
     rot_zoom = out_aff[:3, :3]
@@ -53,21 +55,26 @@ def _rescale_affine_for_cubic_grid(
     return out_aff
 
 
-def parse_tier2_metadata(nii_path: Path, timeline_lookup: dict[str, dict[str, object]]) -> dict[str, object]:
-    rel_key = f"im/{nii_path.name}"
+def parse_tier2_metadata(
+    nii_path: Path,
+    subj_dir: Path,
+    timeline_lookup: dict[str, dict[str, object]],
+) -> tuple[str, dict[str, object]]:
+    rel_key = nii_path.relative_to(subj_dir).as_posix()
+    bp = normalize_body_part(extract_im_body_part(rel_key, default=DEFAULT_IMAGING_BODY_PART))
     if rel_key in timeline_lookup:
-        return timeline_lookup[rel_key]
+        meta = dict(timeline_lookup[rel_key])
+        meta.setdefault("body_part", bp)
+        return bp, meta
 
     m = TIER2_NAME_RE.match(nii_path.name)
     if not m:
-        raise ValueError(
-            f"Tier-2 file {nii_path} does not match `<YYYY-MM-DD>_d+<NNNNN>_<series>.nii.gz`. "
-            "Re-run datasets/oasis/2_preprocess.py."
-        )
+        raise ValueError(f"Tier-2 file {nii_path} does not match `<YYYY-MM-DD>_d+<NNNNN>_<series>.nii.gz`.")
     series = m.group("series")
     low = series.lower()
     subtype = "FLAIR" if "flair" in low else ("T2w" if "t2" in low else "T1w")
-    return {
+    return bp, {
+        "body_part": bp,
         "acq_date_iso": m.group("acq_iso"),
         "days_from_t0": int(m.group("days")),
         "series_description": series,
@@ -77,6 +84,7 @@ def parse_tier2_metadata(nii_path: Path, timeline_lookup: dict[str, dict[str, ob
 
 def compile_nifti_to_tensor(
     nii_path: Path,
+    body_part: str,
     meta: dict[str, object],
     grid_size: int,
     out_dtype: torch.dtype,
@@ -88,29 +96,21 @@ def compile_nifti_to_tensor(
 
     orig_shape = (int(arr.shape[0]), int(arr.shape[1]), int(arr.shape[2]))
     zooms = tuple(float(z) for z in img.header.get_zooms()[:3])
-    affine = np.asarray(img.affine, dtype=np.float32)
-    rescaled_affine = _rescale_affine_for_cubic_grid(affine, orig_shape, grid_size)
+    rescaled_affine = _rescale_affine_for_cubic_grid(np.asarray(img.affine, dtype=np.float32), orig_shape, grid_size)
 
-    vol = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)  # (1, 1, D, H, W)
-    vol = F.interpolate(
-        vol,
-        size=(grid_size, grid_size, grid_size),
-        mode="trilinear",
-        align_corners=False,
-    ).squeeze(0)  # (1, G, G, G)
+    vol = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)
+    vol = F.interpolate(vol, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False).squeeze(0)
 
     fg_mask = vol.abs() > 1e-5
     if int(fg_mask.sum().item()) > 64:
         fg_vals = vol[fg_mask]
-        mean = fg_vals.mean()
-        std = fg_vals.std().clamp(min=1e-6)
-        vol = torch.where(fg_mask, (vol - mean) / std, torch.zeros_like(vol))
+        vol = torch.where(fg_mask, (vol - fg_vals.mean()) / fg_vals.std().clamp(min=1e-6), torch.zeros_like(vol))
     else:
-        std = vol.std().clamp(min=1e-6)
-        vol = (vol - vol.mean()) / std
+        vol = (vol - vol.mean()) / vol.std().clamp(min=1e-6)
 
     return {
         "volume": vol.to(dtype=out_dtype).contiguous(),
+        "body_part": body_part,
         "affine": torch.from_numpy(rescaled_affine),
         "orig_shape": torch.tensor(orig_shape, dtype=torch.long),
         "voxel_spacing_mm": torch.tensor(zooms, dtype=torch.float32),
@@ -122,49 +122,37 @@ def compile_nifti_to_tensor(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compile OASIS 2_preprocessed NIfTIs into 3_tensor .pt files.")
-    parser.add_argument(
-        "--grid-size",
-        type=int,
-        default=128,
-        help="Target cubic resolution (default: 128 for patch_size=16 -> 512 patches).",
-    )
-    parser.add_argument("--dtype", choices=["float32", "float16"], default="float32", help="Output volume dtype.")
-    parser.add_argument("--max-subjects", type=int, default=None, help="Limit subjects for fast smoke checks.")
-    parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT, help="Disk free-space floor.")
-    parser.add_argument("--overwrite", action="store_true", help="Recompute existing 3_tensor .pt files.")
+    parser = argparse.ArgumentParser(description="Compile OASIS 2_preprocessed/<sid>/im/<body_part>/ into 3_tensor.")
+    parser.add_argument("--body-part", default="all", help="Filter body_part (e.g., 'brain') or 'all'.")
+    parser.add_argument("--grid-size", type=int, default=128)
+    parser.add_argument("--dtype", choices=["float32", "float16"], default="float32")
+    parser.add_argument("--max-subjects", type=int, default=None)
+    parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
+    parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
     if not PREPROC_DIR.is_dir():
-        raise FileNotFoundError(
-            f"{PREPROC_DIR} not found. Run `python3 datasets/oasis/2_preprocess.py` before 3_tensorize.py."
-        )
+        raise FileNotFoundError(f"{PREPROC_DIR} not found. Run `python3 datasets/oasis/2_preprocess.py` first.")
 
     subject_dirs = sorted(
         d for d in PREPROC_DIR.iterdir()
         if d.is_dir() and not d.name.startswith(".") and (d / "im").is_dir()
     )
     if not subject_dirs:
-        raise FileNotFoundError(
-            f"No preprocessed subject `<sid>/im/` folders found in {PREPROC_DIR}. "
-            "Run `python3 datasets/oasis/2_preprocess.py` first."
-        )
-
+        raise FileNotFoundError(f"No `<sid>/im/` directories found in {PREPROC_DIR}.")
     if args.max_subjects is not None:
         subject_dirs = subject_dirs[: args.max_subjects]
 
+    filter_bp = None if args.body_part == "all" else normalize_body_part(args.body_part)
     out_dtype = torch.float16 if args.dtype == "float16" else torch.float32
     TENSOR_DIR.mkdir(parents=True, exist_ok=True)
-
-    written = 0
-    skipped = 0
-    multi_view_visits = 0
-    total_visits = 0
+    written = skipped = multi_view_visits = total_visits = 0
 
     for subj_dir in subject_dirs:
         sid = subj_dir.name
         nii_files = sorted(
-            p for p in (subj_dir / "im").glob("*.nii.gz") if not p.name.startswith((".", ".tmp_"))
+            p for p in (subj_dir / "im").rglob("*.nii.gz")
+            if p.is_file() and not p.name.startswith((".", ".tmp_"))
         )
         if not nii_files:
             continue
@@ -177,36 +165,35 @@ def main() -> None:
                 if isinstance(ev, dict) and "rel_path" in ev:
                     timeline_lookup[str(ev["rel_path"])] = ev
 
-        out_im_dir = TENSOR_DIR / sid / "im"
-        out_im_dir.mkdir(parents=True, exist_ok=True)
-        visit_counts: dict[int, int] = {}
-
+        visit_counts: dict[tuple[str, int], int] = {}
+        subj_written = 0
         for nii_path in nii_files:
             ensure_local_space(TENSOR_DIR, args.min_free_gb)
-            meta = parse_tier2_metadata(nii_path, timeline_lookup)
-            day_int = int(round(float(meta["days_from_t0"])))
-            visit_counts[day_int] = visit_counts.get(day_int, 0) + 1
+            bp, meta = parse_tier2_metadata(nii_path, subj_dir, timeline_lookup)
+            if filter_bp and bp != filter_bp:
+                continue
 
+            day_int = int(round(float(meta["days_from_t0"])))
+            visit_counts[(bp, day_int)] = visit_counts.get((bp, day_int), 0) + 1
+
+            out_im_bp_dir = TENSOR_DIR / sid / "im" / bp
+            out_im_bp_dir.mkdir(parents=True, exist_ok=True)
             stem = nii_path.name[: -len(".nii.gz")]
-            out_pt = out_im_dir / f"{stem}.pt"
+            out_pt = out_im_bp_dir / f"{stem}.pt"
             if out_pt.is_file() and not args.overwrite:
                 skipped += 1
                 continue
 
-            payload = compile_nifti_to_tensor(
-                nii_path=nii_path,
-                meta=meta,
-                grid_size=args.grid_size,
-                out_dtype=out_dtype,
-            )
-            tmp_pt = out_im_dir / f".tmp_{stem}.pt"
+            payload = compile_nifti_to_tensor(nii_path, bp, meta, args.grid_size, out_dtype)
+            tmp_pt = out_im_bp_dir / f".tmp_{stem}.pt"
             torch.save(payload, tmp_pt)
             tmp_pt.replace(out_pt)
             written += 1
+            subj_written += 1
 
         total_visits += len(visit_counts)
         multi_view_visits += sum(1 for count in visit_counts.values() if count >= 2)
-        print(f"[3_tensorize] {sid}: {len(nii_files)} tensor(s) across {len(visit_counts)} visit(s) -> {out_im_dir}")
+        print(f"[3_tensorize] {sid}: {len(visit_counts)} visit bucket(s), {subj_written} new shard(s) -> {TENSOR_DIR / sid / 'im'}")
 
     q_frac = (multi_view_visits / total_visits) if total_visits else 0.0
     print(

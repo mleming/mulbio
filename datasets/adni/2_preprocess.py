@@ -5,7 +5,7 @@ data/adni/2_preprocess.py
 Step 2 (1_raw -> 2_preprocessed) strictly for `adni`:
 Automatically preprocesses all available ADNI raw modalities under `data/adni/1_raw/`:
   1. Imaging (`im`): Unzipped DICOM/NIfTI subject folders and imaging `.zip`
-     archives -> `data/adni/2_preprocessed/<sid>/im/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz`
+     archives -> `data/adni/2_preprocessed/<sid>/im/brain/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz`
   2. Genomics (`gen`): Joint-called WGS `.vcf.tar` archives + fallback per-subject
      `*_snps.zip` archives (in `1_raw/gen` or `1_raw/`) ->
      `data/adni/2_preprocessed/<sid>/gen/static_variants.npz`

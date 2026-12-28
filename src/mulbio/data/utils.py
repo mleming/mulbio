@@ -24,6 +24,36 @@ import subprocess
 from typing import Iterator, TextIO
 
 
+import contextlib as _u_contextlib
+import os as _u_os
+from pathlib import Path as _u_Path
+
+
+def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
+    if not root_dir.is_dir():
+        return []
+    return sorted(
+        p for p in root_dir.rglob("*")
+        if p.is_file() and not p.name.startswith((".", ".tmp_"))
+    )
+
+
+@_u_contextlib.contextmanager
+def _scandir_recursive_files(root_dir: _u_os.PathLike[str] | str):
+    def _walk(d: _u_os.PathLike[str] | str):
+        with _u_os.scandir(d) as scan_it:
+            entries = sorted(scan_it, key=lambda e: e.name)
+        for ent in entries:
+            if ent.name.startswith((".", ".tmp_")):
+                continue
+            if ent.is_dir(follow_symlinks=False):
+                yield from _walk(ent.path)
+            else:
+                yield ent
+    yield _walk(root_dir)
+
+
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATA_ROOT = REPO_ROOT / "datasets"
 
@@ -590,7 +620,7 @@ def build_tensor_manifest(dataset: str) -> Path:
             mod_dir = subj_dir / mod
             if not mod_dir.is_dir():
                 continue
-            for pt_file in sorted(mod_dir.glob("*.pt")):
+            for pt_file in sorted(mod_dir.rglob("*.pt")):
                 acq_iso: str | None = None
                 days_from_t0: float | None = None
 
@@ -687,7 +717,7 @@ def rebase_subject_t0_if_earlier(
         mod_dir = subj_root / mod
         if not mod_dir.is_dir():
             continue
-        for fpath in sorted(mod_dir.iterdir()):
+        for fpath in sorted(_iter_files_recursive(mod_dir)):
             if not fpath.is_file() or fpath.name.startswith("."):
                 continue
             m = TEMPORAL_PREFIX_RE.match(fpath.name)
@@ -714,6 +744,6 @@ def rebase_subject_t0_if_earlier(
                 include_time_hm=include_hm,
             )
             if new_name != fpath.name:
-                fpath.replace(mod_dir / new_name)
+                fpath.replace(fpath.parent / new_name)
 
     return candidate_t0_iso

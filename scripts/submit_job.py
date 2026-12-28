@@ -45,7 +45,7 @@ def resolve_repo_root() -> Path:
 
 
 REPO_ROOT = resolve_repo_root()
-DATA_DIR = REPO_ROOT / "data"
+DATA_DIR = REPO_ROOT / "datasets"
 CONFIGS_DIR = REPO_ROOT / "configs"
 LOGS_DIR = REPO_ROOT / "logs"
 HISTORY_FILE = LOGS_DIR / "jobs_history.jsonl"
@@ -228,7 +228,7 @@ def _infer_target_key(job_slug: str, command: str) -> str:
     if job_slug.startswith("train_") or "trainer.py" in command:
         return "__trainer__"
     for ds in discover_datasets():
-        if job_slug.startswith(f"{ds.name}_") or f"data.{ds.name}." in command or f"data/{ds.name}/" in command:
+        if job_slug.startswith(f"{ds.name}_") or f"data.{ds.name}." in command or f"datasets/{ds.name}/" in command:
             return f"ds:{ds.name}"
     return "other"
 
@@ -343,7 +343,7 @@ def build_script_invocation(dataset_name: str, script_filename: str, extra_args:
     if VALID_IDENT_RE.match(dataset_name) and VALID_IDENT_RE.match(stem):
         base_cmd = f"{py} -u -m data.{dataset_name}.{stem}"
     else:
-        rel_path = Path("data") / dataset_name / script_filename
+        rel_path = Path("datasets") / dataset_name / script_filename
         base_cmd = f"{py} -u {shlex.quote(str(rel_path))}"
 
     extra = extra_args.strip()

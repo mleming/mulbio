@@ -20,7 +20,7 @@ def _populate_mock_preprocessed_tree(root: Path) -> None:
         grp.create_dataset("variants/POS", data=np.arange(128, dtype=np.int64) * 100, chunks=(64,))
 
     for ds, sid in (("oasis", "OAS30001"), ("bridge_cohort", "SUBJ01")):
-        ipath = root / "im" / ds / sid / "patches.pt"
+        ipath = root / "im" / "brain" / ds / sid / "patches.pt"
         ipath.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"subject_id": sid, "patches": torch.randn(8, 512)}, ipath)
 

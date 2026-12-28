@@ -12,7 +12,7 @@ Each dataset cohort resides under `data/<dataset>/` alongside three numbered exe
 
 - **Tier 1 (`1_raw/`)** holds unsplit, as-downloaded upstream archives, multi-sample chromosome VCF panels, clinical notes dumps, or bulk relational tables exactly as distributed by the data custodian.
 - **Tier 2 (`2_preprocessed/`)** and **Tier 3 (`3_tensor/`)** split records by `{subj_id}` and partition each subject's data into **four flat canonical modality subdirectories**—each feeding a distinct modality-specific JEPA encoder:
-  - `im/` $\rightarrow$ **Imaging JEPA** (3D neuroimaging volumes, 2D radiographs, CT/PET/MRI)
+  - `im/brain/` $\rightarrow$ **Imaging JEPA** (3D neuroimaging volumes, 2D radiographs, CT/PET/MRI)
   - `ehr_txt/` $\rightarrow$ **EHR Text JEPA** (unstructured clinical notes, discharge summaries, radiology/pathology reports)
   - `ehr_tab/` $\rightarrow$ **EHR Tabular JEPA** (structured longitudinal labs, vitals, medications, procedures, diagnoses, demographics, survival/censoring)
   - `gen/` $\rightarrow$ **Genomic JEPA** (phased/unphased WGS variants, SNP arrays, structural variants)
@@ -36,7 +36,7 @@ data/
     │   ├── _metadata/                    #   Cohort-level codebooks, normalization stats & tokenizer manifests
     │   └── {subj_id}/
     │       ├── subject_timeline.json     #   Subject baseline anchor (t0_iso, age_at_t0, static & survival metadata)
-    │       ├── im/                       #   YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz (+ .json sidecar)
+    │       ├── im/<body_part>/                       #   YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz (+ .json sidecar)
     │       ├── ehr_txt/                  #   YYYY-MM-DD[THHMM]_d+NNNNN_<note-type>_<idx>.parquet (or .txt/.json)
     │       ├── ehr_tab/                  #   YYYY-MM-DD_to_YYYY-MM-DD_events.parquet (+ outcomes.json)
     │       └── gen/                      #   static_whole-genome.zarr (or dated prefix for somatic/RNA biopsies)
@@ -45,7 +45,7 @@ data/
         ├── manifest.parquet              #   Auto-compiled derived index of all .pt files & timestamps (fast lookup)
         └── {subj_id}/
             ├── subject_timeline.json     #   Mirrored baseline anchor & right-censored outcome summary
-            ├── im/
+            ├── im/<body_part>/  # e.g., im/brain/, im/chest/
             │   ├── 2006-05-02_d+00000_ses-bl_t1-mprage_s03.pt
             │   ├── 2006-11-15_d+00197_ses-m06_t1-mprage_s04.pt
             │   └── 2008-05-08_d+00737_ses-m24_t1-mprage_s02.pt
@@ -58,7 +58,7 @@ data/
                 └── static_wgs-grch38.pt
 ```
 
-> **Sparse Modality Presence:** Only modalities actually available for a given subject and cohort are materialized on disk. For example, a `1000_genomes` subject only has `{subj_id}/gen/`; a `mimic_iv` subject linked to `mimic-iv-note` and `mimic-cxr` populates `{subj_id}/ehr_tab/`, `{subj_id}/ehr_txt/`, and `{subj_id}/im/`; and an `adni` or `uk_biobank` bridge subject can populate all four (`im/`, `ehr_txt/`, `ehr_tab/`, `gen/`). Multimodal data loaders check modality presence dynamically to build masks for `SharedLatentSpace` ($Z$).
+> **Sparse Modality Presence:** Only modalities actually available for a given subject and cohort are materialized on disk. For example, a `1000_genomes` subject only has `{subj_id}/gen/`; a `mimic_iv` subject linked to `mimic-iv-note` and `mimic-cxr` populates `{subj_id}/ehr_tab/`, `{subj_id}/ehr_txt/`, and `{subj_id}/im/brain/`; and an `adni` or `uk_biobank` bridge subject can populate all four (`im/brain/`, `ehr_txt/`, `ehr_tab/`, `gen/`). Multimodal data loaders check modality presence dynamically to build masks for `SharedLatentSpace` ($Z$).
 
 ---
 
@@ -74,7 +74,7 @@ Rather than nesting dozens of single-file date folders under `{subj_id}/{modalit
 
 | Modality / Asset Type | Filename Pattern | Example | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Episodic Encounters** (`im/`, `ehr_txt/`, longitudinal omics) | `YYYY-MM-DD_d±NNNNN_<desc>.<ext>`<br>*(or `YYYY-MM-DDTHHMM_...` when intraday time is known)* | `2008-05-08_d+00737_ses-m24_t1.pt`<br>`2154-03-11T1430_d+00002_radiology_01.pt` | Standard `ls` and `sorted(Path.glob("*.pt"))` sort encounters in exact chronological order while displaying both the calendar date and elapsed days since $t_0$. Negative lookback events prior to $t_0$ use `d-NNNNN`. |
+| **Episodic Encounters** (`im/brain/`, `ehr_txt/`, longitudinal omics) | `YYYY-MM-DD_d±NNNNN_<desc>.<ext>`<br>*(or `YYYY-MM-DDTHHMM_...` when intraday time is known)* | `2008-05-08_d+00737_ses-m24_t1.pt`<br>`2154-03-11T1430_d+00002_radiology_01.pt` | Standard `ls` and `sorted(Path.glob("*.pt"))` sort encounters in exact chronological order while displaying both the calendar date and elapsed days since $t_0$. Negative lookback events prior to $t_0$ use `d-NNNNN`. |
 | **Relative-Only Cohorts** *(no calendar date provided)* | `nodate_d±NNNNN_<desc>.<ext>` | `nodate_d+00180_followup-mri.pt` | Preserves lexical day-offset sorting when custodians strip calendar dates and release only `days_from_baseline`. |
 | **Dense Event Streams** (`ehr_tab/`) | `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.<ext>` | `2154-03-09_to_2158-11-22_trajectory.pt` | Packs thousands of irregular labs/vitals/ICD codes into a single memory-mappable tensor with per-event `days_from_t0` arrays while exposing the subject's full observation span in `ls`. |
 | **Time-Invariant Priors** (germline `gen/`) | `static_<desc>.<ext>` | `static_wgs-grch38.pt` | Explicitly signals that germline variants act as a time-invariant conditioning prior across all $t$, rather than an event restricted to a blood-draw date. |
@@ -104,7 +104,7 @@ During `2_preprocess.py`, each subject's reference time $t_0$ (defined as the ea
 
 PyTorch training loops **never rely on regex-parsing filenames** at runtime. Every `.pt` dictionary saved in `3_tensor/` embeds explicit temporal fields using pure tensors and Python primitives (compatible with PyTorch 2.6+ `torch.load(..., weights_only=True, mmap=True)`):
 
-- **Episodic `.pt` payloads (`im/`, `ehr_txt/`):**
+- **Episodic `.pt` payloads (`im/brain/`, `ehr_txt/`):**
   - `"acq_date_iso"`: `str` (e.g., `"2008-05-08T10:15:00"`, or `""` if unavailable)
   - `"days_from_t0"`: scalar `torch.float32` tensor (e.g., `tensor(737.4271)`—exact fractional days from $t_0$, preserving sub-day ICU precision for continuous rotary/Fourier time embeddings)
 - **Stream `.pt` payloads (`ehr_tab/`):**
@@ -129,11 +129,11 @@ For fast `Dataset.__init__` filtering (e.g., selecting all subjects with $\ge 2$
 | **Tier 2** | `2_preprocessed/` | **Yes**<br>`{subj_id}/{im,ehr_txt,ehr_tab,gen}` | Converts monolithic raw drops into clean, chronologically named, domain-standard files per subject and modality. Decouples expensive I/O (`dcm2niix`, VCF slicing, multi-table SQL/CSV joins) from model hyperparameter sweeps. | **im:** `.nii.gz` + `.json`, `.png`<br>**ehr_txt:** `.parquet` / `.json`<br>**ehr_tab:** `.parquet` + `.json`<br>**gen:** `.zarr` |
 | **Tier 3** | `3_tensor/` | **Yes**<br>`{subj_id}/{im,ehr_txt,ehr_tab,gen}` | Compact, pre-normalized PyTorch `.pt` dictionaries ready for `mmap=True` loading. Fast to regenerate whenever image resolution, text/variant tokenizers, or tabular binning schemes change. | `.pt` + derived `manifest.parquet` |
 
-### 3.1 `im/` — Medical & Neuroimaging (`ImagingJEPA`)
+### 3.1 `im/brain/` — Medical & Neuroimaging (`ImagingJEPA`)
 
-- **Tier 2 (`2_preprocessed/{subj_id}/im/`):**
+- **Tier 2 (`2_preprocessed/{subj_id}/im/brain/`):**
   - `YYYY-MM-DD[THHMM]_d±NNNNN_<series>.nii.gz` (3D MRI/CT/PET) or `.png` (2D CXR/DX) paired with matching `.json` sidecars recording `SeriesDescription`, acquisition ISO timestamp, `days_from_t0`, scanner parameters, and pixel/voxel spacing.
-- **Tier 3 (`3_tensor/{subj_id}/im/*.pt`):**
+- **Tier 3 (`3_tensor/{subj_id}/im/brain/*.pt`):**
   - Reoriented to canonical **RAS+** orientation (3D), foreground-masked intensity clipping ($[0.5, 99.5]$ percentiles) + z-score normalization, resampled to target grid.
   - Keys: `volume` or `image` (`float16`/`bfloat16`), `affine` (`float32` $4 \times 4$), `orig_shape` (`int32`), `voxel_spacing_mm` (`float32`), `days_from_t0` (`float32` scalar), `acq_date_iso` (`str`), `series_description` (`str`).
 

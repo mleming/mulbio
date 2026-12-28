@@ -29,6 +29,51 @@ from mulbio.data.utils import (
     read_subject_timeline,
 )
 
+
+import contextlib as _contextlib
+import os as _os
+from pathlib import Path as _Path
+from mulbio.data.imaging import CANONICAL_BODY_PARTS, DEFAULT_IMAGING_BODY_PART, extract_im_body_part
+
+
+def _iter_files_recursive(root_dir: _Path) -> list[_Path]:
+    """Recursively list files inside a modality directory (supporting `im/<body_part>/*`)."""
+    if not root_dir.is_dir():
+        return []
+    return sorted(
+        p for p in root_dir.rglob("*")
+        if p.is_file() and not p.name.startswith((".", ".tmp_"))
+    )
+
+
+@_contextlib.contextmanager
+def _scandir_recursive_files(root_dir: _os.PathLike[str] | str):
+    """Recursive `os.scandir` file iterator preserving `os.DirEntry` objects across `im/<body_part>/`."""
+    def _walk(d: _os.PathLike[str] | str):
+        with _os.scandir(d) as scan_it:
+            entries = sorted(scan_it, key=lambda e: e.name)
+        for ent in entries:
+            if ent.name.startswith((".", ".tmp_")):
+                continue
+            if ent.is_dir(follow_symlinks=False):
+                yield from _walk(ent.path)
+            else:
+                yield ent
+    yield _walk(root_dir)
+
+
+def _matches_modality_filter(modality: str, rel_path: str, allowed: object) -> bool:
+    if not allowed:
+        return True
+    allowed_set = {str(m) for m in allowed}  # type: ignore[attr-defined]
+    if modality in allowed_set:
+        return True
+    if modality == "im":
+        bp = extract_im_body_part(rel_path, default=DEFAULT_IMAGING_BODY_PART)
+        return f"im/{bp}" in allowed_set
+    return False
+
+
 IndexSource = Literal["auto", "parquet", "csv", "scan"]
 
 
@@ -45,6 +90,33 @@ class TensorEventRecord:
     is_static: bool
     rel_path: str
     abs_path: Path
+
+    def __post_init__(self) -> None:
+        if getattr(self, "modality", None) == "im" and hasattr(self, "abs_path") and hasattr(self, "rel_path"):
+            ap = _Path(self.abs_path)
+            if not ap.exists() and ap.parent.name == "im":
+                cand = ap.parent / DEFAULT_IMAGING_BODY_PART / ap.name
+                if cand.exists():
+                    object.__setattr__(self, "abs_path", cand)
+                    ap = cand
+            if ap.parent.parent.name == "im":
+                bp = ap.parent.name
+                rp_parts = [x for x in str(self.rel_path).replace("\\", "/").split("/") if x]
+                if len(rp_parts) == 2 and rp_parts[0] == "im":
+                    object.__setattr__(self, "rel_path", f"im/{bp}/{ap.name}")
+                elif len(rp_parts) == 3 and rp_parts[1] == "im":
+                    object.__setattr__(self, "rel_path", f"{rp_parts[0]}/im/{bp}/{ap.name}")
+
+    @property
+    def body_part(self) -> str | None:
+        if self.modality != "im":
+            return None
+        return extract_im_body_part(self.rel_path, default=DEFAULT_IMAGING_BODY_PART)
+
+    @property
+    def sub_modality(self) -> str:
+        bp = self.body_part
+        return f"im/{bp}" if bp else self.modality
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +201,9 @@ def _scan_records_from_dirs(tier_root: Path, dataset: str) -> list[TensorEventRe
             mod_dir = subj_dir / mod
             if not mod_dir.is_dir():
                 continue
-            for pt_file in sorted(mod_dir.glob("*.pt")):
+            for pt_file in sorted(mod_dir.rglob("*.pt")):
+                if pt_file.name.startswith((".", ".tmp_")):
+                    continue
                 acq_iso: str | None = None
                 days_val = 0.0
                 is_static = pt_file.name.startswith("static_")
@@ -243,7 +317,7 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
 
         by_subject: dict[str, list[TensorEventRecord]] = {}
         for rec in all_records:
-            if rec.modality not in allowed_mods:
+            if not _matches_modality_filter(rec.modality, rec.rel_path, allowed_mods):
                 continue
             if allowed_sids is not None and rec.subject_id not in allowed_sids:
                 continue
@@ -359,7 +433,7 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
                 continue
             if rec.is_static:
                 static_by_subject.setdefault(rec.subject_id, []).append(rec)
-            elif rec.modality in (ctx_mods | tgt_mods):
+            elif _matches_modality_filter(rec.modality, rec.rel_path, ctx_mods | tgt_mods):
                 by_subject.setdefault(rec.subject_id, []).append(rec)
 
         self.static_by_subject = static_by_subject
@@ -368,10 +442,10 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
         for sid in sorted(by_subject):
             events = sorted(by_subject[sid], key=lambda r: (r.days_from_t0, r.rel_path))
             for i, ctx in enumerate(events):
-                if ctx.modality not in ctx_mods:
+                if not _matches_modality_filter(ctx.modality, ctx.rel_path, ctx_mods):
                     continue
                 for j, tgt in enumerate(events):
-                    if tgt.modality not in tgt_mods:
+                    if not _matches_modality_filter(tgt.modality, tgt.rel_path, tgt_mods):
                         continue
                     if i == j and not allow_same_event:
                         continue
@@ -438,13 +512,14 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         self.buckets_by_subject: dict[str, list[int]] = {}
 
         for sid in sorted(subject_events):
-            by_mod: dict[str, list[TensorEventRecord]] = {}
+            by_mod: dict[tuple[str, str | None], list[TensorEventRecord]] = {}
             for rec in subject_events[sid]:
                 if not rec.is_static:
-                    by_mod.setdefault(rec.modality, []).append(rec)
+                    by_mod.setdefault((rec.modality, rec.body_part), []).append(rec)
 
-            for mod in sorted(by_mod):
-                evs = sorted(by_mod[mod], key=lambda r: (r.days_from_t0, r.rel_path))
+            for mod_key in sorted(by_mod, key=lambda k: (k[0], k[1] or '')):
+                mod = mod_key[0]
+                evs = sorted(by_mod[mod_key], key=lambda r: (r.days_from_t0, r.rel_path))
                 cur_bucket: list[TensorEventRecord] = []
                 anchor_day = 0.0
                 for rec in evs:
@@ -524,3 +599,5 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
             "view1": payload1,
             "view2": payload2,
         }
+
+# _body_part_wrapped: handled natively via _matches_modality_filter
