@@ -1,16 +1,68 @@
-# MulBio: Multimodal Biomedical World-Model & Cross-Modal Synthesis Framework
+# MulBio
 
-Note that this project is currently in early development.
+**A multimodal biomedical world model: four JEPA encoders, one patient latent space.**
 
-**MulBio** (`pip install mulbio`) is a PyTorch library and clinical world-model framework comprising **four modality-specific Joint-Embedding Predictive Architectures (JEPAs)**—for **Whole-Genome Sequencing (`gen`)**, **Medical/Neuroimaging (`im`)**, **Unstructured Clinical Notes (`ehr_txt`)**, and **Structured Longitudinal EHR (`ehr_tab`)**—that project onto a **common patient latent space** $Z$. By unifying heterogeneous, time-stamped patient records on a shared manifold, MulBio targets two primary downstream outcomes:
+[![CI](https://github.com/mleming/mulbio/actions/workflows/ci.yml/badge.svg)](https://github.com/mleming/mulbio/actions/workflows/ci.yml)
+[![Pages](https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml/badge.svg)](https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml)
+[![PyPI](https://img.shields.io/pypi/v/mulbio.svg)](https://pypi.org/project/mulbio/)
+[![Python](https://img.shields.io/pypi/pyversions/mulbio.svg)](https://pypi.org/project/mulbio/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-1. **Cross-Modal Synthetic Data Generation:** Translating representations in the shared latent space $Z$ into target biological or clinical modalities to synthesize realistic, patient-conditioned cross-modal data (e.g., generating synthetic imaging or clinical trajectories conditioned on genomic, narrative, and structured EHR embeddings).
+[**Live results**](https://mleming.github.io/mulbio/experiments/) ·
+[**API reference**](https://mleming.github.io/mulbio/api/) ·
+[**Data pipeline**](datasets/README.md) ·
+[**Scripts**](scripts/README.md)
 
-2. **Longitudinal Outcome & Counterfactual Modeling:** Performing direct latent-space perturbations, interventions, and continuous-time rollouts ($\Delta z$ over elapsed $\Delta t$) within a JEPA world-model framework—paired with Mahalanobis out-of-distribution reality checking and right-censored survival readouts—to forecast disease progression and treatment trajectories.
+> [!NOTE]
+> Early development. Interfaces, checkpoints and schemas are still moving.
 
-MulBio uses multiple open-source biomedical datasets. These are not themselves open to the public, but this repo contains preprocessing scripts (`datasets/<dataset>/`) for each if you have copies of the datasets on your own computing environments or wish to apply for access directly from their custodians.
+MulBio trains four modality-specific **Joint-Embedding Predictive Architectures (JEPAs)** — over
+whole-genome sequencing (`gen`), medical imaging (`im`), clinical notes (`ehr_txt`) and structured
+longitudinal EHR (`ehr_tab`) — and projects all four onto a shared, time-anchored patient latent
+space $Z$. Two things follow from putting heterogeneous records on one manifold:
 
-## Architecture Overview
+1. **Cross-modal synthesis.** Decode a point in $Z$ into a modality the patient never had measured —
+   synthetic imaging conditioned on genomics and clinical history, or missing-modality imputation
+   grounded in real patient geometry.
+2. **Longitudinal and counterfactual modelling.** Roll the latent forward in continuous time
+   ($\Delta z$ over elapsed $\Delta t$), perturb it, and read out right-censored survival — with a
+   Mahalanobis check flagging trajectories that have drifted off the training manifold.
+
+MulBio ships code and weights only. Every cohort it trains on is access-controlled by its own
+custodian; this repository contains the ETL to process them once you have access.
+
+---
+
+## Quick start
+
+No data or GPU required — this trains every stage end to end on a simulated cohort in about a minute:
+
+```bash
+git clone https://github.com/mleming/mulbio && cd mulbio
+pip install -e ".[dev,api,pages]"
+
+pytest                                           # 66 tests, ~2 min on CPU
+python3 scripts/build_pages_assets.py            # all 4 stages + held-out metrics -> web/data/
+python3 trainer.py configs/smoke_gen_1000g.json  # a single JEPA trunk on synthetic input
+```
+
+Then open [`web/index.html`](web/index.html) locally, or browse the published build at
+[mleming.github.io/mulbio/experiments](https://mleming.github.io/mulbio/experiments/).
+
+## Repository layout
+
+| Path | What lives there |
+| ----- | ----- |
+| [`src/mulbio/models/`](src/mulbio/models) | The four JEPA trunks, `SharedLatentSpace`, fusion block, CVAE decoders, survival head |
+| [`src/mulbio/data/`](src/mulbio/data) | Tier-3 loaders, subject-level splits, collation, genomic/EHR feature utilities |
+| [`src/mulbio/eval/`](src/mulbio/eval) | Leaderboard and [clinical readout metrics](src/mulbio/eval/clinical.py) (probes, C-index, Brier, PSNR/SSIM) |
+| [`datasets/<cohort>/`](datasets) | Per-cohort ETL: `1_download.py` → `2_preprocess.py` → `3_tensorize.py` |
+| [`configs/`](configs) | Training configs consumed by [`trainer.py`](trainer.py) |
+| [`scripts/`](scripts) | [Job launcher](scripts/submit_job.py), [TUI viewers](scripts/README.md), Pages asset builder |
+| [`web/`](web) | GitHub Pages site; [`web/data/`](web/data) holds committed per-stage metrics and figures |
+| [`cloud_api/`](cloud_api) | FastAPI inference service for Cloud Run |
+
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -37,155 +89,272 @@ flowchart LR
     end
 ```
 
-### Key Design Principles
+### Design principles
 
-1. **Four Modality-Specific JEPA Trunks:** Separating structured clinical event streams (`ehr_tab`) from unstructured clinical narratives (`ehr_txt`) alongside `im` and `gen` allows each unimodal encoder to pretrain on its largest native corpus via masked latent prediction against a stop-gradient exponential moving average (EMA) target encoder plus a VICReg variance floor.
+1. **Four modality-specific trunks.** Separating structured event streams (`ehr_tab`) from
+   unstructured narratives (`ehr_txt`), alongside `im` and `gen`, lets each encoder pretrain on its
+   largest native corpus. All four use masked latent prediction against a stop-gradient EMA target
+   encoder, plus a VICReg variance floor to prevent collapse. `ehr_tab` and `ehr_txt` share the
+   [`EHRJEPA`](src/mulbio/models/ehr_jepa.py) implementation with separate weights and vocabularies.
 
-2. **Graceful Missing-Modality Projection into $Z$:** Lightweight projection adapters align `GenomicJEPA`, `ImagingJEPA`, `EHRTextJEPA`, and `EHRTabularJEPA` onto the shared manifold $Z$. At inference time, patients with any subset of 1 to 4 modalities map directly into $Z$.
+2. **Graceful missing modalities.** Projection adapters in
+   [`SharedLatentSpace`](src/mulbio/models/latent_space.py) align every trunk onto $Z$, so a patient
+   with any subset of 1 to 4 modalities maps into the same manifold. The published
+   [Stage 2 figure](https://mleming.github.io/mulbio/experiments/) quantifies what each missing
+   modality costs.
 
-3. **Synthetic Data Generation via Cross-Modal Translation:** Conditioned decoders and cross-modal translators map embeddings from $Z$ into unobserved or target modalities, enabling privacy-aware synthetic cohort generation and missing-modality imputation grounded in real patient geometry.
+3. **Synthesis by cross-modal translation.** Frozen-JEPA-conditioned decoders
+   ([`cvae_decoders.py`](src/mulbio/models/cvae_decoders.py)) map $Z$ back into a target modality,
+   enabling privacy-aware synthetic cohorts and missing-modality imputation.
 
-4. **Longitudinal Outcome Modeling via Direct JEPA Latent Perturbations:** Rather than autoregressively simulating noisy raw tokens or pixels at every future step, MulBio applies continuous-time temporal dynamics and counterfactual modifications directly to $z \in Z$ ($z_{t+\Delta t} = f_{\text{JEPA}}(z_t, \Delta t, a_t)$), pairing latent rollouts with Mahalanobis manifold-drift checks and discrete-time right-censored survival heads $h(t_k \mid z)$.
+4. **Latent-space world modelling.** Rather than autoregressively simulating raw pixels or tokens,
+   MulBio applies continuous-time dynamics directly to $z \in Z$
+   ($z_{t+\Delta t} = f_{\text{JEPA}}(z_t, \Delta t, a_t)$), pairing rollouts with Mahalanobis
+   drift checks and discrete-time right-censored survival heads $h(t_k \mid z)$.
 
-## Longitudinal Data Pipeline & Storage Schema (`datasets/`)
+## Data pipeline and storage schema
 
-All dataset ETL scripts follow a reproducible three-tier layout under `datasets/<dataset>/{1_raw,2_preprocessed,3_tensor}` (documented in full in [`datasets/README.md`](datasets/README.md)):
+Every cohort follows the same three-tier layout under `datasets/<cohort>/`, documented in full in
+[`datasets/README.md`](datasets/README.md):
 
-- **`1_raw/`** stores untouched upstream downloads (unsplit `.zip` archives, multi-sample `.vcf.gz`, bulk `.csv.gz`, BIDS directories).
-- **`2_preprocessed/{subj_id}/{im/<body_part>,ehr_txt,ehr_tab,gen}/`** and **`3_tensor/{subj_id}/{im/<body_part>,ehr_txt,ehr_tab,gen}/`** partition each patient's records into standardized modality directories with **human-readable, chronologically sorted filenames** anchored to each subject's baseline $t_0$ (`subject_timeline.json`):
-  - **Episodic encounters (`im/brain/`, `im/chest/`, `ehr_txt/`):** `YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt` (e.g., `2008-05-08_d+00737_ses-m24_t1-mprage.pt`), keeping chronological trajectories obvious in `ls` while embedding exact fractional `days_from_t0` inside every `.pt` dictionary so HIPAA date-shifted cohorts (such as MIMIC-IV) align seamlessly with real-date cohorts (such as ADNI).
-  - **Dense tabular streams (`ehr_tab/`):** `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.pt` packing irregular event sequences with per-event `days_from_t0` vectors.
-  - **Time-invariant germline priors (`gen/`):** `static_wgs-grch38.pt` conditioning baseline synthesis and longitudinal transitions across all $t$.
+| Tier | Contents |
+| ----- | ----- |
+| `1_raw/` | Untouched upstream downloads — `.zip` archives, multi-sample `.vcf.gz`, bulk `.csv.gz`, BIDS trees |
+| `2_preprocessed/` | Canonical-orientation NIfTI, extracted event tables, sparse variant calls |
+| `3_tensor/` | Batchable `.pt` tensors, one directory per subject |
 
-Multi-cohort pooling is supported across `LongitudinalSubjectDataset`, `LongitudinalPairDataset`, `VisitViewDataset`, and `trainer.py` via `"dataset": ["adni", "oasis", "abide", "openneuro"]` (see `configs/pooled_brain_im.json`).
+Tiers 2 and 3 both partition a patient into
+`<subject_id>/{im/<body_part>,ehr_txt,ehr_tab,gen}/`, with chronologically sortable filenames
+anchored to that subject's baseline $t_0$ (recorded in `subject_timeline.json`):
 
-## Interactive Job Launcher (`scripts/submit_job.py`) & Pipeline Stages
+- **Episodic encounters** (`im/brain/`, `im/chest/`, `ehr_txt/`) —
+  `YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt`, e.g. `2008-05-08_d+00737_ses-m24_t1-mprage.pt`.
+  Trajectories stay obvious in `ls`, while exact fractional `days_from_t0` lives inside every `.pt`,
+  so HIPAA date-shifted cohorts (MIMIC-IV) align with real-date cohorts (ADNI).
+- **Dense tabular streams** (`ehr_tab/`) — `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.pt`, packing
+  irregular event sequences with per-event `days_from_t0` vectors.
+- **Time-invariant germline priors** (`gen/`) — `static_wgs-grch38.pt`, conditioning both baseline
+  synthesis and longitudinal transitions at every $t$.
 
-`scripts/submit_job.py` provides an arrow-key (`curses`) terminal launcher and live `PGID` process tracker for detached (`nohup`) jobs, with rough disk and runtime estimates shown in each menu:
+Splits are **subject-level and stratified**, so no patient's visits can straddle train and test.
+Subjects used to fit vocabularies, Set-BPE grammars and feature scalers during ETL are recorded in
+`preprocessing_fit_manifest.json` and pinned to the training split, keeping those artifacts out of
+the evaluation set.
 
-```bash
-chmod +x scripts/submit_job.py
-./scripts/submit_job.py
+Multi-cohort pooling works across all loaders and [`trainer.py`](trainer.py) via a list:
+
+```jsonc
+// configs/pooled_brain_im.json
+"dataset": ["adni", "oasis", "abide", "openneuro"]
 ```
 
-Key workflows available from the menu (or directly via the `submit_job.py` stage flags):
+## Training stages
 
-- **Dataset ETL (`1_download.py`, `2_preprocess.py`, `3_tensorize.py`):** Run individual stages or chained `2_preprocess -> 3_tensorize` with zero required CLI arguments across discovered cohorts in `datasets/`.
-- **Full End-to-End Smoke Test (`~50 MB disk | ~10–30 sec`):** Pools tiny/synthetic inputs through JEPA heads, Stage-2 fusion + continuous-time predictor, exports a unified `MulbioPipeline` bundle, runs the **`age + 0` identity check**, logs to MLflow, and writes the GitHub Pages stage artifacts (`python3 scripts/submit_job.py --run-smoke-e2e`).
-- **Stage-1 JEPA Heads (`trainer.py configs/*.json`):** Pretrain individual or pooled modality encoders (`im`, `ehr_tab`, `ehr_txt`, `gen`).
-- **Stage-2 Fusion & Predictor (`~200 MB–1 GB | ~5–30 min GPU`):** Train `SharedLatentSpace` / `ModalityFusionBlock` and the continuous-time predictor with selected heads (`python3 scripts/submit_job.py --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.pt`).
-- **Stage-3 CVAE Decoders (`~500 MB–2 GB | ~15–60 min GPU`):** Train frozen-JEPA-conditioned output decoders for imaging, tabular, text, or genomic synthesis (`python3 scripts/submit_job.py --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im`).
-- **Export & Verify:** `--run-smoke-e2e` packages weights into a unified `.pt` bundle compatible with `mulbio.api.MulbioPipeline` and verifies `age_out = age_in + 0` identity preservation (`checkpoints/smoke_e2e/mulbio_unified.pt`).
-- **GitHub Pages stage artifacts:** Render per-stage metrics and figures into `web/data/` (`python3 scripts/build_pages_assets.py`). See [Deploying the Interactive Website](#deploying-the-interactive-website-githubio--google-cloud-run-services).
+[`scripts/submit_job.py`](scripts/submit_job.py) is an arrow-key `curses` launcher and live `PGID`
+tracker for detached `nohup` jobs, showing rough disk and runtime estimates per menu entry:
 
-## Viewers & Inspection
+```bash
+chmod +x scripts/submit_job.py && ./scripts/submit_job.py
+```
 
-Inspect preprocessed or generated artifacts locally with standard viewers or the web sandbox:
+| Stage | What it does | Typical cost | Direct command |
+| ----- | ----- | ----- | ----- |
+| **ETL** | Download, preprocess and tensorize a cohort | Varies by cohort | `python3 datasets/<cohort>/{1_download,2_preprocess,3_tensorize}.py` |
+| **Smoke test** | All stages end to end, plus the `age + 0` identity check | ~50 MB, 10–30 s | `python3 scripts/submit_job.py --run-smoke-e2e` |
+| **1 — JEPA trunks** | Pretrain one or more modality encoders | Cohort-dependent | `python3 trainer.py configs/oasis_im.json` |
+| **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock` and the continuous-time predictor | 200 MB–1 GB, 5–30 min GPU | `python3 scripts/submit_job.py --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.safetensors` |
+| **3 — Decoders** | Train frozen-JEPA-conditioned CVAE decoders per modality | 500 MB–2 GB, 15–60 min GPU | `python3 scripts/submit_job.py --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
+| **4 — Evaluation** | Score held-out clinical readouts and render the site artifacts | ~1 min CPU | `python3 scripts/build_pages_assets.py` |
 
-- **3D Neuroimaging (`.nii.gz`):** Open canonical RAS+ volumes in `datasets/<cohort>/2_preprocessed/<sid>/im/brain/` or rolled-out NIfTI outputs from `mulbio --input ... --age ... --out-age ...` with **FSLeyes**, **ITK-SNAP**, **3D Slicer**, or any browser NIfTI viewer.
-- **Chest Radiographs (`.dcm` / `.jpg`):** Inspect Tier-2 scans and CheXpert sidecar JSONs under `datasets/mimic_iv/2_preprocessed/<sid>/im/chest/`.
-- **Timelines & MLflow Metrics:** Each subject folder includes a human-readable `subject_timeline.json`; training runs log to `mlflow`, and `scripts/build_pages_assets.py` renders per-stage metrics and figures into `web/data/` for viewing on GitHub Pages (`https://mleming.github.io/mulbio/`).
+Stage 1 writes `jepa_<head>.safetensors` into its configured `training.output_dir`, which is the
+name stages 2 and 3 discover. The smoke test additionally exports a unified
+`checkpoints/smoke_e2e/mulbio_unified.pt` bundle loadable by
+[`mulbio.api.MulbioPipeline`](src/mulbio/api.py).
 
-## Installation & Downloading Pretrained Models
+## Evaluation
 
-Install directly via `pip`:
+Beyond the self-supervised objective, [`src/mulbio/eval/clinical.py`](src/mulbio/eval/clinical.py)
+scores the frozen representations the way a clinical reviewer would ask, always on held-out
+subjects:
+
+- **Cross-modal readout** — ridge probes from each modality latent onto each clinical variable, so
+  you can read off which variables genomics actually carries versus imaging or EHR. Each cell is
+  compared against a probe on that modality's *raw* inputs, which bounds what any representation of
+  it could contain.
+- **Generated image fidelity** — PSNR and SSIM against held-out volumes, with the worst case shown
+  rather than averaged away.
+- **Survival** — Harrell's C-index, censoring-aware Brier score by horizon, and a reliability curve
+  with its expected calibration error.
+- **Per-cohort breakdown** — the same probes scored within each cohort, which is where site effects
+  and acquisition differences surface.
+
+Results publish to [the experiments page](https://mleming.github.io/mulbio/experiments/) with
+provenance (source, commit, seed) stamped into every figure.
+
+## Datasets
+
+> [!IMPORTANT]
+> **Data governance.** MulBio distributes source code and model weights only. No raw patient
+> records or credentialed DUA datasets are hosted in this repository, bundled into the pip package,
+> or served by the web demo. Request access from each custodian directly. Portal-gated cohorts such
+> as ADNI require credentials before `1_download.py` can fetch anything.
+
+Large unimodal corpora sharpen individual trunks; **multi-modality bridge cohorts** are what train
+the `SharedLatentSpace` adapters and cross-modal translators. Counts and sizes are approximate and
+vary with release version and selected derivatives.
+
+**Legend** — ✅ available · — not present. Italics mark a partial or derived subset rather than the full modality.
+Tick the first column as you acquire and process each cohort.
+
+### Integrated cohorts
+
+These have working ETL in this repository.
+
+| ☑ | Cohort | `gen` | `im` | `ehr_tab` | `ehr_txt` | Access tier | Subjects | Raw size | ETL |
+| :---: | ----- | :---: | :---: | :---: | :---: | ----- | ----- | ----- | ----- |
+| ⬜ | [1000 Genomes (30x GRCh38)](https://www.internationalgenome.org/data-portal/data-collection/30x-grch38) | ✅ | — | — | — | Open ([EBI FTP](http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/) / IGSR) | 3,202 (2,504 unrelated + 698 trio) | 70–90 GB phased chr1–22 `.vcf.gz` | [`1000_genomes/`](datasets/1000_genomes) |
+| ⬜ | [ADNI](https://adni.loni.usc.edu/data-samples/access-data/) | ✅ | ✅ | ✅ | ✅ | Open w/ DUA ([LONI IDA](https://ida.loni.usc.edu/)) | 2,500–3,000+ longitudinal (ADNI-1/GO/2/3/4) | 250–500+ GB (~295 GB structural MRI) | [`adni/`](datasets/adni) |
+| ⬜ | [MIMIC-IV v3.1](https://physionet.org/content/mimiciv/) + [MIMIC-CXR-JPG](https://physionet.org/content/mimic-cxr-jpg/) + [Note](https://physionet.org/content/mimic-iv-note/) + [ECG](https://physionet.org/content/mimic-iv-ecg/) | — | ✅ | ✅ | ✅ | Credentialed ([PhysioNet](https://physionet.org/) CITI + DUA) | ~365k patients; 65,379 w/ CXR (377,110 images) | 8–12 GB tables + 550–600 GB CXR-JPG | [`mimic_iv/`](datasets/mimic_iv) |
+| ⬜ | [OASIS-3 & OASIS-4](https://sites.wustl.edu/oasisbrains/) | — | ✅ | ✅ *CDR only* | — | Open w/ DUA ([NITRC / XNAT](https://www.nitrc.org/projects/oasis)) | ~2,000+ (1,378 OASIS-3; 663 OASIS-4) | 150–400+ GB structural MRI | [`oasis/`](datasets/oasis) |
+| ⬜ | [ABIDE-I & ABIDE-II](https://fcon_1000.projects.nitrc.org/indi/abide/) | — | ✅ | ✅ *phenotypic* | — | Open w/ login ([NITRC](https://www.nitrc.org/projects/abide/) / INDI S3) | 2,226 across 20+ sites | 35–60 GB structural T1w | [`abide/`](datasets/abide) |
+| ⬜ | [eICU Collaborative Research Database](https://physionet.org/content/eicu-crd/) | — | — | ✅ | — | Credentialed (PhysioNet CITI + DUA) | ~139k patients, 200k+ ICU stays, 208 hospitals | 2.5–3.5 GB `.csv.gz` | [`eicu/`](datasets/eicu) |
+| ⬜ | [OpenNeuro (BIDS)](https://openneuro.org/) | — | ✅ | — | — | Open CC0 (AWS S3 / DataLad) | 55,000+ across 1,000+ datasets | 5–100+ GB per collection | [`openneuro/`](datasets/openneuro) |
+
+[`datasets/mimic_iv/1_download.py`](datasets/mimic_iv/1_download.py) fetches MIMIC-IV, MIMIC-CXR-JPG,
+MIMIC-CXR reports, MIMIC-IV-Note and MIMIC-IV-ECG, and bounds the 550 GB image pull with
+`--cxr-max-images`, `--cxr-max-subjects`, `--cxr-partitions` or `--cxr-metadata-only`.
+[MIMIC-IV-Echo](https://physionet.org/content/mimic-iv-echo/) is not yet wired in. Other per-cohort
+notes live alongside their scripts, e.g. the default 7-study pack in
+[`datasets/openneuro/README.md`](datasets/openneuro/README.md).
+
+### Candidate cohorts
+
+Targeted for future ETL. Roles are what each would contribute, not what is implemented.
+
+| ☑ | Cohort | `gen` | `im` | `ehr_tab` | `ehr_txt` | Access tier | Subjects | Raw size | Role in MulBio |
+| :---: | ----- | :---: | :---: | :---: | :---: | ----- | ----- | ----- | ----- |
+| ⬜ | [MIMIC-IV Clinical Database Demo](https://physionet.org/content/mimic-iv-demo/) | — | — | ✅ | — | **Open ODC-By, no login** | 100 patients, 275 admissions | 15–25 MB | The one cohort with no access barrier — CI fixtures and shareable tutorials |
+| ⬜ | [UK Biobank](https://www.ukbiobank.ac.uk/) / [All of Us](https://www.researchallofus.org/) | ✅ | ✅ | ✅ | ✅ | Institutional / cloud workbench | 500k UKB (100k imaging) / 400k+ AoU (245k+ WGS) | Petabyte-scale; 5–50+ GB per extract | Population-scale paired WGS + MRI + EHR trajectory modelling |
+| ⬜ | [TCGA](https://portal.gdc.cancer.gov/) & [CPTAC](https://proteomics.cancer.gov/programs/cptac) ([TCIA](https://www.cancerimagingarchive.net/)) | ✅ | ✅ | ✅ | ✅ *path reports* | Open / controlled germline (NCI GDC) | 11,000+ TCGA, 1,500+ CPTAC (4,000+ w/ scans) | 50–200 GB clinical to multi-TB imaging | Genomics ↔ imaging ↔ survival bridge |
+| ⬜ | [ROSMAP / AMP-AD](https://adknowledgeportal.synapse.org/) | ✅ | ✅ *subset MRI* | ✅ | — | Controlled DUA (Synapse) | 3,500+ enrolled, 1,200+ w/ WGS | 50–150 GB WGS + clinical | Paired WGS, cognitive trajectories, neuropathology outcomes |
+| ⬜ | [CheXpert Plus](https://aimi.stanford.edu/datasets/chexpert-plus) / [PadChest](https://bimcv.cipf.es/bimcv-projects/padchest/) / [NIH ChestX-ray14](https://nihcc.app.box.com/v/ChestXray-NIHCC) | — | ✅ | — | ✅ *reports* | Open / academic DUA | 64,540 / 67,000 / 30,805 patients (500k+ CXRs) | 11 GB to ~1 TB full-res | Large-scale radiograph ↔ report synthesis probing |
+| ⬜ | [MIMIC-IV-ED](https://physionet.org/content/mimic-iv-ed/) | — | — | ✅ *triage* | — | Credentialed (PhysioNet) | ~205k patients, 425k ED stays | 500–700 MB `.csv.gz` | ED triage vitals linked to inpatient trajectories |
+| ⬜ | [HiRID](https://physionet.org/content/hirid/) & [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (PhysioNet & EASY/DANS) | 33,905 HiRID + 20,109 Amsterdam | 5–10 GB + 7–12 GB | High-frequency European ICU series for cross-continent domain shift |
+| ⬜ | [IXI Dataset](https://brain-development.org/ixi-dataset/) | — | ✅ | — | — | **Open CC BY-SA 3.0, no DUA wait** | 580–600 healthy adults | 15–25 GB `.nii.gz` | Fast imaging smoke tests, multi-contrast MRI translation |
+| ⬜ | [Human Connectome Project](https://www.humanconnectome.org/study/hcp-young-adult) | — *(twin/SNP restricted)* | ✅ | — | — | Open w/ data use terms ([ConnectomeDB](https://balsa.wustl.edu/)) | 1,206 young adults (1,113 w/ 3T/7T) | 40–80 GB structural subset | High-resolution 3T/7T spatial representation learning |
+| ⬜ | [BraTS](https://www.synapse.org/brats) & [RSNA Intracranial Hemorrhage](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection) | — | ✅ | — | — | Open competition / academic | 1,250–2,000+ BraTS; 25,000+ RSNA exams | 15–35 GB + ~180 GB | Neuro-oncology MRI and acute head CT linear-probe benchmarks |
+| ⬜ | [HGDP](https://www.internationalgenome.org/data-portal/data-collection/hgdp) & [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) | ✅ | — | — | — | Open (IGSR / EBI / Sanger) | 929 HGDP (54 pops) + 300 SGDP (142 pops) | 30–60 GB phased WGS | Diverse global panels complementing 1000 Genomes |
+| ⬜ | [HGSVC](https://www.internationalgenome.org/data-portal/data-collection/hgsvc3) | ✅ | — | — | — | Open (IGSR / [hgsvc.org](https://www.hgsvc.org/resources)) | 65–70 haplotype-resolved samples | 5–20 GB phased SV/indel VCFs | Haplotype-resolved structural variants overlapping 1000 Genomes |
+| ⬜ | [ClinVar](https://www.ncbi.nlm.nih.gov/clinvar/) & [gnomAD v4](https://gnomad.broadinstitute.org/downloads) | ✅ *(annotation)* | — | — | — | Open (NCBI FTP / Broad) | 807,162 gnomAD individuals; 2.5M+ ClinVar records | 200 MB to 450–600 GB | Pathogenicity labels and allele frequencies for rare-variant perturbations |
+
+## Inspecting data and outputs
+
+- **3D neuroimaging (`.nii.gz`)** — open canonical RAS+ volumes from
+  `datasets/<cohort>/2_preprocessed/<sid>/im/brain/`, or rollout outputs from
+  `mulbio --input ... --age ... --out-age ...`, in
+  [FSLeyes](https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FSLeyes),
+  [ITK-SNAP](http://www.itksnap.org/), [3D Slicer](https://www.slicer.org/), or any browser NIfTI
+  viewer.
+- **In-terminal viewers** — [`scripts/view_medical.py`](scripts/view_medical.py) renders NIfTI,
+  DICOM, Tier-3 `.pt` tensors and 2D radiographs directly in an SSH session via `curses`, with no
+  X11 forwarding. [`scripts/view_genomics.py`](scripts/view_genomics.py) does the same for VCFs,
+  LD windows and live Set-BPE view re-rolling. Controls are documented in
+  [`scripts/README.md`](scripts/README.md).
+- **Chest radiographs** — Tier-2 scans and CheXpert sidecar JSONs under
+  `datasets/mimic_iv/2_preprocessed/<sid>/im/chest/`.
+- **Timelines and metrics** — each subject folder carries a readable `subject_timeline.json`;
+  training logs to MLflow, and [`scripts/build_pages_assets.py`](scripts/build_pages_assets.py)
+  renders per-stage metrics and figures into [`web/data/`](web/data).
+
+## Installation and pretrained weights
 
 ```bash
 pip install mulbio
-# Optional extras for local VCF/Zarr ETL, NIfTI/DICOM imaging, or running the Cloud Run API:
-pip install "mulbio[genomics,imaging,api]"
+
+# Optional extras: VCF/Zarr ETL, NIfTI/DICOM imaging, the Cloud Run API, figure rendering
+pip install "mulbio[genomics,imaging,api,pages]"
 ```
 
-List and download pretrained `.safetensors` checkpoints hosted on **Hugging Face Hub**:
+List and download `.safetensors` checkpoints from the Hugging Face Hub:
 
 ```bash
 mulbio list
 mulbio download --model mulbio-genomic-jepa-base
 ```
 
-Or load directly in Python:
+Or load them directly:
 
 ```python
 from mulbio import load_pretrained
 
 genomic_jepa = load_pretrained("mulbio-genomic-jepa-base", device="cpu")
 imaging_jepa = load_pretrained("mulbio-imaging-jepa-base", device="cpu")
-ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base", device="cpu")  # shared by ehr_tab and ehr_txt
-shared_space = load_pretrained("mulbio-shared-latent-v1", device="cpu")
-survival     = load_pretrained("mulbio-survival-head-v1", device="cpu")
+ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base",     device="cpu")  # ehr_tab and ehr_txt
+shared_space = load_pretrained("mulbio-shared-latent-v1",  device="cpu")
+survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")
 ```
 
-## Open-Source Datasets & Collection Checklist
+## Deployment
 
-> **Data Governance Notice:** MulBio distributes source code and model weights only. **No raw patient records or credentialed DUA datasets are hosted in this repository, bundled in the pip package, or served by the web demo.** Researchers reproducing pretraining from scratch should request access directly from each upstream data custodian. See [`datasets/README.md`](datasets/README.md) for the three-tier ETL pipeline (`1_raw` $\rightarrow$ `2_preprocessed` $\rightarrow$ `3_tensor`). Every cohort ships all three stages; portal-gated cohorts such as ADNI still require you to obtain credentials from the custodian before `1_download.py` can fetch anything.
+### GitHub Pages
 
-Because unimodal corpora rarely contain all four modalities at once, large unimodal benchmarks sharpen individual JEPA trunks while **multi-modality bridge cohorts** train the `SharedLatentSpace` alignment adapters (`Proj_G`, `Proj_I`, `Proj_T`, `Proj_E`) and cross-modal translators. Approximate subject counts and raw storage footprints below depend on release versions and selected modalities/derivatives:
+In the repository, set **Settings → Pages → Source** to **GitHub Actions**, then add
+`MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` under
+**Settings → Secrets and variables → Actions**.
 
-| Collected & Processed | Dataset & Portal Link | EHR (`ehr_tab` / `ehr_txt`) | Medical Imaging (`im`) | Genomics (`gen`) | Access & Governance Tier | Approx. Patients / Subjects | Approx. Raw Size | Role & Primary Use Case in MulBio |
-| :---: | ----- | :---: | :---: | :---: | ----- | ----- | ----- | ----- |
-| ⬜ | [**1000 Genomes Project (30x GRCh38)**](https://www.internationalgenome.org/data-portal/data-collection/30x-grch38) | — | — | ✅ | **Open Access** ([EBI FTP](http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/) / IGSR) | 3,202 individuals (2,504 unrelated + 698 trio relatives) | ~70–90 GB (phased chr1–22 `.vcf.gz`; ~15–25 GB for Phase 3; multi-TB w/ CRAMs) | Core unimodal `GenomicJEPA` pretraining & Zarr windowing (`datasets/1000_genomes/`) |
-| ⬜ | [**MIMIC-IV (v3.1)**](https://physionet.org/content/mimiciv/) | ✅ (`ehr_tab`) | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | ~365,000 patients (~546k hospital admissions, ~94k ICU stays) | ~8–12 GB (`.csv.gz`; ~40–50 GB uncompressed) | Core `EHRTabularJEPA` temporal pretraining & longitudinal outcome benchmarking |
-| ⬜ | [**eICU Collaborative Research Database**](https://physionet.org/content/eicu-crd/) | ✅ (`ehr_tab`) | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | ~139,000 patients (>200,000 ICU admissions across 208 hospitals) | ~2.5–3.5 GB (`.csv.gz`; ~12–15 GB uncompressed) | Core multi-center OOD generalization for `EHRTabularJEPA` |
-| ⬜ | [**OASIS (OASIS-3 & OASIS-4)**](https://sites.wustl.edu/oasisbrains/) | ✅ (`ehr_tab` CDR) | ✅ | — | **Open w/ DUA** ([NITRC / XNAT](https://www.nitrc.org/projects/oasis)) | ~2,000+ participants (~1,378 in OASIS-3; ~663 in OASIS-4) | ~150–400+ GB (structural MRI subset; ~1.5+ TB w/ all PET & raw scans) | Core `ImagingJEPA` 3D T1w/T2/FLAIR MRI & PET pretraining + longitudinal dementia progression |
-| ⬜ | [**ABIDE (ABIDE-I & ABIDE-II)**](https://fcon_1000.projects.nitrc.org/indi/abide/) | — *(Phenotypic)* | ✅ | — | **Open w/ Login** ([NITRC](https://www.nitrc.org/projects/abide/) / INDI AWS S3) | ~2,226 participants (1,112 ABIDE-I + 1,114 ABIDE-II across 20+ sites) | ~35–60 GB (structural T1w + derivatives; ~150–250 GB w/ raw 4D rs-fMRI) | Core scanner-invariance probing & multi-site 3D brain MRI pretraining for `ImagingJEPA` |
-| ⬜ | [**ADNI (Alzheimer's Disease Neuroimaging Initiative)**](https://adni.loni.usc.edu/data-samples/access-data/) | ✅ (`ehr_tab` + `ehr_txt`) | ✅ | ✅ | **Open w/ DUA** ([LONI IDA](https://ida.loni.usc.edu/)) | ~2,500–3,000+ longitudinal participants (ADNI-1/GO/2/3/4) | ~250–500+ GB (~295 GB structural MRI zip; multi-TB w/ all PET/fMRI/WGS) | Paired 3D Brain MRI/PET, WGS/SNP arrays & clinical records; full **4-modality synthesis & longitudinal progression** bridge |
-| ⬜ | [**MIMIC-CXR-JPG**](https://physionet.org/content/mimic-cxr-jpg/) **(+ [MIMIC-IV-Note](https://physionet.org/content/mimic-iv-note/) / [ECG](https://physionet.org/content/mimic-iv-ecg/) / [Echo](https://physionet.org/content/mimic-iv-echo/))** | ✅ (`ehr_tab` + `ehr_txt`) | ✅ | — | **Credentialed Open** (PhysioNet CITI + DUA) | ~65,379 CXR patients (377,110 chest X-rays + discharge/radiology notes linked by `subject_id`) | ~550–600 GB (CXR-JPG; ~4.7 TB raw DICOM; +~40 GB Note/ECG) | Primary **`ehr_tab` $\leftrightarrow$ `ehr_txt` $\leftrightarrow$ `im`** cross-modal translation & longitudinal outcome bridge |
-| ⬜ | [**TCGA**](https://portal.gdc.cancer.gov/) **& [CPTAC](https://proteomics.cancer.gov/programs/cptac) ([TCIA](https://www.cancerimagingarchive.net/))** | ✅ (`ehr_tab` + path reports) | ✅ | ✅ | **Open / Controlled Germline** (NCI GDC & TCIA) | ~11,000+ TCGA & ~1,500+ CPTAC cancer patients (~4,000+ w/ paired TCIA scans) | ~50–200 GB (clinical + somatic VCFs/tables) to multi-TB (radiology/WSI) | Paired sequencing, CT/MRI/pathology & overall survival; **Genomics $\leftrightarrow$ Imaging $\leftrightarrow$ Survival** bridge |
-| ⬜ | [**ROSMAP / AMP-AD**](https://adknowledgeportal.synapse.org/) | ✅ (`ehr_tab` longitudinal) | ✅ *(Subset MRI)* | ✅ | **Controlled DUA** (Synapse AD Knowledge Portal) | ~3,500+ enrolled participants (~1,200+ w/ WGS & post-mortem/MRI data) | ~50–150 GB (jointly called WGS VCFs + clinical; multi-TB w/ raw omics) | Paired WGS, longitudinal cognitive trajectories & neuropathology outcomes |
-| ⬜ | [**UK Biobank**](https://www.ukbiobank.ac.uk/) **/ [All of Us](https://www.researchallofus.org/)** | ✅ (`ehr_tab` + `ehr_txt`) | ✅ | ✅ | **Institutional / Cloud Workbench Tier** | ~500,000 UKB (~100k imaging subset) / ~400,000+ All of Us (~245k+ WGS) | Cloud-hosted petabyte-scale (~5–50+ GB per extracted workbench cohort) | Population-scale paired WGS + Brain/Cardiac MRI + longitudinal EHR synthesis & trajectory modeling |
-| ⬜ | [**IXI Dataset**](https://brain-development.org/ixi-dataset/) | — | ✅ | — | **Open CC BY-SA 3.0** (No DUA wait) | ~580–600 healthy adult subjects (T1, T2, PD, MRA, DTI) | ~15–25 GB (compressed `.nii.gz` archives across modalities) | Fast `ImagingJEPA` smoke testing and multi-contrast synthetic MRI translation checks |
-| ⬜ | [**OpenNeuro (BIDS Collections)**](https://openneuro.org/) | — | ✅ | — | **Open CC0 / Public Domain** (AWS S3 / DataLad) | ~55,000+ participants across 1,000+ public BIDS datasets | ~5–100+ GB per selected collection (~20+ TB across entire archive) | Multi-protocol structural, diffusion & functional MRI pretraining (default 7-study pack in `datasets/openneuro/README.md`) |
-| ⬜ | [**Human Connectome Project (HCP)**](https://www.humanconnectome.org/study/hcp-young-adult) | — | ✅ | — *(Twin/SNP restricted)* | **Open w/ Data Use Terms** ([ConnectomeDB / BALSA](https://balsa.wustl.edu/)) | ~1,206 young adults (~1,113 w/ 3T/7T structural & functional MRI) | ~40–80 GB (structural T1w/T2w subset; ~10+ TB w/ full preprocessed fMRI/dMRI) | High-resolution 3T/7T structural & functional MRI spatial representation learning |
-| ⬜ | [**BraTS**](https://www.synapse.org/brats) **& [RSNA Intracranial Hemorrhage](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection)** | — | ✅ | — | **Open Competition / Academic** (Synapse & Kaggle) | ~1,250–2,000+ BraTS glioma cases; ~25,000+ RSNA head CT exams (~874k slices) | ~15–35 GB (BraTS 3D `.nii.gz`) + ~180 GB (RSNA DICOM zip) | 3D neuro-oncology MRI & acute head CT linear-probe benchmarks |
-| ⬜ | [**CheXpert Plus**](https://aimi.stanford.edu/datasets/chexpert-plus) **/ [PadChest](https://bimcv.cipf.es/bimcv-projects/padchest/) / [NIH ChestX-ray14](https://nihcc.app.box.com/v/ChestXray-NIHCC)** | ✅ (`ehr_txt` reports) | ✅ | — | **Open / Academic DUA** (Stanford AIMI / BIMCV / NIH) | ~64,540 (CheXpert), ~67,000 (PadChest), & ~30,805 patients (NIH14; >500k CXRs total) | ~11 GB (CheXpert downsampled) to ~45 GB (NIH14), ~1 TB (PadChest/CheXpert full-res) | Large-scale 2D radiography + paired radiology report (`ehr_txt` $\leftrightarrow$ `im`) synthesis probing |
-| ⬜ | [**MIMIC-IV Clinical Database Demo**](https://physionet.org/content/mimic-iv-demo/) | ✅ (`ehr_tab`) | — | — | **Open ODC-By** (Redistributable, no login) | 100 patients (275 hospital admissions, 140 ICU stays) | ~15–25 MB (`.csv.gz`; ~110 MB uncompressed) | Publicly shareable tutorial, CI unit-test fixtures & `github.io` sandbox payloads |
-| ⬜ | [**MIMIC-IV-ED**](https://physionet.org/content/mimic-iv-ed/) | ✅ (`ehr_tab` + triage) | — | — | **Credentialed Open** (PhysioNet CITI + DUA) | ~205,000 patients (~425,000 emergency department stays) | ~500–700 MB (`.csv.gz`; ~3–4 GB uncompressed) | Emergency department triage vitals linked to MIMIC-IV inpatient longitudinal trajectories |
-| ⬜ | [**HiRID**](https://physionet.org/content/hirid/) **& [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/)** | ✅ (`ehr_tab`) | — | — | **Credentialed Open** (PhysioNet & EASY/DANS DUA) | ~33,905 HiRID admissions & ~20,109 AmsterdamUMCdb patients (~23k admissions) | ~5–10 GB (HiRID Parquet/CSV.gz) + ~7–12 GB (AmsterdamUMCdb `.csv.gz`) | High-frequency European ICU time-series for cross-continent EHR domain-shift testing |
-| ⬜ | [**HGDP**](https://www.internationalgenome.org/data-portal/data-collection/hgdp) **& [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) (Genome Diversity)** | — | — | ✅ | **Open Access** (IGSR / EBI / Sanger FTP) | 929 HGDP (54 populations) + 300 SGDP individuals (142 populations) | ~30–60 GB (phased WGS `.vcf.gz` callsets; multi-TB w/ raw CRAMs) | Diverse global high-coverage WGS panels complementing 1000 Genomes |
-| ⬜ | [**HGSVC (Structural Variation Consortium)**](https://www.internationalgenome.org/data-portal/data-collection/hgsvc3) | — | — | ✅ | **Open Access** (IGSR / [hgsvc.org](https://www.hgsvc.org/resources)) | ~65–70 haplotype-resolved samples (HGSVC2/3, overlapping 1000 Genomes) | ~5–20 GB (phased SV/indel/SNV VCFs; ~300+ GB w/ de novo assemblies) | Haplotype-resolved structural variants overlapping 1000 Genomes subjects |
-| ⬜ | [**ClinVar**](https://www.ncbi.nlm.nih.gov/clinvar/) **& [gnomAD (v4)](https://gnomad.broadinstitute.org/downloads)** | — | — | ✅ | **Open Access** (NCBI FTP / Broad GCS & AWS) | ~807,162 gnomAD v4 individuals (730k exomes + 76k genomes) + >2.5M ClinVar records | ~200 MB (ClinVar `.vcf.gz`), ~15–25 GB (gnomAD exomes), ~450–600 GB (gnomAD genomes) | Variant pathogenicity labels & population allele frequencies for rare-variant latent perturbations |
+Pushes to `main` touching `web/`, `src/`, `docs/`, `mkdocs.yml` or the build scripts trigger
+[`publish-pages.yaml`](.github/workflows/publish-pages.yaml), deploying the
+[portal](https://mleming.github.io/mulbio/),
+[experiments page](https://mleming.github.io/mulbio/experiments/) and
+[API reference](https://mleming.github.io/mulbio/api/).
 
-## Deploying the Interactive Website (`github.io`) & Google Cloud Run Services
-
-1. **Enable GitHub Pages:** In your GitHub repo, open **Settings** $\rightarrow$ **Pages**, set **Source** to **GitHub Actions**. Add `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` under **Settings** $\rightarrow$ **Secrets and variables** $\rightarrow$ **Actions**. Pushes to `main` that touch `web/`, `src/`, `docs/`, `mkdocs.yml` or the build scripts trigger `.github/workflows/publish-pages.yaml`, deploying:
-   * Project portal at `https://mleming.github.io/mulbio/`
-   * Per-stage metrics, figures and the sanitized MLflow leaderboard at `https://mleming.github.io/mulbio/experiments/`
-   * Auto-generated Python API reference (via `mkdocstrings`) at `https://mleming.github.io/mulbio/api/`
-
-   The site renders from artifacts committed under `web/data/` (written by `scripts/build_pages_assets.py`), so it always shows real content; live MLflow runs are layered on at deploy time by `scripts/export_mlflow_public.py` and the dashboard reports their absence rather than substituting placeholder numbers. Refresh and publish with:
-
-   ```bash
-   pip install -e ".[pages]"                        # once: adds matplotlib for rendering
-   python3 scripts/build_pages_assets.py            # regenerate web/data/ stage metrics + figures
-   git add web/data && git commit -m "Refresh Pages stage artifacts"
-   git push origin main                             # the push triggers the deploy
-
-   gh workflow run publish-pages.yaml --ref main    # or redeploy without a commit (re-pulls MLflow)
-   gh api repos/mleming/mulbio/dispatches \
-     -f event_type=mlflow-run-completed             # or trigger from a training box when a run finishes
-   ```
-
-2. **Deploy the Inference Backend to Google Cloud Run:**
-
-   ```bash
-   gcloud run deploy mulbio-api \
-     --source . \
-     --dockerfile cloud_api/Dockerfile \
-     --region us-east1 \
-     --allow-unauthenticated \
-     --memory 2Gi \
-     --max-instances 2 \
-     --set-env-vars MULBIO_CORS_ORIGINS="https://mleming.github.io"
-   ```
-
-   Copy the resulting `https://mulbio-api-xxxxx.a.run.app` URL into `web/index.html` (or paste it directly into the endpoint box on the webpage).
-
-## Local Development & Automated Tests
+The site renders from artifacts committed under [`web/data/`](web/data), so it always shows real
+content. Live MLflow runs are layered on at deploy time by
+[`export_mlflow_public.py`](scripts/export_mlflow_public.py); when the tracking server is
+unreachable the dashboard reports that rather than substituting placeholder numbers.
 
 ```bash
-pip install -e ".[dev,api]"
-pytest                      # Runs unit tests across data loaders, 4 JEPAs, shared latent space, HF hub, and FastAPI
-ruff check src/ tests/      # Linting
-mypy src/mulbio             # Static type annotation verification
-mkdocs serve                # Live-preview auto-generated documentation locally
+pip install -e ".[pages]"                        # once: adds matplotlib for rendering
+python3 scripts/build_pages_assets.py            # regenerate web/data/ metrics and figures
+git add web/data && git commit -m "Refresh Pages stage artifacts"
+git push origin main                             # the push triggers the deploy
+
+gh workflow run publish-pages.yaml --ref main    # or redeploy without a commit (re-pulls MLflow)
+gh api repos/mleming/mulbio/dispatches \
+  -f event_type=mlflow-run-completed             # or trigger from a training box after a run
 ```
+
+### Inference backend on Cloud Run
+
+```bash
+gcloud run deploy mulbio-api \
+  --source . \
+  --dockerfile cloud_api/Dockerfile \
+  --region us-east1 \
+  --allow-unauthenticated \
+  --memory 2Gi \
+  --max-instances 2 \
+  --set-env-vars MULBIO_CORS_ORIGINS="https://mleming.github.io"
+```
+
+Copy the resulting `https://mulbio-api-xxxxx.a.run.app` URL into [`web/index.html`](web/index.html),
+or paste it into the endpoint box on the page.
+
+## Development
+
+```bash
+pip install -e ".[dev,api,pages]"
+
+pytest                                       # data loaders, 4 JEPAs, latent space, metrics, configs, splits
+ruff check src/ tests/ cloud_api/            # linting
+mypy src/mulbio                              # static type checking
+mkdocs serve                                 # live-preview the API documentation
+python3 scripts/build_pages_assets.py --validate-only   # check web/data/ matches its manifest
+```
+
+CI runs the same checks across Python 3.10, 3.11 and 3.12 on every push and pull request.
+
+## License
+
+[Apache-2.0](LICENSE). Model weights and source only — see the data governance note above for
+cohort access.
