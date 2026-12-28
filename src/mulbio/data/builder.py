@@ -73,7 +73,7 @@ def build_dataloaders_from_config(
     elif mode == "pair":
         ctx_mods = tuple(data_cfg.get("context_modalities", ("im", "ehr_txt", "ehr_tab")))
         tgt_mods = tuple(data_cfg.get("target_modalities", ("im", "ehr_txt", "ehr_tab")))
-        datasets, assignment = build_pair_dataset_splits(
+        datasets, assignment = build_pair_dataset_splits(  # type: ignore[assignment]
             dataset=dataset_name,
             tier_root=tier_root,
             index_source=index_source,

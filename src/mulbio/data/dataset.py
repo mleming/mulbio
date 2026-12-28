@@ -401,6 +401,8 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         self.weights_only = weights_only
         self.transform = transform
 
+        self.subjects: list[str] = []
+        self.subject_events: dict[str, list[TensorEventRecord]] = {}
         if _preloaded_events is not None:
             self.resolved_index_source = _resolved_source or "scan"
             self.subjects = sorted(_preloaded_events.keys())
@@ -425,8 +427,8 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
                 continue
             by_subject.setdefault(rec.subject_id, []).append(rec)
 
-        self.subjects: list[str] = []
-        self.subject_events: dict[str, list[TensorEventRecord]] = {}
+        self.subjects = []
+        self.subject_events = {}
 
         for sid in sorted(by_subject):
             events = sorted(

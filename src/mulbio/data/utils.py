@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from pathlib import Path as _u_Path
-from typing import Any, Literal, TextIO
+from typing import IO, Any, Literal
 
 
 def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
@@ -98,14 +98,14 @@ def decompressor_name() -> str:
 
 
 @contextmanager
-def open_text_stream(path: Path) -> Iterator[TextIO]:
+def open_text_stream(path: Path) -> Iterator[IO[str]]:
     """
     Stream text lines from plain or `.gz` files, offloading `.gz` decompression
     to `pigz -dc` or `gzip -dc` subprocess pipes when available.
     """
     is_gz = path.name.lower().endswith(".gz")
     proc: subprocess.Popen[str] | None = None
-    fh: TextIO | None = None
+    fh: IO[str] | None = None
     try:
         if is_gz and _DECOMPRESS_BIN is not None:
             proc = subprocess.Popen(
@@ -809,7 +809,7 @@ def format_dataset_label(dataset_spec: object) -> str:
     return "+".join(parse_dataset_list(dataset_spec))
 
 
-def get_tier_dirs(dataset_spec: object, tier: str = "3_tensor") -> dict[str, Path]:
+def get_tier_dirs(dataset_spec: object, tier: TierName = "3_tensor") -> dict[str, Path]:
     """Return `{cohort: Path}` mapping for all cohorts in `dataset_spec`."""
     return {c: _orig_get_tier_dir_single(c, tier) for c in parse_dataset_list(dataset_spec)}
 
@@ -845,7 +845,9 @@ def discover_tier3_modalities(dataset_spec: object, tier_root: Path | None = Non
 if "get_tier_dir" in globals() and not getattr(get_tier_dir, "_multi_cohort_wrapped", False):
     _orig_get_tier_dir_single = get_tier_dir
 
-    def get_tier_dir(dataset: object, tier: str) -> Path:  # type: ignore[no-redef]
+    # Deliberate widening: this wrapper also accepts a cohort list, so its signature
+    # cannot match the original. Suppress the redefinition check alongside no-redef.
+    def get_tier_dir(dataset: object, tier: TierName) -> Path:  # type: ignore[no-redef,misc]
         cohorts = parse_dataset_list(dataset)
         if len(cohorts) == 1:
             return _orig_get_tier_dir_single(cohorts[0], tier)

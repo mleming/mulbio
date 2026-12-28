@@ -10,6 +10,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from mulbio.models.base import last_linear
+
 
 class ModalityFusionBlock(nn.Module):
     """
@@ -50,8 +52,9 @@ class ModalityFusionBlock(nn.Module):
             nn.LayerNorm(latent_dim),
             nn.Linear(latent_dim, latent_dim),
         )
-        nn.init.zeros_(self.proj_out[-1].weight)
-        nn.init.zeros_(self.proj_out[-1].bias)
+        _final = last_linear(self.proj_out)
+        nn.init.zeros_(_final.weight)
+        nn.init.zeros_(_final.bias)
 
     def forward(
         self,

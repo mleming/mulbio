@@ -9,6 +9,26 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def linear_at(seq: nn.Sequential, index: int) -> nn.Linear:
+    """Return the `nn.Linear` at `index` in a Sequential, typed.
+
+    `nn.Module.__getattr__` is annotated `Tensor | Module`, so `self.net[-1].weight`
+    is untypable at the call site. Narrowing once here keeps the zero-init and
+    dtype-probe idioms readable and type-checked everywhere they are used.
+    """
+    layer = seq[index]
+    if not isinstance(layer, nn.Linear):
+        raise TypeError(
+            f"expected nn.Linear at index {index}, got {type(layer).__name__}"
+        )
+    return layer
+
+
+def last_linear(seq: nn.Sequential) -> nn.Linear:
+    """Return the final `nn.Linear` of a Sequential, typed."""
+    return linear_at(seq, -1)
+
+
 @dataclass
 class JEPAForwardOutput:
     """Container returned during self-supervised JEPA masked latent prediction.

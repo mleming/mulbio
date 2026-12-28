@@ -25,6 +25,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from mulbio.models.base import last_linear
+
 
 class FiLMConditioner(nn.Module):
     """Maps masked static covariates `(static_values, static_mask)` to FiLM `(gamma, beta)`."""
@@ -39,8 +41,9 @@ class FiLMConditioner(nn.Module):
             nn.Linear(hidden_dim, latent_dim * 2),
         )
         # Initialize to identity modulation (gamma=0 -> 1 + 0, beta=0)
-        nn.init.zeros_(self.net[-1].weight)
-        nn.init.zeros_(self.net[-1].bias)
+        _final = last_linear(self.net)
+        nn.init.zeros_(_final.weight)
+        nn.init.zeros_(_final.bias)
 
     def forward(
         self,
@@ -106,8 +109,9 @@ class ContinuousTimePredictor(nn.Module):
             nn.Linear(h_dim, self.latent_dim),
         )
         # Zero-init final layer so initial rollouts preserve z_in exactly
-        nn.init.zeros_(self.velocity[-1].weight)
-        nn.init.zeros_(self.velocity[-1].bias)
+        _final = last_linear(self.velocity)
+        nn.init.zeros_(_final.weight)
+        nn.init.zeros_(_final.bias)
 
     def _velocity_field(
         self,

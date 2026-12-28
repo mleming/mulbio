@@ -16,6 +16,11 @@ def _scale_grad(x: torch.Tensor, factor: float) -> torch.Tensor:
 class GoodViewHead(nn.Module):
     """MLP projector + symmetric MSE invariance + queue-augmented VICReg anti-collapse."""
 
+    # Declared so `nn.Module.__getattr__` (typed `Tensor | Module`) does not erase them.
+    _queue: torch.Tensor
+    _queue_filled: torch.Tensor
+    _queue_ptr: torch.Tensor
+
     def __init__(
         self,
         embed_dim: int,

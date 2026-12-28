@@ -12,8 +12,9 @@ import csv
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -22,6 +23,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mulbio.data.utils import (
+    ModalityName,
     atomic_subject_dir,
     compute_days_from_t0,
     current_rss_mb,
@@ -136,7 +138,7 @@ def _build_rid_to_ptid(csv_paths: list[Path]) -> dict[str, str]:
     return rid_map
 
 
-def _detect_long_value_cols(fieldnames: list[str]) -> tuple[str, str] | None:
+def _detect_long_value_cols(fieldnames: Sequence[str]) -> tuple[str, str] | None:
     upper_map = {f.upper(): f for f in fieldnames}
     for key_col in ("PARAMCD", "TESTCD", "LABTEST", "ANALYTE", "ITEM"):
         if key_col in upper_map:
@@ -189,7 +191,11 @@ def run_adni_ehr_tab_preprocess(
                 key_col, val_col = long_pair
                 for row in reader:
                     raw_id = (row.get(id_col) or "").strip()
-                    sid = rid_to_ptid.get(raw_id) if id_col == "RID" else normalize_subject_id(raw_id, DATASET_NAME)
+                    sid = (
+                        rid_to_ptid.get(raw_id, "")
+                        if id_col == "RID"
+                        else normalize_subject_id(raw_id, DATASET_NAME)
+                    )
                     if not ADNI_SID_EXACT_RE.match(sid):
                         continue
                     if allowed is not None and sid not in allowed:
@@ -210,7 +216,11 @@ def run_adni_ehr_tab_preprocess(
                 ]
                 for row in reader:
                     raw_id = (row.get(id_col) or "").strip()
-                    sid = rid_to_ptid.get(raw_id) if id_col == "RID" else normalize_subject_id(raw_id, DATASET_NAME)
+                    sid = (
+                        rid_to_ptid.get(raw_id, "")
+                        if id_col == "RID"
+                        else normalize_subject_id(raw_id, DATASET_NAME)
+                    )
                     if not ADNI_SID_EXACT_RE.match(sid):
                         continue
                     if allowed is not None and sid not in allowed:
@@ -254,7 +264,7 @@ def run_adni_ehr_tab_preprocess(
 
     written = 0
     for sid in all_sids:
-        out_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, EHR_MODALITY)
+        out_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, cast(ModalityName, EHR_MODALITY))
         npz_path = out_dir / "visits.npz"
         if not overwrite and npz_path.is_file():
             continue
@@ -403,7 +413,7 @@ def run_adni_ehr_tab_tensorize(
     written = 0
     for sid in target_sids:
         npz_p = tier2_root / sid / "ehr_tab" / "visits.npz"
-        out_dir = get_subject_dir(DATASET_NAME, "3_tensor", sid, EHR_MODALITY)
+        out_dir = get_subject_dir(DATASET_NAME, "3_tensor", sid, cast(ModalityName, EHR_MODALITY))
         pt_path = out_dir / "visits.pt"
         if not overwrite and pt_path.is_file():
             continue

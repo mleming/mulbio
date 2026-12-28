@@ -16,14 +16,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from mulbio.api import ConditioningBundle, MulbioConfig, MulbioPipeline
-from mulbio.hub import MODEL_REGISTRY, download_weights, instantiate_architecture
+from mulbio.hub import (
+    MODEL_REGISTRY,
+    ModelID,
+    PretrainedSpec,
+    download_weights,
+    instantiate_architecture,
+)
 from mulbio.models.cvae_decoders import (
     GenomicWindowLatentCVAE,
     ImagingLatentCVAE,
@@ -38,14 +44,18 @@ from mulbio.models.latent_space import SharedLatentSpace
 Modality = Literal["im", "gen", "ehr_tab", "ehr_txt"]
 MODALITIES: tuple[Modality, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 
+#: `MODEL_REGISTRY` is keyed by a Literal, so a lookup with a runtime string is an
+#: overload error. This view keeps the registry authoritative while allowing str keys.
+REGISTRY_BY_NAME: dict[str, PretrainedSpec] = {str(k): v for k, v in MODEL_REGISTRY.items()}
+
 #: Decoder identifier per target modality. Registered in `hub.MODEL_REGISTRY`.
-DECODER_IDS: dict[Modality, str] = {
+DECODER_IDS: dict[str, str] = {
     "im": "mulbio-imaging-decoder-v1",
     "gen": "mulbio-genomic-decoder-v1",
     "ehr_tab": "mulbio-ehr-tab-decoder-v1",
     "ehr_txt": "mulbio-ehr-txt-decoder-v1",
 }
-ENCODER_IDS: dict[Modality, str] = {
+ENCODER_IDS: dict[str, str] = {
     "im": "mulbio-imaging-jepa-base",
     "gen": "mulbio-genomic-jepa-base",
     "ehr_tab": "mulbio-ehr-jepa-base",
@@ -107,10 +117,10 @@ def _resolve_weights(
         return None, f"no {model_id}.safetensors or .pt in {weights_dir}"
     if offline:
         return None, "offline mode and no local --weights directory"
-    if model_id not in MODEL_REGISTRY:
+    if model_id not in REGISTRY_BY_NAME:
         return None, f"{model_id} is not in MODEL_REGISTRY"
     try:
-        return download_weights(model_id=model_id, cache_dir=cache_dir), None  # type: ignore[arg-type]
+        return download_weights(model_id=cast(ModelID, model_id), cache_dir=cache_dir), None
     except Exception as exc:  # noqa: BLE001 - surfaced to the caller verbatim
         return None, f"{type(exc).__name__}: {exc}"
 
@@ -134,7 +144,7 @@ def infer_architecture(model_id: str, sd: dict[str, torch.Tensor]) -> dict[str, 
     that only differs in depth would silently load with layers missing. Reading the shapes
     back out of the file avoids both.
     """
-    spec = MODEL_REGISTRY.get(model_id)  # type: ignore[arg-type]
+    spec = REGISTRY_BY_NAME.get(model_id)
     modality = spec.modality if spec else ""
     kw: dict[str, Any] = {}
 
@@ -205,9 +215,9 @@ def _build_module(
     state_dict: dict[str, torch.Tensor] | None = None,
 ) -> nn.Module:
     """Instantiate the architecture for a registered identifier, matching `state_dict`."""
-    if model_id not in MODEL_REGISTRY:
+    if model_id not in REGISTRY_BY_NAME:
         raise KeyError(model_id)
-    spec = MODEL_REGISTRY[model_id]
+    spec = REGISTRY_BY_NAME[model_id]
     inferred = infer_architecture(model_id, state_dict) if state_dict else {}
 
     dec_kw: dict[str, Any] = {"jepa_dim": int(inferred.get("jepa_dim", latent_dim))}
@@ -413,8 +423,12 @@ def decode_modality(
             f"(expected {DECODER_IDS.get(modality, '?')})"
         )
     torch.manual_seed(int(seed))
-    u = torch.zeros(z.shape[0], dec.nuisance_dim, device=z.device)  # type: ignore[union-attr]
-    return dec.sample(z, u=u, temperature=temperature)  # type: ignore[operator]
+    nuisance_dim = int(getattr(dec, "nuisance_dim", 32))
+    u = torch.zeros(z.shape[0], nuisance_dim, device=z.device)
+    sample = getattr(dec, "sample", None)
+    if sample is None:
+        raise RuntimeError(f"decoder for {modality!r} has no sample() method")
+    return sample(z, u=u, temperature=temperature)
 
 
 def build_runtime_pipeline(models: LoadedModels) -> MulbioPipeline:
@@ -439,10 +453,13 @@ def build_runtime_pipeline(models: LoadedModels) -> MulbioPipeline:
         names = fields or [f"feature_{i:03d}" for i in range(len(vals))]
         return {n: round(float(v), 6) for n, v in zip(names, vals, strict=False)}
 
+    im_encode = getattr(im_enc, "encode", None) if im_enc is not None else None
+    im_sample = getattr(im_dec, "sample", None) if im_dec is not None else None
+
     return MulbioPipeline(
         models.config,
-        im_encoder=(lambda vol: im_enc.encode(vol)) if im_enc is not None else None,  # type: ignore[union-attr]
-        im_decoder=(lambda z: im_dec.sample(z)) if im_dec is not None else None,  # type: ignore[union-attr]
+        im_encoder=im_encode,
+        im_decoder=im_sample,
         predictor=_predictor,
         prior_sampler=_prior,
         tab_decoder=_tab if tab_dec is not None else None,

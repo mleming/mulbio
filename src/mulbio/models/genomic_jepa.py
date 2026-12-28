@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from mulbio.models.base import (
     JEPAForwardOutput,
     clone_as_ema_target,
+    linear_at,
     update_ema_encoder,
     vicreg_variance_floor,
 )
@@ -70,6 +71,8 @@ class _FallbackGoodViewHead(nn.Module):
 class _LocusCoordEmbedder(nn.Module):
     """Multi-scale physical locus embedder supporting `[B, W]` or `[B, W, 2..3]` coordinates."""
 
+    _freqs: torch.Tensor
+
     def __init__(self, embed_dim: int, num_bands: int = 16, max_chroms: int = 32) -> None:
         super().__init__()
         self.num_bands = num_bands
@@ -90,7 +93,7 @@ class _LocusCoordEmbedder(nn.Module):
         return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
 
     def forward(self, window_coords: torch.Tensor) -> torch.Tensor:
-        target_dtype = self.coord_mlp[0].weight.dtype
+        target_dtype = linear_at(self.coord_mlp, 0).weight.dtype
         if window_coords.ndim == 2:
             feats = self._fourier(window_coords).to(target_dtype)
             return self.coord_mlp(feats)

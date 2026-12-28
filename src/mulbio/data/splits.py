@@ -605,11 +605,12 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                 _preloaded_events=ev_map,
                 _resolved_source=full_ds.resolved_index_source,
             )
-            ds_sp.is_train = (sp_name == "train")
+            ds_sp.is_train = (sp_name == "train")  # type: ignore[attr-defined]
             out_splits[sp_name] = ds_sp
         return out_splits, assign
 
-    def build_subject_dataset_splits(*args, **kwargs):  # type: ignore[no-redef]
+    # Deliberate *args wrapper around the typed original; signatures cannot match.
+    def build_subject_dataset_splits(*args, **kwargs):  # type: ignore[no-redef,misc]
         b_args = _unpack_splits_call_args(*args, **kwargs)
 
         cohorts = _sp_parse_dataset_list(b_args["dataset"])
@@ -689,7 +690,7 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                 _preloaded_events=merged_events[sp_name],
                 _resolved_source=src_tag,
             )
-            ds_sp.is_train = (sp_name == "train")
+            ds_sp.is_train = (sp_name == "train")  # type: ignore[attr-defined]
             pooled_splits[sp_name] = ds_sp
         return pooled_splits, pooled_assignment
 

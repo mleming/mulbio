@@ -26,9 +26,8 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from io import BufferedWriter
 from pathlib import Path
-from typing import Any, TextIO
+from typing import IO, Any, cast
 
 import numpy as np
 import torch
@@ -131,7 +130,7 @@ class HashBinaryCallSpiller:
         if self.spill_dir.exists():
             shutil.rmtree(self.spill_dir)
         self.spill_dir.mkdir(parents=True, exist_ok=True)
-        self._handles: dict[int, BufferedWriter] = {}
+        self._handles: dict[int, IO[bytes]] = {}
 
     def bucket_path(self, b_idx: int) -> Path:
         return self.spill_dir / f"calls_{b_idx:03d}.bin"
@@ -233,7 +232,7 @@ def discover_vcf_sources(
 
 
 @contextmanager
-def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[TextIO]:
+def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[IO[str]]:
     if src.container_kind == "file":
         with open_text_stream(src.outer_path) as lines:
             yield lines
@@ -241,7 +240,7 @@ def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[TextIO]:
 
     p_extract: subprocess.Popen[bytes] | None = None
     p_decomp: subprocess.Popen[str] | None = None
-    gz_wrapper: TextIO | None = None
+    gz_wrapper: IO[str] | None = None
 
     try:
         extract_cmd = (
@@ -588,8 +587,10 @@ def _merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_sing
                     if vh not in agg:
                         agg[vh] = [cols[1], int(cols[2]), cols[3], cols[4], cnt]
                     else:
-                        agg[vh][4] = int(agg[vh][4]) + cnt  # type: ignore[arg-type]
-            for vh, meta in sorted(agg.items(), key=lambda kv: (str(kv[1][0]), int(kv[1][1]), kv[0])):  # type: ignore[arg-type]
+                        agg[vh][4] = int(cast(int, agg[vh][4])) + cnt
+            for vh, meta in sorted(
+                agg.items(), key=lambda kv: (str(kv[1][0]), int(cast(int, kv[1][1])), kv[0])
+            ):
                 gz_out.write(f"{vh}\t{meta[0]}\t{meta[1]}\t{meta[2]}\t{meta[3]}\t{meta[4]}\n")
                 total_unique += 1
             p_file.unlink(missing_ok=True)

@@ -18,7 +18,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 
@@ -177,7 +177,8 @@ class MulbioPipeline:
         if self.im_encoder is None or self.predictor is None or self.im_decoder is None:
             raise RuntimeError("age_nifti requires `im_encoder`, `predictor`, and `im_decoder`.")
 
-        src = nib.load(str(input_path))
+        # nibabel types load() as FileBasedImage; the spatial API lives on SpatialImage.
+        src = cast(Any, nib.load(str(input_path)))
         vol = torch.from_numpy(src.get_fdata(dtype="float32")).unsqueeze(0).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
