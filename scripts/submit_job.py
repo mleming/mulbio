@@ -966,6 +966,8 @@ def _curses_multiselect(
         elif key in (ord("n"), ord("N")):
             selected_vals.clear()
         elif key in (curses.KEY_ENTER, 10, 13):
+            if not selected_vals and options:
+                return [options[idx].value]
             return [o.value for o in options if o.value in selected_vals]
         elif key in (27, ord("q"), ord("Q")):
             return None
@@ -1452,10 +1454,13 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
 
         out_dir = prompt_text("Output checkpoint dir", default="checkpoints/fusion_stage2")
         epochs = int(prompt_text("Epochs", default="10") or "10")
+        batch_size = int(prompt_text("Batch size", default="16") or "16")
+        max_subj = int(prompt_text("Max subjects per cohort (0 = ALL Tier-3 subjects)", default="0") or "0")
         ckpt_args = " ".join(shlex.quote(c) for c in chosen)
         cmd = (
             f"{py} -u {script_q} --stage2-only --head-ckpts {ckpt_args} "
-            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs}"
+            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs} "
+            f"--batch-size {batch_size} --max-subjects-per-cohort {max_subj}"
         )
         return ("fusion_predictor", "__fusion__", cmd)
 
@@ -1484,9 +1489,12 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
 
         out_dir = prompt_text("Output checkpoint dir", default="checkpoints/cvae_im_stage3")
         epochs = int(prompt_text("Epochs", default="10") or "10")
+        batch_size = int(prompt_text("Batch size", default="8") or "8")
+        max_vols = int(prompt_text("Max MRI volumes (0 = ALL Tier-3 volumes)", default="0") or "0")
         cmd = (
             f"{py} -u {script_q} --stage3-only --fusion-ckpt {shlex.quote(chosen_s2)} "
-            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs}"
+            f"--out-dir {shlex.quote(out_dir)} --epochs {epochs} "
+            f"--batch-size {batch_size} --max-volumes {max_vols}"
         )
         return ("cvae_im_decoder", "__cvae__", cmd)
 
@@ -1495,23 +1503,275 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
 
 
 def _extract_head_state_dict(obj: Any, head: str) -> dict[str, Any] | None:
-    """Extract a JEPA head state_dict from either a standalone pt or a mulbio_unified.pt bundle."""
+    """Extract a JEPA head state_dict from standalone trainer/smoke .pt files or mulbio_unified.pt."""
     if not isinstance(obj, dict):
         return None
     if "jepa_encoders" in obj and isinstance(obj["jepa_encoders"], dict):
         if head in obj["jepa_encoders"] and isinstance(obj["jepa_encoders"][head], dict):
             return obj["jepa_encoders"][head]
-    if "state_dict" in obj and isinstance(obj["state_dict"], dict):
-        return obj["state_dict"]
-    # Raw state_dict heuristic: tensor values
+    for key in ("model_state_dict", "state_dict", "encoder", "model"):
+        if key in obj and isinstance(obj[key], dict):
+            return obj[key]
     if obj and all(hasattr(v, "shape") for v in obj.values()):
         return obj
     return None
 
 
+def _infer_jepa_arch_from_state_dict(sd: dict[str, Any], head: str, fallback_dim: int = 64) -> dict[str, int]:
+    """Infer embed_dim, depth, patch_size, and vocab_size directly from saved checkpoint tensors."""
+    embed_dim = fallback_dim
+    for k, v in sd.items():
+        if not hasattr(v, "shape"):
+            continue
+        if k.endswith(("norm.weight", "encoder_norm.weight", "trunk_norm.weight")) and v.ndim == 1:
+            embed_dim = int(v.shape[0])
+            break
+        if "in_proj_weight" in k and v.ndim == 2:
+            embed_dim = int(v.shape[1])
+            break
+
+    layer_indices: set[int] = set()
+    for k in sd.keys():
+        m = re.search(r"(?:layers|blocks)\.(\d+)\.", k)
+        if m and "predictor" not in k:
+            layer_indices.add(int(m.group(1)))
+    depth = (max(layer_indices) + 1) if layer_indices else 2
+
+    pred_indices: set[int] = set()
+    for k in sd.keys():
+        m = re.search(r"predictor.*?(?:layers|blocks)\.(\d+)\.", k)
+        if m:
+            pred_indices.add(int(m.group(1)))
+    predictor_depth = (max(pred_indices) + 1) if pred_indices else 1
+
+    patch_size = 8
+    in_channels = 1
+    for k, v in sd.items():
+        if not hasattr(v, "shape"):
+            continue
+        if "patch_embed" in k and k.endswith("weight"):
+            if v.ndim == 2:
+                patch_vol = int(v.shape[1])
+                p_est = round(patch_vol ** (1.0 / 3.0))
+                if p_est ** 3 == patch_vol:
+                    patch_size = p_est
+            elif v.ndim == 5:
+                in_channels = int(v.shape[1])
+                patch_size = int(v.shape[2])
+
+    vocab_size = 512
+    for k, v in sd.items():
+        if not hasattr(v, "shape") or v.ndim != 2:
+            continue
+        if any(tok in k for tok in ("token_embed", "concept_embed", "vocab_embed", "code_embed", "base_token")):
+            vocab_size = int(v.shape[0])
+            break
+
+    num_heads = 8 if (embed_dim >= 128 and embed_dim % 8 == 0) else (4 if embed_dim % 4 == 0 else 1)
+    return {
+        "embed_dim": embed_dim,
+        "depth": depth,
+        "predictor_depth": predictor_depth,
+        "patch_size": patch_size,
+        "in_channels": in_channels,
+        "vocab_size": vocab_size,
+        "num_heads": num_heads,
+    }
+
+
 def _load_state_dict_lenient(module: Any, state_dict: dict[str, Any], label: str) -> None:
     missing, unexpected = module.load_state_dict(state_dict, strict=False)
     print(f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})")
+
+
+def _index_tier3_subjects(
+    data_dir: Path,
+    cohorts: Sequence[str] | None = None,
+    max_subjects_per_cohort: int = 0,
+) -> list[dict[str, Any]]:
+    """
+    Scan `datasets/<cohort>/3_tensor/<subject_id>/` and index real `.pt` files per subject:
+      - im:      `<subject>/im/**/*.pt` (sorted longitudinally by filename / days_from_t0)
+      - gen:     `<subject>/gen/**/*.pt`
+      - ehr_tab: `<subject>/ehr_tab/**/*.pt` or `<subject>/ehr/*tab*.pt`
+      - ehr_txt: `<subject>/ehr_txt/**/*.pt` or `<subject>/ehr/*txt*.pt`
+    """
+    records: list[dict[str, Any]] = []
+    if not data_dir.is_dir():
+        return records
+
+    allow = set(cohorts) if cohorts else None
+    for c_dir in sorted(data_dir.iterdir()):
+        if not c_dir.is_dir() or c_dir.name.startswith((".", "_", "__")):
+            continue
+        if allow is not None and c_dir.name not in allow:
+            continue
+        t3 = c_dir / "3_tensor"
+        if not t3.is_dir():
+            continue
+
+        subj_count = 0
+        for s_dir in sorted(t3.iterdir()):
+            if not s_dir.is_dir() or s_dir.name.startswith("."):
+                continue
+
+            files_by_mod: dict[str, list[Path]] = {"im": [], "gen": [], "ehr_tab": [], "ehr_txt": []}
+            if (s_dir / "im").is_dir():
+                files_by_mod["im"] = sorted((s_dir / "im").rglob("*.pt"))
+            if (s_dir / "gen").is_dir():
+                files_by_mod["gen"] = sorted((s_dir / "gen").rglob("*.pt"))
+            if (s_dir / "ehr_tab").is_dir():
+                files_by_mod["ehr_tab"] = sorted((s_dir / "ehr_tab").rglob("*.pt"))
+            if (s_dir / "ehr_txt").is_dir():
+                files_by_mod["ehr_txt"] = sorted((s_dir / "ehr_txt").rglob("*.pt"))
+            if (s_dir / "ehr").is_dir():
+                for p in sorted((s_dir / "ehr").rglob("*.pt")):
+                    if "txt" in p.name.lower() or "note" in p.name.lower():
+                        files_by_mod["ehr_txt"].append(p)
+                    else:
+                        files_by_mod["ehr_tab"].append(p)
+
+            # Fallback if flat .pt files sit directly inside subject folder
+            if not any(files_by_mod.values()):
+                for p in sorted(s_dir.glob("*.pt")):
+                    low = p.name.lower()
+                    if "gen" in low:
+                        files_by_mod["gen"].append(p)
+                    elif "txt" in low or "note" in low:
+                        files_by_mod["ehr_txt"].append(p)
+                    elif "ehr" in low or "tab" in low:
+                        files_by_mod["ehr_tab"].append(p)
+                    else:
+                        files_by_mod["im"].append(p)
+
+            files_by_mod = {k: v for k, v in files_by_mod.items() if v}
+            if not files_by_mod:
+                continue
+
+            records.append(
+                {
+                    "cohort": c_dir.name,
+                    "subject_id": f"{c_dir.name}/{s_dir.name}",
+                    "files": files_by_mod,
+                }
+            )
+            subj_count += 1
+            if max_subjects_per_cohort > 0 and subj_count >= max_subjects_per_cohort:
+                break
+
+    return records
+
+
+def _extract_days_from_t0(payload: Any, fallback_path: Path | None = None) -> float:
+    if isinstance(payload, dict) and "days_from_t0" in payload:
+        val = payload["days_from_t0"]
+        try:
+            return float(val.item() if hasattr(val, "item") else val)
+        except Exception:
+            pass
+    if fallback_path is not None:
+        m = re.search(r"_d([+-]\d+)_", fallback_path.name)
+        if m:
+            try:
+                return float(int(m.group(1)))
+            except ValueError:
+                pass
+    return 0.0
+
+
+def _encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    vol = payload["volume"] if (isinstance(payload, dict) and "volume" in payload) else payload
+    v = vol.float()
+    if v.ndim == 3:
+        v = v.unsqueeze(0).unsqueeze(0)
+    elif v.ndim == 4:
+        v = v.unsqueeze(0)
+    if v.shape[-1] != grid_size or v.shape[-2] != grid_size or v.shape[-3] != grid_size:
+        v = F.interpolate(v, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False)
+    v = v.to(device)
+    # Patchify (1, C, G, G, G) -> (1, N_patches, C * P^3)
+    p = patch_size
+    patches = v.unfold(2, p, p).unfold(3, p, p).unfold(4, p, p)
+    num_p = (grid_size // p) ** 3
+    patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(1, num_p, -1)
+    out = enc_im.forward_jepa(patches, mask_ratio=0.0)
+    return out.pooled_embedding.squeeze(0), v.squeeze(0)
+
+
+def _encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
+    import torch
+
+    if isinstance(payload, dict):
+        if "positions" in payload and "dosages" in payload:
+            pos = payload["positions"].long()
+            dos = payload["dosages"].float()
+        elif "common_positions" in payload and "common_dosages" in payload:
+            pos = payload["common_positions"].long()
+            dos = payload["common_dosages"].float()
+        else:
+            raise KeyError(f"Unrecognized genomic tensor keys: {list(payload.keys())}")
+    else:
+        raise TypeError("Expected dict payload for genomic static_gen.pt")
+
+    pos = pos.view(-1)[:seq_len]
+    dos = dos.view(-1)[:seq_len]
+    if pos.numel() < seq_len:
+        pad_n = seq_len - pos.numel()
+        last_pos = int(pos[-1].item()) if pos.numel() > 0 else 0
+        pos = torch.cat([pos, last_pos + torch.arange(1, pad_n + 1, dtype=torch.long)])
+        dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
+
+    out = enc_gen.forward_jepa(pos.unsqueeze(0).to(device), dos.unsqueeze(0).to(device), mask_ratio=0.0)
+    return out.pooled_embedding.squeeze(0)
+
+
+def _encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
+    import torch
+
+    codes = None
+    vals = None
+    times = None
+    if isinstance(payload, dict):
+        for ck in ("codes", "concept_ids", "token_ids", "input_ids", "tokens"):
+            if ck in payload and hasattr(payload[ck], "shape"):
+                codes = payload[ck].long().view(-1)
+                break
+        for vk in ("values", "numeric_values", "vals", "weights"):
+            if vk in payload and hasattr(payload[vk], "shape"):
+                vals = payload[vk].float().view(-1)
+                break
+        for tk in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
+            if tk in payload and hasattr(payload[tk], "shape") and payload[tk].ndim >= 1:
+                times = payload[tk].float().view(-1)
+                break
+    elif hasattr(payload, "shape"):
+        codes = payload.long().view(-1)
+
+    if codes is None or codes.numel() == 0:
+        raise KeyError("No valid EHR token/code tensor found in payload")
+
+    n = min(seq_len, int(codes.numel()))
+    codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
+    vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n, dtype=torch.float32)
+    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
+
+    if n < seq_len:
+        pad = seq_len - n
+        codes = torch.cat([codes, torch.zeros(pad, dtype=torch.long)])
+        vals = torch.cat([vals, torch.zeros(pad, dtype=torch.float32)])
+        last_t = float(times[-1].item()) if n > 0 else 0.0
+        times = torch.cat([times, torch.full((pad,), last_t, dtype=torch.float32)])
+
+    out = enc_ehr.forward_jepa(
+        codes.unsqueeze(0).to(device),
+        vals.unsqueeze(0).to(device),
+        times.unsqueeze(0).to(device),
+        forecast_horizon_ratio=0.25,
+    )
+    return out.pooled_embedding.squeeze(0)
 
 
 def run_stage2_only(argv: list[str]) -> int:
@@ -1520,21 +1780,28 @@ def run_stage2_only(argv: list[str]) -> int:
         "--head-ckpts",
         nargs="+",
         required=True,
-        help="One or more head=path specs (e.g. im=checkpoints/smoke_e2e/jepa_im.pt).",
+        help="One or more head=path specs (e.g. im=checkpoints/toy_smoke_im/jepa_im.pt).",
     )
+    parser.add_argument("--cohorts", nargs="*", default=None, help="Optional subset of cohorts under datasets/.")
+    parser.add_argument("--max-subjects-per-cohort", type=int, default=0, help="0 = load all available subjects.")
+    parser.add_argument("--im-grid", type=int, default=64, help="3D grid size for patchifying Tier-3 MRI volumes.")
+    parser.add_argument("--gen-seq-len", type=int, default=1024, help="Variant sequence length read from static_gen.pt.")
     parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/fusion_stage2"))
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--latent-dim", type=int, default=64)
-    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
     parser.add_argument("--no-pages", action="store_true")
     args = parser.parse_args(argv)
 
+    import random
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
+    from torch.utils.data import DataLoader, Dataset
 
     for _p in (REPO_ROOT / "src", REPO_ROOT):
         if _p.is_dir() and str(_p) not in sys.path:
@@ -1565,143 +1832,341 @@ def run_stage2_only(argv: list[str]) -> int:
             raise FileNotFoundError(f"Checkpoint for head '{h}' not found: {p}")
         parsed_ckpts.append((h, p))
 
-    heads = list(dict.fromkeys(h for h, _ in parsed_ckpts))
-    latent_dim = int(args.latent_dim)
-    bsz = max(1, int(args.batch_size))
-    epochs = max(1, int(args.epochs))
+    requested_heads = list(dict.fromkeys(h for h, _ in parsed_ckpts))
 
-    print(f"[STAGE2-ONLY] Device={device} | Heads={heads} | Epochs={epochs} | Out={out_dir}")
-
+    # 1. Load each selected JEPA head checkpoint with auto-inferred architecture
     encoders: dict[str, nn.Module] = {}
-    loaded_sources: dict[str, list[str]] = {h: [] for h in heads}
+    head_specs: dict[str, dict[str, int]] = {}
+    loaded_sources: dict[str, list[str]] = {h: [] for h in requested_heads}
 
     for h, p in parsed_ckpts:
-        raw_obj = torch.load(p, map_location=device, weights_only=False)
+        raw_obj = torch.load(p, map_location="cpu", weights_only=False)
         sd = _extract_head_state_dict(raw_obj, h)
         if sd is None:
             print(f"[WARN] Could not extract state_dict for '{h}' from {p}; skipping.")
             continue
+        arch = _infer_jepa_arch_from_state_dict(sd, h, fallback_dim=int(args.latent_dim))
         if h not in encoders:
             if h == "im":
-                enc = ImagingJEPA(in_channels=1, patch_size=8, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+                enc = ImagingJEPA(
+                    in_channels=arch["in_channels"],
+                    patch_size=arch["patch_size"],
+                    embed_dim=arch["embed_dim"],
+                    num_heads=arch["num_heads"],
+                    depth=arch["depth"],
+                ).to(device)
             elif h == "gen":
                 enc = GenomicJEPA(
-                    embed_dim=latent_dim, block_size=16, num_heads=4, depth=2, predictor_depth=1, vocab_size=512, ntv3_dim=16
+                    embed_dim=arch["embed_dim"],
+                    block_size=16,
+                    num_heads=arch["num_heads"],
+                    depth=arch["depth"],
+                    predictor_depth=arch["predictor_depth"],
+                    vocab_size=arch["vocab_size"],
+                    ntv3_dim=16,
                 ).to(device)
             elif h in ("ehr_tab", "ehr_txt"):
-                enc = EHRJEPA(vocab_size=512, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+                enc = EHRJEPA(
+                    vocab_size=arch["vocab_size"],
+                    embed_dim=arch["embed_dim"],
+                    num_heads=arch["num_heads"],
+                    depth=arch["depth"],
+                ).to(device)
             else:
                 continue
             encoders[h] = enc
-        _load_state_dict_lenient(encoders[h], sd, f"{h} <- {p}")
+            head_specs[h] = arch
+        _load_state_dict_lenient(encoders[h], sd, f"{h} (dim={arch['embed_dim']}, depth={arch['depth']}) <- {p}")
         loaded_sources[h].append(str(p))
 
-    active_heads = tuple(h for h in ("im", "ehr_tab", "ehr_txt", "gen") if h in encoders)
-    if not active_heads:
-        raise RuntimeError("No usable JEPA head checkpoints were loaded for Stage 2.")
-
-    # Freeze encoders for Stage 2 fusion/predictor training
     for enc in encoders.values():
         enc.eval()
         for param in enc.parameters():
             param.requires_grad_(False)
+
+    # 2. Index real Tier-3 subjects across datasets/*/3_tensor
+    records = _index_tier3_subjects(
+        DATA_DIR,
+        cohorts=args.cohorts,
+        max_subjects_per_cohort=int(args.max_subjects_per_cohort),
+    )
+    if not records:
+        raise FileNotFoundError(
+            f"No Tier-3 subject folders with .pt tensors found under {DATA_DIR}/*/3_tensor. "
+            "Run 2_preprocess / 3_tensorize on at least one dataset first."
+        )
+
+    # Filter to heads that BOTH have a loaded checkpoint AND exist in real Tier-3 data on disk
+    mod_subject_counts = {
+        h: sum(1 for r in records if h in r["files"])
+        for h in ("im", "ehr_tab", "ehr_txt", "gen")
+        if h in encoders
+    }
+    print(f"[STAGE2-DATA] Indexed {len(records)} real Tier-3 subjects across {DATA_DIR}: {mod_subject_counts}")
+
+    active_heads = tuple(h for h, cnt in mod_subject_counts.items() if cnt > 0)
+    dropped_heads = [h for h, cnt in mod_subject_counts.items() if cnt == 0]
+    if dropped_heads:
+        print(
+            f"[STAGE2-DATA] Dropping head(s) {dropped_heads} because 0 real Tier-3 .pt tensors exist on disk "
+            "(refusing to substitute fake random tensors)."
+        )
+    if not active_heads:
+        raise RuntimeError(
+            f"None of the selected heads {list(encoders.keys())} have real Tier-3 .pt tensors under {DATA_DIR}."
+        )
+
+    # Keep only subjects that have at least one active modality
+    usable_records = [r for r in records if any(h in r["files"] for h in active_heads)]
+    cohort_breakdown: dict[str, int] = {}
+    for r in usable_records:
+        cohort_breakdown[r["cohort"]] = cohort_breakdown.get(r["cohort"], 0) + 1
+    print(
+        f"[STAGE2-DATA] Training on {len(usable_records)} real subjects across cohorts={cohort_breakdown} | "
+        f"active_heads={active_heads}"
+    )
+
+    latent_dim = int(head_specs[active_heads[0]]["embed_dim"])
+    im_grid = max(16, int(args.im_grid))
+
+    class Tier3Stage2SubjectDataset(Dataset):
+        def __init__(self, subj_records: list[dict[str, Any]]) -> None:
+            self.records = subj_records
+
+        def __len__(self) -> int:
+            return len(self.records)
+
+        def __getitem__(self, index: int) -> dict[str, Any]:
+            rec = self.records[index]
+            out: dict[str, Any] = {
+                "subject_id": rec["subject_id"],
+                "cohort": rec["cohort"],
+                "present": {},
+                "payloads": {},
+                "has_pair_im": False,
+                "dt_months": 0.0,
+            }
+            files_map: dict[str, list[Path]] = rec["files"]
+            for h in active_heads:
+                paths = files_map.get(h, [])
+                if not paths:
+                    out["present"][h] = False
+                    continue
+                if h == "im" and len(paths) >= 2:
+                    i0, i1 = sorted(random.sample(range(len(paths)), 2))
+                    p0 = torch.load(paths[i0], map_location="cpu", weights_only=False)
+                    p1 = torch.load(paths[i1], map_location="cpu", weights_only=False)
+                    d0 = _extract_days_from_t0(p0, paths[i0])
+                    d1 = _extract_days_from_t0(p1, paths[i1])
+                    if d1 < d0:
+                        p0, p1 = p1, p0
+                        d0, d1 = d1, d0
+                    out["present"]["im"] = True
+                    out["payloads"]["im"] = p0
+                    out["payloads"]["im_next"] = p1
+                    out["has_pair_im"] = True
+                    out["dt_months"] = max(0.0, (d1 - d0) / 30.4375)
+                else:
+                    chosen_p = random.choice(paths)
+                    out["present"][h] = True
+                    out["payloads"][h] = torch.load(chosen_p, map_location="cpu", weights_only=False)
+            return out
+
+    def _collate_raw(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return items
+
+    dataset = Tier3Stage2SubjectDataset(usable_records)
+    bsz = min(max(1, int(args.batch_size)), len(dataset))
+    loader = DataLoader(
+        dataset,
+        batch_size=bsz,
+        shuffle=True,
+        num_workers=max(0, int(args.num_workers)),
+        collate_fn=_collate_raw,
+        drop_last=False,
+    )
+
+    # 3. Trainable per-modality residual adapters + ModalityFusionBlock + SharedLatentSpace
+    adapters = nn.ModuleDict()
+    for h in active_heads:
+        in_d = int(head_specs[h]["embed_dim"])
+        proj = nn.Sequential(
+            nn.LayerNorm(in_d),
+            nn.Linear(in_d, latent_dim),
+            nn.GELU(),
+            nn.Linear(latent_dim, latent_dim),
+        ).to(device)
+        adapters[h] = proj
 
     fusion = ModalityFusionBlock(modalities=active_heads, latent_dim=latent_dim, num_heads=4).to(device)
     latent_space = SharedLatentSpace(
         genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
     ).to(device)
 
-    opt = torch.optim.AdamW(list(fusion.parameters()) + list(latent_space.parameters()), lr=float(args.lr))
+    trainable_params = (
+        list(adapters.parameters()) + list(fusion.parameters()) + list(latent_space.parameters())
+    )
+    opt = torch.optim.AdamW(trainable_params, lr=float(args.lr), weight_decay=1e-4)
+    epochs = max(1, int(args.epochs))
 
-    # Build cached frozen head embeddings (using real 3_tensor volumes when available for im)
-    tier3_samples = _probe_tier3_tensors(max_files=1)
-    im_vols: list[Any] = []
-    if "im" in active_heads and DATA_DIR.is_dir():
-        for cohort in sorted(tier3_samples.keys()):
-            for pt_file in sorted((DATA_DIR / cohort / "3_tensor").rglob("*.pt"))[:bsz]:
-                try:
-                    d = torch.load(pt_file, map_location="cpu", weights_only=False)
-                    if isinstance(d, dict) and "volume" in d:
-                        v = d["volume"].float()
-                        if v.ndim == 4:
-                            v = v.unsqueeze(0)
-                        v_small = F.interpolate(v, size=(32, 32, 32), mode="trilinear", align_corners=False)
-                        im_vols.append(v_small)
-                        if len(im_vols) >= bsz:
-                            break
-                except Exception:
-                    continue
-            if len(im_vols) >= bsz:
-                break
+    print(
+        f"[STAGE2-TRAIN] Starting {epochs} epoch(s) x {len(loader)} batch(es)/epoch "
+        f"(batch_size={bsz}, device={device}, latent_dim={latent_dim})"
+    )
 
-    with torch.no_grad():
-        latents_bank: dict[str, Any] = {}
-        if "im" in active_heads:
-            if im_vols:
-                vol_batch = torch.cat(im_vols, dim=0).to(device)
-                # Patchify 32^3 into 8^3 patches -> (B, 64, 512)
-                patches = vol_batch.unfold(2, 8, 8).unfold(3, 8, 8).unfold(4, 8, 8)
-                patches = patches.contiguous().view(vol_batch.shape[0], 64, -1)
-                print(f"[STAGE2-ONLY] Loaded {vol_batch.shape[0]} real Tier-3 MRI volume(s) for 'im' embeddings.")
-            else:
-                patches = torch.randn(bsz, 64, 512, device=device)
-            out_im = encoders["im"].forward_jepa(patches, mask_ratio=0.25)
-            latents_bank["im"] = out_im.pooled_embedding.detach()
-
-        if "gen" in active_heads:
-            pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
-            dos = torch.randint(0, 3, (bsz, 64), device=device).float()
-            out_gen = encoders["gen"].forward_jepa(pos, dos, mask_ratio=0.25)
-            latents_bank["gen"] = out_gen.pooled_embedding.detach()
-
-        for ehr_h in ("ehr_tab", "ehr_txt"):
-            if ehr_h in active_heads:
-                c = torch.randint(1, 512, (bsz, 32), device=device)
-                v = torch.randn(bsz, 32, device=device)
-                t = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1)
-                out_ehr = encoders[ehr_h].forward_jepa(c, v, t, forecast_horizon_ratio=0.25)
-                latents_bank[ehr_h] = out_ehr.pooled_embedding.detach()
-
-    # Cross-modal alignment + continuous-time rollout objective
-    final_loss = 0.0
+    final_epoch_loss = 0.0
     for ep in range(1, epochs + 1):
-        opt.zero_grad()
-        z_fused = fusion(latents_bank)
-        z_norm = F.normalize(z_fused, p=2, dim=-1)
-        z_t0 = latent_space.rollout_trajectory(z_norm, horizon_months=0.0)
-        z_t12 = latent_space.rollout_trajectory(z_norm, horizon_months=12.0)
+        t_ep = time.time()
+        adapters.train()
+        fusion.train()
+        latent_space.train()
 
-        # Pairwise cosine alignment across active modality embeddings
-        align_loss = torch.tensor(0.0, device=device)
-        pairs = 0
-        head_list = list(active_heads)
-        for i in range(len(head_list)):
-            for j in range(i + 1, len(head_list)):
-                zi = F.normalize(latents_bank[head_list[i]], p=2, dim=-1)
-                zj = F.normalize(latents_bank[head_list[j]], p=2, dim=-1)
-                align_loss = align_loss + (1.0 - F.cosine_similarity(zi, zj, dim=-1).mean())
-                pairs += 1
-        if pairs:
-            align_loss = align_loss / pairs
+        running_loss = 0.0
+        running_align = 0.0
+        running_dyn = 0.0
+        n_batches = 0
+        n_longitudinal_pairs = 0
 
-        loss = F.mse_loss(z_t0, z_norm) + 0.25 * F.mse_loss(z_t12, z_t0) + 0.5 * align_loss
-        loss.backward()
-        opt.step()
-        final_loss = float(loss.detach().cpu().item())
-        if ep == 1 or ep == epochs or ep % max(1, epochs // 5) == 0:
-            print(f"[STAGE2-ONLY] epoch={ep}/{epochs} loss={final_loss:.6f} align={float(align_loss.item()):.6f}")
+        for step_idx, batch_items in enumerate(loader, start=1):
+            B = len(batch_items)
+            raw_embs: dict[str, list[tuple[int, Any]]] = {h: [] for h in active_heads}
+            next_im_embs: list[tuple[int, Any, float]] = []
+
+            with torch.no_grad():
+                for b_i, item in enumerate(batch_items):
+                    for h in active_heads:
+                        if not item["present"].get(h, False):
+                            continue
+                        pay = item["payloads"][h]
+                        try:
+                            if h == "im":
+                                p_sz = head_specs["im"]["patch_size"]
+                                g_sz = max(p_sz * 2, (im_grid // p_sz) * p_sz)
+                                emb, _ = _encode_im_payload(encoders["im"], pay, p_sz, g_sz, device)
+                                raw_embs["im"].append((b_i, emb.detach()))
+                                if item["has_pair_im"] and "im_next" in item["payloads"]:
+                                    emb_next, _ = _encode_im_payload(
+                                        encoders["im"], item["payloads"]["im_next"], p_sz, g_sz, device
+                                    )
+                                    next_im_embs.append((b_i, emb_next.detach(), float(item["dt_months"])))
+                            elif h == "gen":
+                                emb = _encode_gen_payload(encoders["gen"], pay, int(args.gen_seq_len), device)
+                                raw_embs["gen"].append((b_i, emb.detach()))
+                            elif h in ("ehr_tab", "ehr_txt"):
+                                emb = _encode_ehr_payload(
+                                    encoders[h], pay, head_specs[h]["vocab_size"], 64, device
+                                )
+                                raw_embs[h].append((b_i, emb.detach()))
+                        except Exception as exc:
+                            if ep == 1 and step_idx == 1:
+                                print(f"[WARN] Skipping malformed {h} sample for {item['subject_id']}: {exc}")
+
+            opt.zero_grad()
+
+            adapted_bank: dict[str, Any] = {}
+            present_masks: dict[str, Any] = {}
+            for h in active_heads:
+                h_tensor = torch.zeros(B, latent_dim, device=device)
+                mask = torch.zeros(B, dtype=torch.bool, device=device)
+                if raw_embs[h]:
+                    idxs = [idx for idx, _ in raw_embs[h]]
+                    stacked = torch.stack([e for _, e in raw_embs[h]], dim=0)
+                    proj_out = F.normalize(adapters[h](stacked), p=2, dim=-1)
+                    for k_i, b_i in enumerate(idxs):
+                        h_tensor[b_i] = proj_out[k_i]
+                        mask[b_i] = True
+                adapted_bank[h] = h_tensor
+                present_masks[h] = mask
+
+            valid_subjects = torch.zeros(B, dtype=torch.bool, device=device)
+            for h in active_heads:
+                valid_subjects = valid_subjects | present_masks[h]
+            if not bool(valid_subjects.any()):
+                continue
+
+            z_fused = F.normalize(fusion(adapted_bank), p=2, dim=-1)
+            z_t0 = latent_space.rollout_trajectory(z_fused, horizon_months=0.0)
+            id_loss = F.mse_loss(z_t0[valid_subjects], z_fused[valid_subjects])
+
+            # Subject-level cross-modal & modality-to-fused alignment (InfoNCE / cosine consistency)
+            align_terms: list[Any] = []
+            for h in active_heads:
+                m = present_masks[h]
+                if int(m.sum().item()) >= 2:
+                    zh = adapted_bank[h][m]
+                    zf = z_fused[m]
+                    logits = (zh @ zf.T) / 0.1
+                    targets = torch.arange(zh.shape[0], device=device)
+                    align_terms.append(0.5 * (F.cross_entropy(logits, targets) + F.cross_entropy(logits.T, targets)))
+                elif int(m.sum().item()) == 1:
+                    align_terms.append(1.0 - F.cosine_similarity(adapted_bank[h][m], z_fused[m], dim=-1).mean())
+
+            # Modality-dropout consistency when subjects have >=2 modalities present
+            for b_i in range(B):
+                avail_h = [h for h in active_heads if bool(present_masks[h][b_i].item())]
+                if len(avail_h) >= 2:
+                    keep_h = random.choice(avail_h)
+                    single_bank = {
+                        h: (adapted_bank[h][b_i : b_i + 1] if h == keep_h else torch.zeros(1, latent_dim, device=device))
+                        for h in active_heads
+                    }
+                    z_single = F.normalize(fusion(single_bank), p=2, dim=-1)
+                    align_terms.append(1.0 - F.cosine_similarity(z_single, z_fused[b_i : b_i + 1], dim=-1).mean())
+
+            align_loss = torch.stack(align_terms).mean() if align_terms else torch.tensor(0.0, device=device)
+
+            # Longitudinal continuous-time dynamics loss on real follow-up scans (when present)
+            dyn_terms: list[Any] = []
+            for b_i, raw_next, dt_m in next_im_embs:
+                z_next_target = F.normalize(adapters["im"](raw_next.unsqueeze(0)), p=2, dim=-1)
+                z_pred_next = latent_space.rollout_trajectory(z_fused[b_i : b_i + 1], horizon_months=float(dt_m))
+                dyn_terms.append(F.mse_loss(z_pred_next, z_next_target))
+                n_longitudinal_pairs += 1
+
+            if dyn_terms:
+                dyn_loss = torch.stack(dyn_terms).mean()
+            else:
+                # Smoothness regularizer when batch contains only cross-sectional scans
+                z_12 = latent_space.rollout_trajectory(z_fused[valid_subjects], horizon_months=12.0)
+                dyn_loss = 0.05 * F.mse_loss(z_12, z_t0[valid_subjects])
+
+            loss = id_loss + align_loss + dyn_loss
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+            opt.step()
+
+            running_loss += float(loss.detach().cpu().item())
+            running_align += float(align_loss.detach().cpu().item())
+            running_dyn += float(dyn_loss.detach().cpu().item())
+            n_batches += 1
+
+        if n_batches == 0:
+            raise RuntimeError("Zero valid batches were processed during Stage 2 epoch.")
+
+        final_epoch_loss = running_loss / n_batches
+        avg_align = running_align / n_batches
+        avg_dyn = running_dyn / n_batches
+        dt_ep = time.time() - t_ep
+        print(
+            f"[STAGE2] epoch={ep:02d}/{epochs:02d} | batches={n_batches} | "
+            f"loss={final_epoch_loss:.5f} | align={avg_align:.5f} | dyn={avg_dyn:.5f} | "
+            f"longitudinal_pairs={n_longitudinal_pairs} | {dt_ep:.1f}s"
+        )
 
     ckpt_out = out_dir / "fusion_predictor.pt"
     torch.save(
         {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "stage": "stage2_fusion_predictor",
             "modalities": list(active_heads),
             "latent_dim": latent_dim,
+            "head_specs": head_specs,
             "loaded_sources": loaded_sources,
+            "cohort_subjects": cohort_breakdown,
+            "adapters": adapters.state_dict(),
             "fusion": fusion.state_dict(),
             "latent_space": latent_space.state_dict(),
-            "final_loss": final_loss,
+            "final_loss": final_epoch_loss,
         },
         ckpt_out,
     )
@@ -1712,12 +2177,19 @@ def run_stage2_only(argv: list[str]) -> int:
             args.pages_out,
             {
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "mode": "stage2_only",
+                "mode": "stage2_real_tier3",
                 "modalities": list(active_heads),
+                "cohort_subjects": cohort_breakdown,
                 "loaded_sources": loaded_sources,
                 "epochs": epochs,
                 "latent_dim": latent_dim,
-                "stages": {"stage2_fusion_predictor": {"loss": final_loss, "modalities": list(active_heads)}},
+                "stages": {
+                    "stage2_fusion_predictor": {
+                        "loss": final_epoch_loss,
+                        "modalities": list(active_heads),
+                        "num_subjects": len(usable_records),
+                    }
+                },
                 "checkpoint": str(ckpt_out),
             },
         )
@@ -1727,11 +2199,15 @@ def run_stage2_only(argv: list[str]) -> int:
 def run_stage3_only(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="submit_job.py --stage3-only")
     parser.add_argument("--fusion-ckpt", type=Path, required=True, help="Path to Stage 2 fusion_predictor.pt")
-    parser.add_argument("--head-ckpts", nargs="*", default=[], help="Optional <head>=<path> specs for reference.")
+    parser.add_argument("--im-ckpt", type=Path, default=None, help="Optional explicit path to jepa_im.pt")
+    parser.add_argument("--cohorts", nargs="*", default=None, help="Optional subset of imaging cohorts.")
+    parser.add_argument("--max-volumes", type=int, default=0, help="0 = load all Tier-3 brain MRI volumes.")
+    parser.add_argument("--base-grid", type=int, default=32, help="3D spatial resolution for ImagingLatentCVAE.")
     parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/cvae_im_stage3"))
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--latent-dim", type=int, default=64)
-    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
@@ -1739,7 +2215,9 @@ def run_stage3_only(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     import torch
+    import torch.nn as nn
     import torch.nn.functional as F
+    from torch.utils.data import DataLoader, Dataset
 
     for _p in (REPO_ROOT / "src", REPO_ROOT):
         if _p.is_dir() and str(_p) not in sys.path:
@@ -1747,6 +2225,7 @@ def run_stage3_only(argv: list[str]) -> int:
 
     from mulbio.models.cvae_decoders import ImagingLatentCVAE
     from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
 
     if not args.fusion_ckpt.is_file():
@@ -1760,14 +2239,12 @@ def run_stage3_only(argv: list[str]) -> int:
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    bundle = torch.load(args.fusion_ckpt, map_location=device, weights_only=False)
+    bundle = torch.load(args.fusion_ckpt, map_location="cpu", weights_only=False)
     if not isinstance(bundle, dict) or "fusion" not in bundle or "latent_space" not in bundle:
         raise ValueError(f"Invalid Stage 2 checkpoint format in {args.fusion_ckpt}")
 
     latent_dim = int(bundle.get("latent_dim", args.latent_dim))
     mods = tuple(bundle.get("modalities") or ("im",))
-    bsz = max(1, int(args.batch_size))
-    epochs = max(1, int(args.epochs))
 
     fusion = ModalityFusionBlock(modalities=mods, latent_dim=latent_dim, num_heads=4).to(device)
     latent_space = SharedLatentSpace(
@@ -1775,62 +2252,184 @@ def run_stage3_only(argv: list[str]) -> int:
     ).to(device)
     _load_state_dict_lenient(fusion, bundle["fusion"], f"fusion <- {args.fusion_ckpt}")
     _load_state_dict_lenient(latent_space, bundle["latent_space"], f"latent_space <- {args.fusion_ckpt}")
-
     fusion.eval()
     latent_space.eval()
 
-    cvae = ImagingLatentCVAE(
-        spatial_dims=3, in_channels=1, base_grid=32, jepa_dim=latent_dim, nuisance_dim=16, base_ch=16
-    ).to(device)
-    opt = torch.optim.AdamW(cvae.parameters(), lr=float(args.lr))
-
-    # Load real 3_tensor volumes if available
-    vols: list[Any] = []
-    if DATA_DIR.is_dir():
-        for cohort in ("oasis", "abide", "adni", "openneuro"):
-            c_dir = DATA_DIR / cohort / "3_tensor"
-            if not c_dir.is_dir():
-                continue
-            for pt_file in sorted(c_dir.rglob("*.pt"))[:bsz]:
-                try:
-                    d = torch.load(pt_file, map_location="cpu", weights_only=False)
-                    if isinstance(d, dict) and "volume" in d:
-                        v = d["volume"].float()
-                        if v.ndim == 4:
-                            v = v.unsqueeze(0)
-                        v_small = F.interpolate(v, size=(32, 32, 32), mode="trilinear", align_corners=False)
-                        vols.append(v_small)
-                        if len(vols) >= bsz:
-                            break
-                except Exception:
-                    continue
-            if len(vols) >= bsz:
+    # Resolve ImagingJEPA checkpoint (explicit --im-ckpt, Stage 2 loaded_sources['im'], or unified bundle)
+    im_ckpt_path: Path | None = args.im_ckpt
+    if im_ckpt_path is None:
+        sources = (bundle.get("loaded_sources") or {}).get("im") or []
+        for cand in sources:
+            if Path(cand).is_file():
+                im_ckpt_path = Path(cand)
                 break
+    if im_ckpt_path is None and "jepa_encoders" in bundle and "im" in bundle["jepa_encoders"]:
+        im_ckpt_path = args.fusion_ckpt
+    if im_ckpt_path is None:
+        discovered_im = discover_trained_jepa_heads(CHECKPOINTS_DIR).get("im") or []
+        if discovered_im:
+            im_ckpt_path = discovered_im[-1]
 
-    if vols:
-        vol_in = torch.cat(vols, dim=0).to(device)
-        actual_bsz = vol_in.shape[0]
-        print(f"[STAGE3-ONLY] Loaded {actual_bsz} real Tier-3 MRI volume(s) for CVAE training.")
-    else:
-        actual_bsz = bsz
-        vol_in = torch.randn(actual_bsz, 1, 32, 32, 32, device=device)
-        print(f"[STAGE3-ONLY] No Tier-3 volumes found; using synthetic ({actual_bsz}, 1, 32, 32, 32).")
+    if im_ckpt_path is None or not im_ckpt_path.is_file():
+        raise FileNotFoundError(
+            "Stage 3 requires a trained ImagingJEPA checkpoint (`im`) to condition CVAE on real MRI latents. "
+            "Pass --im-ckpt or train Stage 1 `im` first."
+        )
 
-    z_ref = F.normalize(torch.randn(actual_bsz, latent_dim, device=device), p=2, dim=-1)
+    im_raw = torch.load(im_ckpt_path, map_location="cpu", weights_only=False)
+    im_sd = _extract_head_state_dict(im_raw, "im")
+    if im_sd is None:
+        raise ValueError(f"Could not extract 'im' state_dict from {im_ckpt_path}")
+    im_arch = _infer_jepa_arch_from_state_dict(im_sd, "im", fallback_dim=latent_dim)
+    im_enc = ImagingJEPA(
+        in_channels=im_arch["in_channels"],
+        patch_size=im_arch["patch_size"],
+        embed_dim=im_arch["embed_dim"],
+        num_heads=im_arch["num_heads"],
+        depth=im_arch["depth"],
+    ).to(device)
+    _load_state_dict_lenient(im_enc, im_sd, f"im_encoder <- {im_ckpt_path}")
+    im_enc.eval()
+    for p in im_enc.parameters():
+        p.requires_grad_(False)
+
+    # Restore Stage 2 'im' adapter if saved in fusion_predictor.pt
+    im_adapter: nn.Module | None = None
+    if "adapters" in bundle and any(k.startswith("im.") for k in bundle["adapters"].keys()):
+        in_d = int(im_arch["embed_dim"])
+        im_adapter = nn.Sequential(
+            nn.LayerNorm(in_d),
+            nn.Linear(in_d, latent_dim),
+            nn.GELU(),
+            nn.Linear(latent_dim, latent_dim),
+        ).to(device)
+        sub_sd = {k[len("im.") :]: v for k, v in bundle["adapters"].items() if k.startswith("im.")}
+        im_adapter.load_state_dict(sub_sd, strict=False)
+        im_adapter.eval()
+
+    # Collect all real Tier-3 MRI volume paths across cohorts
+    records = _index_tier3_subjects(DATA_DIR, cohorts=args.cohorts, max_subjects_per_cohort=0)
+    im_files: list[tuple[str, Path]] = []
+    for r in records:
+        for pt_p in r["files"].get("im", []):
+            im_files.append((r["cohort"], pt_p))
+            if args.max_volumes > 0 and len(im_files) >= args.max_volumes:
+                break
+        if args.max_volumes > 0 and len(im_files) >= args.max_volumes:
+            break
+
+    if not im_files:
+        raise FileNotFoundError(f"No Tier-3 MRI `.pt` volumes found under {DATA_DIR}/*/3_tensor/*/im/.")
+
+    cohort_vol_counts: dict[str, int] = {}
+    for c_name, _ in im_files:
+        cohort_vol_counts[c_name] = cohort_vol_counts.get(c_name, 0) + 1
+    print(f"[STAGE3-DATA] Indexed {len(im_files)} real Tier-3 MRI volume(s) across cohorts={cohort_vol_counts}")
+
+    base_grid = int(args.base_grid)
+    patch_sz = int(im_arch["patch_size"])
+    enc_grid = max(base_grid, patch_sz * 4)
+    enc_grid = (enc_grid // patch_sz) * patch_sz
+
+    class Tier3MRIVolumeDataset(Dataset):
+        def __init__(self, items: list[tuple[str, Path]]) -> None:
+            self.items = items
+
+        def __len__(self) -> int:
+            return len(self.items)
+
+        def __getitem__(self, idx: int) -> tuple[Any, Any]:
+            _, path = self.items[idx]
+            d = torch.load(path, map_location="cpu", weights_only=False)
+            v = (d["volume"] if isinstance(d, dict) and "volume" in d else d).float()
+            if v.ndim == 3:
+                v = v.unsqueeze(0).unsqueeze(0)
+            elif v.ndim == 4:
+                v = v.unsqueeze(0)
+            # Robust min-max / percentile scaling per volume for stable CVAE reconstruction
+            vmin = float(v.min().item())
+            vmax = float(v.max().item())
+            if vmax > vmin:
+                v = (v - vmin) / (vmax - vmin)
+            v_cvae = F.interpolate(v, size=(base_grid, base_grid, base_grid), mode="trilinear", align_corners=False).squeeze(0)
+            v_enc = F.interpolate(v, size=(enc_grid, enc_grid, enc_grid), mode="trilinear", align_corners=False).squeeze(0)
+            return v_cvae, v_enc
+
+    vol_ds = Tier3MRIVolumeDataset(im_files)
+    bsz = min(max(1, int(args.batch_size)), len(vol_ds))
+    loader = DataLoader(
+        vol_ds,
+        batch_size=bsz,
+        shuffle=True,
+        num_workers=max(0, int(args.num_workers)),
+        drop_last=False,
+    )
+
+    cvae = ImagingLatentCVAE(
+        spatial_dims=3,
+        in_channels=1,
+        base_grid=base_grid,
+        jepa_dim=latent_dim,
+        nuisance_dim=16,
+        base_ch=16,
+    ).to(device)
+    opt = torch.optim.AdamW(cvae.parameters(), lr=float(args.lr), weight_decay=1e-5)
+    epochs = max(1, int(args.epochs))
+
+    print(
+        f"[STAGE3-TRAIN] Starting {epochs} epoch(s) x {len(loader)} batch(es)/epoch "
+        f"(volumes={len(vol_ds)}, batch_size={bsz}, base_grid={base_grid}^3, device={device})"
+    )
 
     cvae_loss = 0.0
+    last_z_ref = None
     for ep in range(1, epochs + 1):
-        opt.zero_grad()
-        c_out = cvae.forward_elbo(vol_in, z_ref)
-        c_out.loss.backward()
-        opt.step()
-        cvae_loss = float(c_out.loss.detach().cpu().item())
-        if ep == 1 or ep == epochs or ep % max(1, epochs // 5) == 0:
-            print(f"[STAGE3-ONLY] epoch={ep}/{epochs} elbo_loss={cvae_loss:.5f}")
+        t_ep = time.time()
+        cvae.train()
+        running_elbo = 0.0
+        n_batches = 0
 
+        for v_cvae_b, v_enc_b in loader:
+            v_cvae_b = v_cvae_b.to(device)
+            v_enc_b = v_enc_b.to(device)
+            B = v_cvae_b.shape[0]
+
+            with torch.no_grad():
+                patches = v_enc_b.unfold(2, patch_sz, patch_sz).unfold(3, patch_sz, patch_sz).unfold(4, patch_sz, patch_sz)
+                num_p = (enc_grid // patch_sz) ** 3
+                patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(B, num_p, -1)
+                z_im = im_enc.forward_jepa(patches, mask_ratio=0.0).pooled_embedding
+                if im_adapter is not None:
+                    z_im = F.normalize(im_adapter(z_im), p=2, dim=-1)
+                elif z_im.shape[-1] != latent_dim:
+                    z_im = F.adaptive_avg_pool1d(z_im.unsqueeze(1), latent_dim).squeeze(1)
+                bank = {
+                    m: (z_im if m == "im" else torch.zeros(B, latent_dim, device=device))
+                    for m in mods
+                }
+                z_ref = F.normalize(fusion(bank), p=2, dim=-1)
+                last_z_ref = z_ref
+
+            opt.zero_grad()
+            c_out = cvae.forward_elbo(v_cvae_b, z_ref)
+            c_out.loss.backward()
+            torch.nn.utils.clip_grad_norm_(cvae.parameters(), 1.0)
+            opt.step()
+
+            running_elbo += float(c_out.loss.detach().cpu().item())
+            n_batches += 1
+
+        cvae_loss = running_elbo / max(1, n_batches)
+        print(
+            f"[STAGE3] epoch={ep:02d}/{epochs:02d} | batches={n_batches} | "
+            f"elbo_loss={cvae_loss:.5f} | {time.time() - t_ep:.1f}s"
+        )
+
+    cvae.eval()
     with torch.no_grad():
-        u_fixed = torch.zeros(actual_bsz, 16, device=device)
-        z_base = F.normalize(z_ref, p=2, dim=-1)
+        assert last_z_ref is not None
+        z_base = F.normalize(last_z_ref, p=2, dim=-1)
+        u_fixed = torch.zeros(z_base.shape[0], 16, device=device)
         z_age0 = latent_space.rollout_trajectory(z_base, horizon_months=0.0)
         latent_age0_diff = float((z_age0 - z_base).abs().max().item())
         recon_t0 = cvae.sample(z_base, u=u_fixed)
@@ -1840,11 +2439,13 @@ def run_stage3_only(argv: list[str]) -> int:
     ckpt_out = out_dir / "cvae_im.pt"
     torch.save(
         {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "stage": "stage3_cvae_im",
             "fusion_checkpoint": str(args.fusion_ckpt),
-            "head_checkpoints": list(args.head_ckpts),
+            "im_checkpoint": str(im_ckpt_path),
+            "cohort_volumes": cohort_vol_counts,
             "latent_dim": latent_dim,
+            "base_grid": base_grid,
             "cvae_im": cvae.state_dict(),
             "elbo_loss": cvae_loss,
             "latent_age_plus_0_max_diff": latent_age0_diff,
@@ -1854,7 +2455,7 @@ def run_stage3_only(argv: list[str]) -> int:
     )
     print(
         f"[EXPORT] Saved Stage 3 CVAE -> {ckpt_out} | "
-        f"latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
+        f"volumes={len(im_files)} | latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
     )
 
     if not args.no_pages:
@@ -1862,13 +2463,16 @@ def run_stage3_only(argv: list[str]) -> int:
             args.pages_out,
             {
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "mode": "stage3_only",
+                "mode": "stage3_real_tier3",
                 "fusion_checkpoint": str(args.fusion_ckpt),
+                "im_checkpoint": str(im_ckpt_path),
+                "cohort_volumes": cohort_vol_counts,
                 "epochs": epochs,
                 "latent_dim": latent_dim,
                 "stages": {
                     "stage3_cvae_im": {
                         "elbo_loss": cvae_loss,
+                        "num_volumes": len(im_files),
                         "latent_age_plus_0_max_diff": latent_age0_diff,
                         "age_plus_0_identity_mse": age0_mse,
                     }
