@@ -6,7 +6,7 @@
     "tier_root": "datasets/oasis/3_tensor",
     "preprocessed_root": "datasets/preprocessed",
     "modalities": [
-      "im/brain"
+      "im"
     ],
     "body_part": "brain",
     "allow_synthetic_fallback": true
