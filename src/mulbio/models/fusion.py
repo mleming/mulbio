@@ -113,9 +113,9 @@ class ModalityFusionBlock(nn.Module):
         pooled = pooled.squeeze(1)
 
         # Fallback mean over available latents in case MHA outputs NaN on edge masks.
-        w = torch.stack(fallback_weights, dim=1).unsqueeze(-1)  # (B, M, 1)
-        w_sum = w.sum(dim=1).clamp_min(1.0)
-        mean_fallback = (kv * w).sum(dim=1) / w_sum
+        w = torch.stack(fallback_weights, dim=1).unsqueeze(-1)  # (B, M, 1, 1) -> broadcast with (B, M, D)
+        w_sum = w.sum(dim=1).clamp_min(1.0)                     # (B, 1, 1)
+        mean_fallback = (kv * w.squeeze(-1)).sum(dim=1) / w_sum.squeeze(-1)
         pooled = torch.where(torch.isfinite(pooled), pooled, mean_fallback)
 
         # Residual stay-in-space projection.
