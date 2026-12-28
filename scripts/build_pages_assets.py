@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -54,10 +55,21 @@ try:
     import torch  # noqa: E402
     import torch.nn.functional as F  # noqa: E402
 
+    from mulbio.eval.clinical import (  # noqa: E402
+        brier_score,
+        calibration_curve,
+        concordance_index,
+        crossmodal_probe_matrix,
+        expected_calibration_error,
+        linear_probe,
+        psnr,
+        ssim,
+    )
     from mulbio.models.cvae_decoders import ImagingLatentCVAE  # noqa: E402
     from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
     from mulbio.models.fusion import ModalityFusionBlock  # noqa: E402
     from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
+    from mulbio.models.heads import CensoredSurvivalHead  # noqa: E402
     from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
     from mulbio.models.latent_space import SharedLatentSpace  # noqa: E402
 except ImportError as _exc:  # pragma: no cover - exercised by the stdlib-only CI gate
@@ -108,7 +120,7 @@ class Provenance:
         return {
             "source": self.source,
             "source_label": {
-                "synthetic_smoke": "Synthetic smoke run (randomly generated inputs)",
+                "synthetic_smoke": "Simulated cohort, known ground-truth factors",
                 "data_smoke": "Data-backed smoke run (Tier-3 cohort probe)",
             }.get(self.source, self.source),
             "git_commit": self.git_commit,
@@ -182,6 +194,156 @@ def probe_tier3_cohorts() -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# Synthetic cohort with known ground truth
+# ---------------------------------------------------------------------------
+
+# Latent factors the simulated population is built from, and which modality carries each.
+# Making this explicit is what lets the cross-modal matrix in Stage 4 be read as a result:
+# genomics should recover the polygenic factor and nothing else, imaging should recover
+# the age/atrophy factors, and the EHR trunks should recover the physiological ones.
+COHORT_LABELS = ("adni_like", "oasis_like", "mimic_like", "eicu_like")
+
+TARGET_VARIABLES: dict[str, str] = {
+    "polygenic_risk_score": "Standardised additive genetic risk",
+    "apoe4_carrier": "Binary high-genetic-risk carrier status",
+    "brain_age_gap": "Predicted minus chronological age (years)",
+    "cognitive_score": "Cognitive battery total (MMSE-like, 0-30)",
+    "creatinine": "Serum creatinine (mg/dL)",
+    "haemoglobin": "Haemoglobin (g/dL)",
+}
+
+
+@dataclass
+class SyntheticCohort:
+    """A simulated multimodal population whose generative factors are known exactly."""
+
+    subject_ids: list[str]
+    cohort_of: list[str]
+    factors: dict[str, torch.Tensor]
+    targets: dict[str, torch.Tensor]
+    im_patches: torch.Tensor
+    volumes: torch.Tensor
+    gen_pos: torch.Tensor
+    gen_dos: torch.Tensor
+    ehr: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]
+    event_time: torch.Tensor
+    event_observed: torch.Tensor
+    train_idx: torch.Tensor
+    test_idx: torch.Tensor
+
+    @property
+    def n(self) -> int:
+        return len(self.subject_ids)
+
+
+def build_synthetic_cohort(
+    n_subjects: int, device: torch.device, seed: int, grid: int = 32, n_patches: int = 64
+) -> SyntheticCohort:
+    """Simulate a four-cohort population with planted cross-modal structure.
+
+    Each modality encodes a known subset of the latent factors, so a held-out probe that
+    recovers a variable from a modality is measuring real signal transfer rather than
+    coincidence, and a probe that fails is a true negative.
+    """
+    g = torch.Generator(device="cpu").manual_seed(seed)
+
+    def rnd(*shape: int) -> torch.Tensor:
+        return torch.randn(*shape, generator=g)
+
+    n = n_subjects
+    genetic = rnd(n)
+    chrono_age = rnd(n)
+    severity = 0.45 * genetic + 0.86 * rnd(n)       # partly genetic, mostly not
+    inflammation = rnd(n)
+
+    cohort_idx = torch.randint(0, len(COHORT_LABELS), (n,), generator=g)
+    site_shift = torch.tensor([0.0, 0.25, -0.2, 0.4])[cohort_idx]
+    site_noise = torch.tensor([0.25, 0.45, 0.35, 0.7])[cohort_idx]
+
+    # --- imaging: carries age and atrophy severity, plus a site effect ---
+    patch_dim = 8**3
+    im_basis = rnd(2, n_patches, patch_dim) * 0.5
+    im_patches = (
+        chrono_age.view(n, 1, 1) * im_basis[0]
+        + severity.view(n, 1, 1) * im_basis[1]
+        + site_shift.view(n, 1, 1) * 0.3
+        + rnd(n, n_patches, patch_dim) * site_noise.view(n, 1, 1)
+    )
+
+    lin = torch.linspace(-1.0, 1.0, grid)
+    zz, yy, xx = torch.meshgrid(lin, lin, lin, indexing="ij")
+    radius = torch.sqrt(xx**2 + yy**2 + (zz * 1.15) ** 2)
+    # Ventricle expansion with severity gives the decoder something anatomical to track.
+    shrink = 0.80 - 0.12 * severity.view(n, 1, 1, 1)
+    volumes = torch.sigmoid((shrink - radius.unsqueeze(0)) * 7.0).unsqueeze(1)
+    volumes = volumes + 0.03 * rnd(n, 1, grid, grid, grid)
+
+    # --- genomics: carries the polygenic factor only ---
+    n_variants = 64
+    effect = rnd(n_variants) * 0.8
+    logit = genetic.view(n, 1) * effect.view(1, n_variants)
+    gen_dos = torch.binomial(
+        torch.full((n, n_variants), 2.0), torch.sigmoid(logit).clamp(0.02, 0.98), generator=g
+    )
+    gen_pos = torch.cumsum(torch.randint(10, 100, (n, n_variants), generator=g), dim=1)
+
+    # --- EHR: tabular carries physiology, text carries severity with its own noise ---
+    n_events = 32
+    ehr: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+    for key, mix in (("ehr_tab", (0.9, 0.8, 0.15)), ("ehr_txt", (0.8, 0.2, 0.5))):
+        w_sev, w_infl, w_age = mix
+        codes = torch.randint(1, 512, (n, n_events), generator=g)
+        vals = (
+            w_sev * severity.view(n, 1)
+            + w_infl * inflammation.view(n, 1)
+            + w_age * chrono_age.view(n, 1)
+            + rnd(n, n_events) * 0.6
+        )
+        times = torch.linspace(0.0, 24.0, n_events).unsqueeze(0).expand(n, -1).contiguous()
+        ehr[key] = (codes, vals, times)
+
+    # --- clinical readout variables ---
+    targets = {
+        "polygenic_risk_score": genetic + 0.1 * rnd(n),
+        "apoe4_carrier": (genetic > 0.6).float(),
+        "brain_age_gap": 4.0 * chrono_age + 1.2 * severity + 0.8 * rnd(n),
+        "cognitive_score": (26.0 - 3.2 * severity - 0.9 * chrono_age + 0.7 * rnd(n)).clamp(0, 30),
+        "creatinine": (1.0 + 0.35 * inflammation + 0.12 * severity + 0.08 * rnd(n)).clamp_min(0.2),
+        "haemoglobin": 13.5 - 1.1 * inflammation + 0.4 * rnd(n),
+    }
+
+    # --- right-censored follow-up driven by severity and genetics ---
+    hazard = torch.exp(0.85 * severity + 0.45 * genetic).clamp(0.05, 20.0)
+    u = torch.rand(n, generator=g).clamp_min(1e-6)
+    true_time = (-torch.log(u) / hazard) * 8.0
+    censor_time = torch.rand(n, generator=g) * 12.0 + 2.0
+    event_time = torch.minimum(true_time, censor_time)
+    event_observed = (true_time <= censor_time).float()
+
+    perm = torch.randperm(n, generator=g)
+    n_train = int(n * 0.75)
+    train_idx, test_idx = perm[:n_train], perm[n_train:]
+
+    to = lambda t: t.to(device)  # noqa: E731
+    return SyntheticCohort(
+        subject_ids=[f"SYN{i:05d}" for i in range(n)],
+        cohort_of=[COHORT_LABELS[int(c)] for c in cohort_idx],
+        factors={"genetic": genetic, "chrono_age": chrono_age,
+                 "severity": severity, "inflammation": inflammation},
+        targets=targets,
+        im_patches=to(im_patches),
+        volumes=to(volumes),
+        gen_pos=to(gen_pos),
+        gen_dos=to(gen_dos),
+        ehr={k: (to(a), to(b), to(c)) for k, (a, b, c) in ehr.items()},
+        event_time=event_time,
+        event_observed=event_observed,
+        train_idx=train_idx,
+        test_idx=test_idx,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Figure helpers
 # ---------------------------------------------------------------------------
 
@@ -242,9 +404,11 @@ def mid_slices(vol: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 # ---------------------------------------------------------------------------
 
 def build_stage1(
-    out_dir: Path, prov: Provenance, device: torch.device, epochs: int, latent_dim: int, bsz: int
+    out_dir: Path, prov: Provenance, device: torch.device, epochs: int, latent_dim: int, bsz: int,
+    cohort: SyntheticCohort | None = None,
 ) -> dict[str, Any]:
     print("[STAGE 1] Pretraining modality JEPA heads...")
+    tr = cohort.train_idx if cohort is not None else None
     histories: dict[str, list[float]] = {h: [] for h in HEADS}
     pooled: dict[str, torch.Tensor] = {}
     figures: list[dict[str, Any]] = []
@@ -252,7 +416,7 @@ def build_stage1(
     # --- Imaging ---
     im_model = ImagingJEPA(in_channels=1, patch_size=8, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
     opt = torch.optim.AdamW(im_model.parameters(), lr=1e-3)
-    x_im = torch.randn(bsz, 64, 8**3, device=device)
+    x_im = cohort.im_patches[tr] if cohort is not None else torch.randn(bsz, 64, 8**3, device=device)
     im_out = None
     for _ in range(epochs):
         opt.zero_grad()
@@ -270,10 +434,14 @@ def build_stage1(
         predictor_depth=1, vocab_size=512, ntv3_dim=16,
     ).to(device)
     opt = torch.optim.AdamW(gen_model.parameters(), lr=1e-3)
-    gen_pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
-    gen_dos = torch.randint(0, 3, (bsz, 64), device=device).float()
+    if cohort is not None:
+        gen_pos, gen_dos = cohort.gen_pos[tr], cohort.gen_dos[tr]
+    else:
+        gen_pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
+        gen_dos = torch.randint(0, 3, (bsz, 64), device=device).float()
     gen_out = None
-    for _ in range(epochs):
+    gen_steps = epochs * 4
+    for _ in range(gen_steps):
         opt.zero_grad()
         gen_out = gen_model.forward_jepa(gen_pos, gen_dos, mask_ratio=0.25)
         gen_out.loss.backward()
@@ -284,11 +452,16 @@ def build_stage1(
     pooled["gen"] = gen_out.pooled_embedding.detach()
 
     # --- EHR tabular and text ---
-    ehr_codes = torch.randint(1, 512, (bsz, 32), device=device)
-    ehr_vals = torch.randn(bsz, 32, device=device)
-    ehr_times = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1).contiguous()
+    ehr_models: dict[str, EHRJEPA] = {}
     for head in ("ehr_tab", "ehr_txt"):
+        if cohort is not None:
+            ehr_codes, ehr_vals, ehr_times = (x[tr] for x in cohort.ehr[head])
+        else:
+            ehr_codes = torch.randint(1, 512, (bsz, 32), device=device)
+            ehr_vals = torch.randn(bsz, 32, device=device)
+            ehr_times = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1).contiguous()
         em = EHRJEPA(vocab_size=512, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
+        ehr_models[head] = em
         opt = torch.optim.AdamW(em.parameters(), lr=1e-3)
         e_out = None
         for _ in range(epochs):
@@ -421,7 +594,9 @@ def build_stage1(
         },
         "config": {"epochs": epochs, "latent_dim": latent_dim, "batch_size": bsz},
     }
-    return {"metrics": metrics, "figures": figures, "pooled": pooled, "latent_dim": latent_dim}
+    encoders = {"im": im_model, "gen": gen_model, **ehr_models}
+    return {"metrics": metrics, "figures": figures, "pooled": pooled,
+            "latent_dim": latent_dim, "encoders": encoders}
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +775,7 @@ def build_stage2(
 def build_stage3(
     out_dir: Path, prov: Provenance, device: torch.device, epochs: int,
     space: SharedLatentSpace, z_ref: torch.Tensor, latent_dim: int, bsz: int,
+    cohort: SyntheticCohort | None = None,
 ) -> dict[str, Any]:
     print("[STAGE 3] Training imaging CVAE decoder and running the age + 0 identity check...")
     grid = 32
@@ -614,8 +790,15 @@ def build_stage3(
     radius = torch.sqrt(xx**2 + yy**2 + (zz * 1.15) ** 2)
     phantom = torch.sigmoid((0.75 - radius) * 7.0)
     phantom = phantom + 0.35 * torch.exp(-((xx + 0.25) ** 2 + yy**2 + zz**2) / 0.05)
-    vol_in = phantom.unsqueeze(0).unsqueeze(0).expand(bsz, 1, grid, grid, grid).contiguous()
-    vol_in = vol_in + 0.03 * torch.randn_like(vol_in)
+    if cohort is not None:
+        # Cap the decoder's training set: 32^3 volumes are the most expensive thing here,
+        # and the readout in Stage 4 is scored on the held-out split regardless.
+        n_dec = min(96, int(cohort.train_idx.numel()), int(z_ref.shape[0]))
+        vol_in = cohort.volumes[cohort.train_idx[:n_dec]].to(device)
+        z_ref = z_ref[:n_dec]
+    else:
+        vol_in = phantom.unsqueeze(0).unsqueeze(0).expand(bsz, 1, grid, grid, grid).contiguous()
+        vol_in = vol_in + 0.03 * torch.randn_like(vol_in)
 
     opt = torch.optim.AdamW(cvae.parameters(), lr=1e-3)
     history: list[float] = []
@@ -629,7 +812,7 @@ def build_stage3(
     assert c_out is not None
 
     with torch.no_grad():
-        u_fixed = torch.zeros(bsz, 16, device=device)
+        u_fixed = torch.zeros(z_ref.shape[0], 16, device=device)
         z_base = F.normalize(z_ref, p=2, dim=-1)
         z_age0 = space.rollout_trajectory(z_base, horizon_months=0.0)
         latent_max_diff = float((z_age0 - z_base).abs().max().cpu())
@@ -748,6 +931,336 @@ def build_stage3(
         "reconstruction_mse": round(recon_mse, 6),
         "config": {"epochs": epochs, "latent_dim": latent_dim, "base_grid": grid, "nuisance_dim": 16},
     }
+    return {"metrics": metrics, "figures": figures, "cvae": cvae}
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: held-out clinical readout
+# ---------------------------------------------------------------------------
+
+@torch.no_grad()
+def _encode_all(encoders: dict[str, Any], cohort: SyntheticCohort, idx: torch.Tensor,
+                device: torch.device) -> dict[str, torch.Tensor]:
+    """Encode one split with each frozen trunk."""
+    out: dict[str, torch.Tensor] = {}
+    for name, model in encoders.items():
+        model.eval()
+        if name == "im":
+            out[name] = model.encode(cohort.im_patches[idx].to(device)).cpu()
+        elif name == "gen":
+            out[name] = model.encode(cohort.gen_pos[idx].to(device), cohort.gen_dos[idx].to(device)).cpu()
+        else:
+            c, v, t = (x[idx].to(device) for x in cohort.ehr[name])
+            out[name] = model.encode(c, v, t).cpu()
+    return out
+
+
+def build_stage4(
+    out_dir: Path, prov: Provenance, device: torch.device, epochs: int,
+    cohort: SyntheticCohort, encoders: dict[str, Any], fusion: Any, space: SharedLatentSpace,
+    cvae: Any, latent_dim: int,
+) -> dict[str, Any]:
+    """Score the frozen representations on held-out subjects the way a clinician would ask."""
+    print("[STAGE 4] Scoring held-out clinical readouts...")
+    tr, te = cohort.train_idx, cohort.test_idx
+    z_tr = _encode_all(encoders, cohort, tr, device)
+    z_te = _encode_all(encoders, cohort, te, device)
+    with torch.no_grad():
+        z_tr["fused"] = fusion({k: v.to(device) for k, v in z_tr.items()}).cpu()
+        z_te["fused"] = fusion({k: v.to(device) for k, v in z_te.items()}).cpu()
+
+    y_tr = {k: v[tr] for k, v in cohort.targets.items()}
+    y_te = {k: v[te] for k, v in cohort.targets.items()}
+    matrix = crossmodal_probe_matrix(z_tr, z_te, y_tr, y_te, ridge=1.0)
+
+    # A linear probe on the raw inputs bounds what any representation of that modality
+    # could carry. Showing it next to the learned latents turns each cell into "how much of
+    # the available signal did the trunk actually keep".
+    raw_tr: dict[str, torch.Tensor] = {
+        "gen": cohort.gen_dos[tr].float().cpu(),
+        "im": cohort.im_patches[tr].reshape(int(tr.numel()), -1)[:, :256].float().cpu(),
+        "ehr_tab": cohort.ehr["ehr_tab"][1][tr].float().cpu(),
+        "ehr_txt": cohort.ehr["ehr_txt"][1][tr].float().cpu(),
+    }
+    raw_te: dict[str, torch.Tensor] = {
+        "gen": cohort.gen_dos[te].float().cpu(),
+        "im": cohort.im_patches[te].reshape(int(te.numel()), -1)[:, :256].float().cpu(),
+        "ehr_tab": cohort.ehr["ehr_tab"][1][te].float().cpu(),
+        "ehr_txt": cohort.ehr["ehr_txt"][1][te].float().cpu(),
+    }
+    raw_matrix = crossmodal_probe_matrix(raw_tr, raw_te, y_tr, y_te, ridge=1.0)
+    ceiling = {v: max(raw_matrix[m][v].r2 for m in raw_matrix) for v in TARGET_VARIABLES}
+
+    mods = [m for m in ("gen", "im", "ehr_tab", "ehr_txt", "fused") if m in matrix]
+    variables = list(TARGET_VARIABLES)
+    r2 = np.array([[matrix[m][v].r2 for v in variables] for m in mods])
+
+    # --- Figure: cross-modal predictiveness matrix ---
+    fig = new_figure(10.6, 4.2)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.45, 1])
+    ax = fig.add_subplot(gs[0, 0])
+    im_h = ax.imshow(np.clip(r2, 0.0, 1.0), cmap="viridis", vmin=0.0, vmax=1.0, aspect="auto")
+    ax.set_xticks(range(len(variables)))
+    ax.set_xticklabels([v.replace("_", "\n") for v in variables], fontsize=7)
+    ax.set_yticks(range(len(mods)))
+    ax.set_yticklabels(mods, fontsize=8)
+    for i in range(len(mods)):
+        for j in range(len(variables)):
+            val = r2[i, j]
+            ax.text(j, i, f"{val:.2f}", ha="center", va="center", fontsize=7,
+                    color="white" if val < 0.55 else "#0f172a")
+    style_axes(ax, "", "Source modality latent", "Held-out R² — which modality predicts which variable")
+    ax.grid(False)
+    fig.colorbar(im_h, ax=ax, fraction=0.03, pad=0.02).ax.tick_params(labelsize=6)
+
+    ax = fig.add_subplot(gs[0, 1])
+    best = sorted(((matrix["fused"][v].r2, v) for v in variables), reverse=True)
+    ypos = range(len(best))
+    ax.barh(ypos, [max(ceiling[b[1]], 0.0) for b in best], color=PALETTE["muted"], alpha=0.30,
+            height=0.62, label="raw-input ceiling")
+    ax.barh(ypos, [max(b[0], 0.0) for b in best], color=PALETTE["accent"], alpha=0.9,
+            height=0.38, label="fused latent")
+    ax.set_yticks(list(ypos))
+    ax.set_yticklabels([b[1] for b in best], fontsize=7.5)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1)
+    style_axes(ax, "Held-out R²", "", "Captured vs available signal")
+    ax.legend(fontsize=6.5, frameon=False, loc="lower right")
+    meta = finish(fig, out_dir / "crossmodal_readout.png", prov,
+                  "Stage 4 — cross-modal clinical readout on held-out subjects")
+    figures = [{
+        "path": "stages/stage4_evaluation/crossmodal_readout.png",
+        "title": "Cross-modal clinical readout",
+        "caption": ("Ridge probes fitted on train latents and scored on held-out subjects. Each cell is "
+                    "the R² for predicting that clinical variable from that modality alone, so the row "
+                    "for gen shows exactly which tabular variables genomics carries."),
+        **meta,
+    }]
+
+    # --- Figure: per-variable accuracy and per-cohort breakdown ---
+    cohort_names = sorted(set(cohort.cohort_of))
+    te_cohorts = [cohort.cohort_of[int(i)] for i in te]
+    per_cohort = np.full((len(cohort_names), len(variables)), np.nan)
+    cohort_counts: dict[str, int] = {}
+    for ci, cname in enumerate(cohort_names):
+        mask = torch.tensor([c == cname for c in te_cohorts])
+        cohort_counts[cname] = int(mask.sum())
+        if int(mask.sum()) < 12:
+            continue
+        for vj, var in enumerate(variables):
+            pr = linear_probe(z_tr["fused"], y_tr[var], z_te["fused"][mask], y_te[var][mask], ridge=1.0)
+            per_cohort[ci, vj] = pr.r2
+
+    fig = new_figure(10.6, 4.0)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.3])
+    ax = fig.add_subplot(gs[0, 0])
+    maes = [matrix["fused"][v].mae for v in variables]
+    ax.barh(range(len(variables)), maes, color=PALETTE["ehr_tab"], alpha=0.85, height=0.62)
+    ax.set_yticks(range(len(variables)))
+    ax.set_yticklabels(variables, fontsize=7.5)
+    ax.invert_yaxis()
+    style_axes(ax, "Held-out MAE (target units)", "", "Error in the variable's own units")
+
+    ax = fig.add_subplot(gs[0, 1])
+    masked = np.ma.masked_invalid(np.clip(per_cohort, -0.2, 1.0))
+    im_h = ax.imshow(masked, cmap="viridis", vmin=0.0, vmax=1.0, aspect="auto")
+    ax.set_xticks(range(len(variables)))
+    ax.set_xticklabels([v.replace("_", "\n") for v in variables], fontsize=6.5)
+    ax.set_yticks(range(len(cohort_names)))
+    ax.set_yticklabels([f"{c}  (n={cohort_counts[c]})" for c in cohort_names], fontsize=7.5)
+    for i in range(len(cohort_names)):
+        for j in range(len(variables)):
+            if not np.isnan(per_cohort[i, j]):
+                ax.text(j, i, f"{per_cohort[i, j]:.2f}", ha="center", va="center", fontsize=6.5,
+                        color="white" if per_cohort[i, j] < 0.55 else "#0f172a")
+    style_axes(ax, "", "Test cohort", "Held-out R² by cohort — site generalisation")
+    ax.grid(False)
+    fig.colorbar(im_h, ax=ax, fraction=0.03, pad=0.02).ax.tick_params(labelsize=6)
+    meta = finish(fig, out_dir / "cohort_breakdown.png", prov,
+                  "Stage 4 — readout error and per-cohort generalisation")
+    figures.append({
+        "path": "stages/stage4_evaluation/cohort_breakdown.png",
+        "title": "Error and per-cohort generalisation",
+        "caption": ("Left: held-out mean absolute error in each variable's own units. Right: the same "
+                    "fused-latent probe scored separately within each simulated cohort, which is where "
+                    "site effects and acquisition differences show up."),
+        **meta,
+    })
+
+    # --- Image reconstruction fidelity on held-out volumes ---
+    with torch.no_grad():
+        vols_te = cohort.volumes[te].to(device)
+        z_fused_te = z_te["fused"].to(device)
+        rec = cvae.forward_elbo(vols_te, z_fused_te).reconstruction
+        if isinstance(rec, dict):
+            rec = next(iter(rec.values()))
+        rec = rec.detach()
+        ref = F.interpolate(vols_te, size=rec.shape[-3:], mode="trilinear", align_corners=False)
+    psnrs = [psnr(ref[i], rec[i], data_range=1.0) for i in range(ref.shape[0])]
+    ssims = [ssim(ref[i : i + 1], rec[i : i + 1], data_range=1.0) for i in range(ref.shape[0])]
+    finite_psnr = [p for p in psnrs if math.isfinite(p)]
+
+    fig = new_figure(10.6, 3.6)
+    gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.4])
+    for col, (vals, name, unit, colour) in enumerate([
+        (finite_psnr, "PSNR", "dB", PALETTE["accent"]),
+        (ssims, "SSIM", "", PALETTE["gen"]),
+    ]):
+        ax = fig.add_subplot(gs[0, col])
+        ax.hist(vals, bins=18, color=colour, alpha=0.85, edgecolor="white", linewidth=0.5)
+        med = float(np.median(vals))
+        ax.axvline(med, color=PALETTE["warn"], linewidth=1.4, linestyle="--",
+                   label=f"median {med:.3g}{unit and ' ' + unit}")
+        style_axes(ax, f"{name}{unit and ' (' + unit + ')'}", "Held-out volumes" if col == 0 else "",
+                   f"{name} on held-out reconstructions")
+        ax.legend(fontsize=7, frameon=False)
+
+    ax = fig.add_subplot(gs[0, 2])
+    worst = int(np.argmin(ssims))
+    panels = [(ref[worst, 0].cpu().numpy(), "reference"),
+              (rec[worst, 0].cpu().numpy(), "reconstruction"),
+              (np.abs(ref[worst, 0].cpu().numpy() - rec[worst, 0].cpu().numpy()), "|error|")]
+    ax.axis("off")
+    sub_gs = gs[0, 2].subgridspec(1, 3, wspace=0.05)
+    for j, (arr, nm) in enumerate(panels):
+        sax = fig.add_subplot(sub_gs[0, j])
+        sax.imshow(mid_slices(arr)[0], cmap="magma" if j == 2 else "gray", interpolation="nearest")
+        sax.set_xticks([])
+        sax.set_yticks([])
+        sax.set_title(nm, fontsize=7.5, color="#0f172a", pad=4)
+    meta = finish(fig, out_dir / "reconstruction_fidelity.png", prov,
+                  "Stage 4 — generated image fidelity on held-out volumes")
+    figures.append({
+        "path": "stages/stage4_evaluation/reconstruction_fidelity.png",
+        "title": "Generated image fidelity",
+        "caption": ("PSNR and SSIM between held-out volumes and their decoder reconstructions, with the "
+                    "worst-SSIM case shown so the failure mode is visible rather than averaged away."),
+        **meta,
+    })
+
+    # --- Survival discrimination and calibration ---
+    head = CensoredSurvivalHead(latent_dim=latent_dim, num_bins=12).to(device)
+    opt = torch.optim.AdamW(head.parameters(), lr=3e-3)
+    z_fit = z_tr["fused"].to(device)
+    t_fit = cohort.event_time[tr].to(device)
+    e_fit = cohort.event_observed[tr].to(device)
+    bins_fit = t_fit.clamp(0, 11.99).long()
+    for _ in range(max(120, epochs * 8)):
+        opt.zero_grad()
+        loss = head.negative_log_likelihood(z_fit, time_bins=bins_fit, events=e_fit.long())
+        loss.backward()
+        opt.step()
+    with torch.no_grad():
+        pred = head(z_fused_te)
+    risk = pred["risk_score"].cpu()
+    surv = pred["survival"].cpu()
+    t_te = cohort.event_time[te]
+    e_te = cohort.event_observed[te]
+
+    c_idx = concordance_index(risk, t_te, e_te)
+    horizons = [2, 5, 8, 11]
+    briers = {f"t={h + 1}": brier_score(surv, t_te, e_te, h) for h in horizons}
+    k_cal = 5
+    usable = ((t_te <= k_cal + 1) & (e_te > 0.5)) | (t_te > k_cal + 1)
+    cal_pred = 1.0 - surv[usable, k_cal]
+    cal_obs = ((t_te[usable] <= k_cal + 1) & (e_te[usable] > 0.5)).float()
+    mp, orate, counts = calibration_curve(cal_pred, cal_obs, n_bins=8)
+    ece = expected_calibration_error(cal_pred, cal_obs, n_bins=8)
+
+    fig = new_figure(10.6, 3.6)
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.1, 1, 1])
+    ax = fig.add_subplot(gs[0, 0])
+    med_risk = float(risk.median())
+    for label, mask, colour in (("high risk", risk >= med_risk, PALETTE["warn"]),
+                                ("low risk", risk < med_risk, PALETTE["accent"])):
+        if int(mask.sum()) == 0:
+            continue
+        ax.step(range(1, surv.shape[1] + 1), surv[mask].mean(0).numpy(), where="post",
+                color=colour, linewidth=2.0, label=f"{label} (n={int(mask.sum())})")
+    style_axes(ax, "Follow-up bin", "S(t | z)", f"Risk stratification — C-index {c_idx:.3f}")
+    ax.set_ylim(0, 1.02)
+    ax.legend(fontsize=7, frameon=False)
+
+    ax = fig.add_subplot(gs[0, 1])
+    ks = list(briers)
+    vals = [briers[k] for k in ks]
+    ax.bar(range(len(ks)), vals, color=PALETTE["ehr_txt"], alpha=0.85, width=0.6)
+    ax.axhline(0.25, color=PALETTE["muted"], linewidth=1.1, linestyle=":", label="uninformative (0.25)")
+    ax.set_xticks(range(len(ks)))
+    ax.set_xticklabels(ks, fontsize=7.5)
+    style_axes(ax, "Horizon", "Brier score (lower is better)", "Calibration error by horizon")
+    ax.legend(fontsize=7, frameon=False)
+
+    ax = fig.add_subplot(gs[0, 2])
+    ax.plot([0, 1], [0, 1], color=PALETTE["muted"], linestyle="--", linewidth=1.1, label="perfect")
+    ax.plot(mp, orate, color=PALETTE["accent"], marker="o", markersize=4, linewidth=1.8,
+            label=f"observed (ECE {ece:.3f})")
+    style_axes(ax, "Predicted event probability", "Observed rate", f"Reliability at t={k_cal + 1}")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.legend(fontsize=7, frameon=False)
+    meta = finish(fig, out_dir / "survival_performance.png", prov,
+                  "Stage 4 — survival discrimination and calibration")
+    figures.append({
+        "path": "stages/stage4_evaluation/survival_performance.png",
+        "title": "Survival discrimination and calibration",
+        "caption": ("Held-out C-index with mean survival curves above and below the median predicted "
+                    "risk, Brier score at four horizons against the uninformative 0.25 line, and a "
+                    "reliability curve with its expected calibration error."),
+        **meta,
+    })
+
+    def probe_dict(p: Any) -> dict[str, Any]:
+        return {"r2": round(p.r2, 6), "mae": round(p.mae, 6), "rmse": round(p.rmse, 6),
+                "auroc": None if p.auroc is None else round(p.auroc, 6),
+                "n_train": p.n_train, "n_test": p.n_test}
+
+    metrics = {
+        "stage_id": "stage4_evaluation",
+        "provenance": prov.as_dict(),
+        "split": {"n_train": int(tr.numel()), "n_test": int(te.numel()),
+                  "note": "probes are fitted on train latents only and scored on held-out subjects"},
+        "target_variables": TARGET_VARIABLES,
+        "crossmodal_r2": {m: {v: probe_dict(matrix[m][v]) for v in variables} for m in mods},
+        "raw_input_ceiling_r2": {
+            m: {v: round(raw_matrix[m][v].r2, 6) for v in variables} for m in sorted(raw_matrix)
+        },
+        # Each trunk against its OWN raw-input ceiling: < 1 means the trunk discarded signal
+        # its inputs demonstrably contain. The fused latent is excluded because combining
+        # modalities can legitimately exceed any single-modality ceiling.
+        "signal_captured_fraction": {
+            m: {
+                v: (
+                    None
+                    if raw_matrix[m][v].r2 <= 0.05
+                    else round(max(matrix[m][v].r2, 0.0) / raw_matrix[m][v].r2, 4)
+                )
+                for v in variables
+            }
+            for m in sorted(raw_matrix)
+        },
+        "best_single_modality_ceiling_r2": {v: round(ceiling[v], 6) for v in variables},
+        "per_cohort_r2": {
+            cohort_names[i]: {variables[j]: (None if np.isnan(per_cohort[i, j]) else round(float(per_cohort[i, j]), 6))
+                              for j in range(len(variables))}
+            for i in range(len(cohort_names))
+        },
+        "cohort_test_counts": cohort_counts,
+        "image_reconstruction": {
+            "psnr_db_median": round(float(np.median(finite_psnr)), 4),
+            "psnr_db_p05": round(float(np.percentile(finite_psnr, 5)), 4),
+            "ssim_median": round(float(np.median(ssims)), 6),
+            "ssim_p05": round(float(np.percentile(ssims, 5)), 6),
+            "n_volumes": len(ssims),
+        },
+        "survival": {
+            "c_index": round(c_idx, 6),
+            "brier": {k: (None if math.isnan(v) else round(v, 6)) for k, v in briers.items()},
+            "expected_calibration_error": round(ece, 6),
+            "n_events": int(e_te.sum()),
+            "n_censored": int((1 - e_te).sum()),
+        },
+    }
     return {"metrics": metrics, "figures": figures}
 
 
@@ -768,6 +1281,10 @@ STAGE_META = {
         "Stage 3 — Conditioned decoders",
         "Frozen-JEPA-conditioned CVAE decoders translate points in Z back into a target modality, verified by the age + 0 identity check.",
     ),
+    "stage4_evaluation": (
+        "Stage 4 — Held-out clinical readout",
+        "What the frozen representations are worth on subjects the model never saw: which clinical variables each modality can predict, how faithful generated images are, how well risk discriminates and whether it is calibrated, broken down by cohort.",
+    ),
 }
 
 
@@ -784,10 +1301,18 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
             {"label": "modalities", "value": len(metrics["modalities"])},
             {"label": "D_M at Δt=0", "value": metrics["rollout"]["mahalanobis_distance"][0]},
         ]
+    if stage_id == "stage3_decoders":
+        return [
+            {"label": "ELBO", "value": metrics["elbo_loss"]},
+            {"label": "age+0 voxel MSE", "value": metrics["age_identity"]["voxel_mse"]},
+            {"label": "recon MSE", "value": metrics["reconstruction_mse"]},
+        ]
+    best_var = max(metrics["crossmodal_r2"]["fused"].items(), key=lambda kv: kv[1]["r2"])
     return [
-        {"label": "ELBO", "value": metrics["elbo_loss"]},
-        {"label": "age+0 voxel MSE", "value": metrics["age_identity"]["voxel_mse"]},
-        {"label": "recon MSE", "value": metrics["reconstruction_mse"]},
+        {"label": "C-index", "value": metrics["survival"]["c_index"]},
+        {"label": "SSIM (median)", "value": metrics["image_reconstruction"]["ssim_median"]},
+        {"label": f"best readout R² ({best_var[0]})", "value": best_var[1]["r2"]},
+        {"label": "held-out subjects", "value": metrics["split"]["n_test"]},
     ]
 
 
@@ -839,6 +1364,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--latent-dim", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--cohort-size", type=int, default=480,
+                        help="Simulated subjects; the held-out quarter backs every Stage 4 metric.")
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--validate-only", action="store_true", help="Check an existing manifest and exit.")
     args = parser.parse_args(argv)
@@ -879,15 +1406,23 @@ def main(argv: list[str] | None = None) -> int:
     if cohorts:
         print(f"[BUILD] Tier-3 cohorts present: {cohorts}")
 
-    s1 = build_stage1(out_root / "stages" / "stage1_jepa", prov, device, args.epochs, args.latent_dim, args.batch_size)
+    cohort = build_synthetic_cohort(args.cohort_size, device, seed=args.seed)
+    print(f"[BUILD] Synthetic cohort: {cohort.n} subjects across {len(set(cohort.cohort_of))} cohorts "
+          f"({int(cohort.train_idx.numel())} train / {int(cohort.test_idx.numel())} held out)")
+
+    s1 = build_stage1(out_root / "stages" / "stage1_jepa", prov, device, args.epochs,
+                      args.latent_dim, args.batch_size, cohort=cohort)
     s2 = build_stage2(out_root / "stages" / "stage2_fusion", prov, device, args.epochs, s1["pooled"], args.latent_dim)
     s3 = build_stage3(out_root / "stages" / "stage3_decoders", prov, device, args.epochs,
-                      s2["space"], s2["z_ref"], args.latent_dim, args.batch_size)
+                      s2["space"], s2["z_ref"], args.latent_dim, args.batch_size, cohort=cohort)
+    s4 = build_stage4(out_root / "stages" / "stage4_evaluation", prov, device, args.epochs,
+                      cohort, s1["encoders"], s2["fusion"], s2["space"], s3["cvae"], args.latent_dim)
 
     stages = [
         write_stage(out_root, "stage1_jepa", s1),
         write_stage(out_root, "stage2_fusion", s2),
         write_stage(out_root, "stage3_decoders", s3),
+        write_stage(out_root, "stage4_evaluation", s4),
     ]
 
     manifest = {

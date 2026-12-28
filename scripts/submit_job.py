@@ -491,8 +491,31 @@ def discover_datasets() -> list[DatasetInfo]:
 KNOWN_JEPA_HEADS: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 
 
+CHECKPOINT_SUFFIXES: tuple[str, ...] = (".pt", ".safetensors")
+
+
+def load_checkpoint_any(path: Path) -> Any:
+    """Load a checkpoint written as either `.pt` or `.safetensors`.
+
+    `trainer.py` writes `.safetensors` whenever the package is installed, which it always
+    is (it is a hard dependency), so a `.pt`-only loader never sees Stage-1 output.
+    """
+    import torch
+
+    if path.suffix == ".safetensors":
+        from safetensors.torch import load_file
+
+        return load_file(str(path))
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def _iter_checkpoints(root: Path):
+    for suffix in CHECKPOINT_SUFFIXES:
+        yield from sorted(root.rglob(f"*{suffix}"))
+
+
 def discover_trained_jepa_heads(ckpt_root: Path = CHECKPOINTS_DIR) -> dict[str, list[Path]]:
-    """Scan checkpoints/ for trained JEPA head artifacts (`jepa_<head>.pt` or unified bundles)."""
+    """Scan checkpoints/ for trained JEPA head artifacts (`jepa_<head>.*` or unified bundles)."""
     found: dict[str, list[Path]] = {h: [] for h in KNOWN_JEPA_HEADS}
     seen: dict[str, set[Path]] = {h: set() for h in KNOWN_JEPA_HEADS}
     if not ckpt_root.is_dir():
@@ -503,15 +526,15 @@ def discover_trained_jepa_heads(ckpt_root: Path = CHECKPOINTS_DIR) -> dict[str, 
             seen[head].add(p)
             found[head].append(p)
 
-    for pt_path in sorted(ckpt_root.rglob("*.pt")):
+    for pt_path in _iter_checkpoints(ckpt_root):
         name = pt_path.name
+        stem = pt_path.stem
         for head in KNOWN_JEPA_HEADS:
-            if name == f"jepa_{head}.pt" or name.startswith(f"jepa_{head}_"):
+            if stem == f"jepa_{head}" or stem.startswith(f"jepa_{head}_"):
                 _add(head, pt_path)
         if name == "mulbio_unified.pt":
             try:
-                import torch
-                bundle = torch.load(pt_path, map_location="cpu", weights_only=False)
+                bundle = load_checkpoint_any(pt_path)
                 if isinstance(bundle, dict):
                     enc_map = bundle.get("jepa_encoders") or {}
                     if isinstance(enc_map, dict):
@@ -529,8 +552,8 @@ def discover_stage2_checkpoints(ckpt_root: Path = CHECKPOINTS_DIR) -> list[Path]
     if not ckpt_root.is_dir():
         return []
     found: list[Path] = []
-    for pt_path in sorted(ckpt_root.rglob("*.pt")):
-        if pt_path.name in ("fusion_predictor.pt", "mulbio_unified.pt"):
+    for pt_path in _iter_checkpoints(ckpt_root):
+        if pt_path.stem in ("fusion_predictor", "mulbio_unified"):
             found.append(pt_path)
     return found
 
@@ -1874,7 +1897,7 @@ def run_stage2_only(argv: list[str]) -> int:
     loaded_sources: dict[str, list[str]] = {h: [] for h in requested_heads}
 
     for h, p in parsed_ckpts:
-        raw_obj = torch.load(p, map_location="cpu", weights_only=False)
+        raw_obj = load_checkpoint_any(p)
         sd = _extract_head_state_dict(raw_obj, h)
         if sd is None:
             print(f"[WARN] Could not extract state_dict for '{h}' from {p}; skipping.")
@@ -2592,7 +2615,7 @@ def run_stage3_only(argv: list[str]) -> int:
             print(f"[WARN] Could not locate Stage 1 checkpoint for '{h}'; skipping '{h}' encoder.")
             continue
 
-        raw_h = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+        raw_h = load_checkpoint_any(ckpt_p)
         sd_h = _extract_head_state_dict(raw_h, h)
         if sd_h is None:
             continue

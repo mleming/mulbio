@@ -348,7 +348,9 @@ def run_adni_ehr_tab_tensorize(
         )
         return len(target_sids)
 
-    train_sids = deterministic_train_subset(sids_with_visits, DATASET_NAME, seed=seed, train_ratio=0.8)
+    train_sids = deterministic_train_subset(
+        sids_with_visits, DATASET_NAME, seed=seed, train_ratio=0.8, tier_root=tier3_root
+    )
 
     # Pass 1: empirical mean/std strictly on train subjects over observed entries
     sum_v: np.ndarray | None = None

@@ -1,23 +1,17 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-28T21:56:29Z",
+  "generated_at": "2026-12-28T22:46:55Z",
   "provenance": {
-    "source": "data_smoke",
-    "source_label": "Data-backed smoke run (Tier-3 cohort probe)",
-    "git_commit": "172b9cb",
-    "git_dirty": false,
-    "generated_at": "2026-12-28T21:56:29Z",
+    "source": "synthetic_smoke",
+    "source_label": "Simulated cohort, known ground-truth factors",
+    "git_commit": "47f3a83",
+    "git_dirty": true,
+    "generated_at": "2026-12-28T22:46:55Z",
     "seed": 42,
     "device": "cpu",
-    "torch_version": "2.14.1+cu130",
+    "torch_version": "2.16.0+cu132",
     "mulbio_version": "0.1.0",
-    "tier3_cohorts": {
-      "1000_genomes": 20,
-      "abide": 5,
-      "adni": 1,
-      "oasis": 38,
-      "openneuro": 26
-    }
+    "tier3_cohorts": {}
   },
   "stages": [
     {
@@ -28,15 +22,15 @@
       "headline": [
         {
           "label": "im final loss",
-          "value": 0.396575
+          "value": 0.370438
         },
         {
           "label": "gen final loss",
-          "value": 0.509672
+          "value": 0.455488
         },
         {
           "label": "R\u00b2 vs EMA target",
-          "value": 0.039807
+          "value": 0.272684
         }
       ],
       "figures": [
@@ -71,7 +65,7 @@
       "headline": [
         {
           "label": "fusion loss",
-          "value": 1e-06
+          "value": 0.000171
         },
         {
           "label": "modalities",
@@ -79,7 +73,7 @@
         },
         {
           "label": "D_M at \u0394t=0",
-          "value": 7.575289
+          "value": 5.296845
         }
       ],
       "figures": [
@@ -107,15 +101,15 @@
       "headline": [
         {
           "label": "ELBO",
-          "value": 0.031734
+          "value": 0.068983
         },
         {
           "label": "age+0 voxel MSE",
-          "value": 5.258542387309717e-06
+          "value": 5.772674558102153e-05
         },
         {
           "label": "recon MSE",
-          "value": 0.005951
+          "value": 0.02457
         }
       ],
       "figures": [
@@ -132,6 +126,60 @@
           "caption": "Mid-plane slices of the synthetic phantom, its CVAE reconstruction conditioned on the frozen shared latent, and the absolute error.",
           "width": 1176,
           "height": 616
+        }
+      ]
+    },
+    {
+      "id": "stage4_evaluation",
+      "title": "Stage 4 \u2014 Held-out clinical readout",
+      "summary": "What the frozen representations are worth on subjects the model never saw: which clinical variables each modality can predict, how faithful generated images are, how well risk discriminates and whether it is calibrated, broken down by cohort.",
+      "metrics_path": "stages/stage4_evaluation/metrics.json",
+      "headline": [
+        {
+          "label": "C-index",
+          "value": 0.726701
+        },
+        {
+          "label": "SSIM (median)",
+          "value": 0.530572
+        },
+        {
+          "label": "best readout R\u00b2 (brain_age_gap)",
+          "value": 0.86369
+        },
+        {
+          "label": "held-out subjects",
+          "value": 120
+        }
+      ],
+      "figures": [
+        {
+          "path": "stages/stage4_evaluation/crossmodal_readout.png",
+          "title": "Cross-modal clinical readout",
+          "caption": "Ridge probes fitted on train latents and scored on held-out subjects. Each cell is the R\u00b2 for predicting that clinical variable from that modality alone, so the row for gen shows exactly which tabular variables genomics carries.",
+          "width": 1484,
+          "height": 588
+        },
+        {
+          "path": "stages/stage4_evaluation/cohort_breakdown.png",
+          "title": "Error and per-cohort generalisation",
+          "caption": "Left: held-out mean absolute error in each variable's own units. Right: the same fused-latent probe scored separately within each simulated cohort, which is where site effects and acquisition differences show up.",
+          "width": 1484,
+          "height": 560
+        },
+        {
+          "path": "stages/stage4_evaluation/reconstruction_fidelity.png",
+          "title": "Generated image fidelity",
+          "caption": "PSNR and SSIM between held-out volumes and their decoder reconstructions, with the worst-SSIM case shown so the failure mode is visible rather than averaged away.",
+          "width": 1484,
+          "height": 504
+        },
+        {
+          "path": "stages/stage4_evaluation/survival_performance.png",
+          "title": "Survival discrimination and calibration",
+          "caption": "Held-out C-index with mean survival curves above and below the median predicted risk, Brier score at four horizons against the uninformative 0.25 line, and a reliability curve with its expected calibration error.",
+          "width": 1484,
+          "height": 504
         }
       ]
     }

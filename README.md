@@ -117,7 +117,7 @@ survival     = load_pretrained("mulbio-survival-head-v1", device="cpu")
 
 ## Open-Source Datasets & Collection Checklist
 
-> **Data Governance Notice:** MulBio distributes source code and model weights only. **No raw patient records or credentialed DUA datasets are hosted in this repository, bundled in the pip package, or served by the web demo.** Researchers reproducing pretraining from scratch should request access directly from each upstream data custodian. See [`datasets/README.md`](datasets/README.md) for the three-tier ETL pipeline (`1_raw` $\rightarrow$ `2_preprocessed` $\rightarrow$ `3_tensor`) and why portal-gated cohorts like ADNI omit `1_download.py`.
+> **Data Governance Notice:** MulBio distributes source code and model weights only. **No raw patient records or credentialed DUA datasets are hosted in this repository, bundled in the pip package, or served by the web demo.** Researchers reproducing pretraining from scratch should request access directly from each upstream data custodian. See [`datasets/README.md`](datasets/README.md) for the three-tier ETL pipeline (`1_raw` $\rightarrow$ `2_preprocessed` $\rightarrow$ `3_tensor`). Every cohort ships all three stages; portal-gated cohorts such as ADNI still require you to obtain credentials from the custodian before `1_download.py` can fetch anything.
 
 Because unimodal corpora rarely contain all four modalities at once, large unimodal benchmarks sharpen individual JEPA trunks while **multi-modality bridge cohorts** train the `SharedLatentSpace` alignment adapters (`Proj_G`, `Proj_I`, `Proj_T`, `Proj_E`) and cross-modal translators. Approximate subject counts and raw storage footprints below depend on release versions and selected modalities/derivatives:
 

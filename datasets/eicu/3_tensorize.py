@@ -71,14 +71,35 @@ except ImportError:
             raise DiskSpaceError(f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free).")
 
     def deterministic_train_subset(
-        all_sids: list[str], dataset: str, seed: int = 42, train_ratio: float = 0.8
+        all_sids: list[str],
+        dataset: str,
+        seed: int = 42,
+        train_ratio: float = 0.8,
+        tier_root: Path | str | None = None,
     ) -> set[str]:
+        # NOTE: this standalone fallback orders by blake2b with a different key layout than
+        # `mulbio.data.utils.deterministic_train_subset`, so the two pick different subjects.
+        # Recording the manifest is what keeps either choice out of val/test.
         scored = sorted(
             all_sids,
             key=lambda s: hashlib.blake2b(f"{dataset}:{seed}:{s}".encode("utf-8"), digest_size=8).digest(),
         )
         n_train = max(1, int(round(len(scored) * train_ratio)))
-        return set(scored[:n_train])
+        chosen = set(scored[:n_train])
+        if tier_root is not None:
+            root = Path(tier_root)
+            root.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "dataset": dataset,
+                "seed": int(seed),
+                "train_ratio": float(train_ratio),
+                "count": len(chosen),
+                "fit_subject_ids": sorted(chosen),
+            }
+            tmp = root / ".tmp_preprocessing_fit_manifest.json"
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(root / "preprocessing_fit_manifest.json")
+        return chosen
 
     def save_tensor_atomic(payload: dict[str, Any], out_path: Path, min_free_gb: float = 20.0) -> None:
         ensure_free_space(out_path.parent, extra_bytes=4 * (1024**2), min_free_gb=min_free_gb)
@@ -282,7 +303,9 @@ def main(argv: list[str] | None = None) -> int:
         dy_std = scaler_obj["dynamic_std"].numpy()
         print(f"[3_tensorize:eicu] Loaded cached train-split scaler from {scaler_pt_path}")
     else:
-        train_sids = deterministic_train_subset(all_sids, DATASET_NAME, seed=args.seed, train_ratio=0.8)
+        train_sids = deterministic_train_subset(
+            all_sids, DATASET_NAME, seed=args.seed, train_ratio=0.8, tier_root=tier3_root
+        )
         stats = fit_leakage_free_scaler(
             tier2_root=tier2_root,
             train_sids=train_sids,

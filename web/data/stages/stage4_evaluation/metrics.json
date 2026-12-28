@@ -1,0 +1,415 @@
+{
+  "stage_id": "stage4_evaluation",
+  "provenance": {
+    "source": "synthetic_smoke",
+    "source_label": "Simulated cohort, known ground-truth factors",
+    "git_commit": "47f3a83",
+    "git_dirty": true,
+    "generated_at": "2026-12-28T22:46:55Z",
+    "seed": 42,
+    "device": "cpu",
+    "torch_version": "2.16.0+cu132",
+    "mulbio_version": "0.1.0",
+    "tier3_cohorts": {}
+  },
+  "split": {
+    "n_train": 360,
+    "n_test": 120,
+    "note": "probes are fitted on train latents only and scored on held-out subjects"
+  },
+  "target_variables": {
+    "polygenic_risk_score": "Standardised additive genetic risk",
+    "apoe4_carrier": "Binary high-genetic-risk carrier status",
+    "brain_age_gap": "Predicted minus chronological age (years)",
+    "cognitive_score": "Cognitive battery total (MMSE-like, 0-30)",
+    "creatinine": "Serum creatinine (mg/dL)",
+    "haemoglobin": "Haemoglobin (g/dL)"
+  },
+  "crossmodal_r2": {
+    "gen": {
+      "polygenic_risk_score": {
+        "r2": -0.085934,
+        "mae": 0.797621,
+        "rmse": 0.986718,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "apoe4_carrier": {
+        "r2": -0.026816,
+        "mae": 0.410201,
+        "rmse": 0.460584,
+        "auroc": 0.566723,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "brain_age_gap": {
+        "r2": -0.095374,
+        "mae": 3.193089,
+        "rmse": 4.047267,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "cognitive_score": {
+        "r2": -0.179524,
+        "mae": 2.645271,
+        "rmse": 3.130471,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "creatinine": {
+        "r2": -0.153556,
+        "mae": 0.294793,
+        "rmse": 0.359802,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "haemoglobin": {
+        "r2": -0.104698,
+        "mae": 0.824753,
+        "rmse": 1.059024,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      }
+    },
+    "im": {
+      "polygenic_risk_score": {
+        "r2": 0.157689,
+        "mae": 0.705777,
+        "rmse": 0.869016,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "apoe4_carrier": {
+        "r2": 0.098535,
+        "mae": 0.360919,
+        "rmse": 0.431556,
+        "auroc": 0.70958,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "brain_age_gap": {
+        "r2": 0.945814,
+        "mae": 0.719364,
+        "rmse": 0.900167,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "cognitive_score": {
+        "r2": 0.894698,
+        "mae": 0.698117,
+        "rmse": 0.935353,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "creatinine": {
+        "r2": -0.004065,
+        "mae": 0.261945,
+        "rmse": 0.33568,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "haemoglobin": {
+        "r2": -0.184469,
+        "mae": 0.848912,
+        "rmse": 1.096594,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      }
+    },
+    "ehr_tab": {
+      "polygenic_risk_score": {
+        "r2": -0.008236,
+        "mae": 0.770726,
+        "rmse": 0.950764,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "apoe4_carrier": {
+        "r2": -0.019223,
+        "mae": 0.383179,
+        "rmse": 0.458877,
+        "auroc": 0.602017,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "brain_age_gap": {
+        "r2": 0.086024,
+        "mae": 2.962523,
+        "rmse": 3.696989,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "cognitive_score": {
+        "r2": 0.533343,
+        "mae": 1.591422,
+        "rmse": 1.969043,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "creatinine": {
+        "r2": 0.665064,
+        "mae": 0.15547,
+        "rmse": 0.193877,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "haemoglobin": {
+        "r2": 0.366704,
+        "mae": 0.643135,
+        "rmse": 0.801839,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      }
+    },
+    "ehr_txt": {
+      "polygenic_risk_score": {
+        "r2": -0.009231,
+        "mae": 0.761615,
+        "rmse": 0.951233,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "apoe4_carrier": {
+        "r2": -0.054392,
+        "mae": 0.392289,
+        "rmse": 0.466727,
+        "auroc": 0.598319,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "brain_age_gap": {
+        "r2": 0.332541,
+        "mae": 2.59482,
+        "rmse": 3.159317,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "cognitive_score": {
+        "r2": 0.749922,
+        "mae": 1.119153,
+        "rmse": 1.441431,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "creatinine": {
+        "r2": -0.103688,
+        "mae": 0.280668,
+        "rmse": 0.351939,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "haemoglobin": {
+        "r2": -0.339389,
+        "mae": 0.892304,
+        "rmse": 1.166104,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      }
+    },
+    "fused": {
+      "polygenic_risk_score": {
+        "r2": 0.071803,
+        "mae": 0.732424,
+        "rmse": 0.912245,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "apoe4_carrier": {
+        "r2": -0.044741,
+        "mae": 0.38567,
+        "rmse": 0.464587,
+        "auroc": 0.648739,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "brain_age_gap": {
+        "r2": 0.86369,
+        "mae": 1.140785,
+        "rmse": 1.427727,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "cognitive_score": {
+        "r2": 0.85963,
+        "mae": 0.838765,
+        "rmse": 1.079927,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "creatinine": {
+        "r2": 0.780744,
+        "mae": 0.122772,
+        "rmse": 0.156863,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      },
+      "haemoglobin": {
+        "r2": 0.538135,
+        "mae": 0.512737,
+        "rmse": 0.684765,
+        "auroc": null,
+        "n_train": 360,
+        "n_test": 120
+      }
+    }
+  },
+  "raw_input_ceiling_r2": {
+    "ehr_tab": {
+      "polygenic_risk_score": 0.017245,
+      "apoe4_carrier": -0.033366,
+      "brain_age_gap": -0.078541,
+      "cognitive_score": 0.392458,
+      "creatinine": 0.616518,
+      "haemoglobin": 0.265079
+    },
+    "ehr_txt": {
+      "polygenic_risk_score": -0.054466,
+      "apoe4_carrier": -0.204793,
+      "brain_age_gap": 0.453039,
+      "cognitive_score": 0.749987,
+      "creatinine": 0.15337,
+      "haemoglobin": -0.104912
+    },
+    "gen": {
+      "polygenic_risk_score": 0.870749,
+      "apoe4_carrier": 0.364358,
+      "brain_age_gap": -0.564506,
+      "cognitive_score": -0.085636,
+      "creatinine": -0.375042,
+      "haemoglobin": -0.424606
+    },
+    "im": {
+      "polygenic_risk_score": -1.915673,
+      "apoe4_carrier": -3.108945,
+      "brain_age_gap": 0.802355,
+      "cognitive_score": 0.680104,
+      "creatinine": -2.372453,
+      "haemoglobin": -2.693468
+    }
+  },
+  "signal_captured_fraction": {
+    "ehr_tab": {
+      "polygenic_risk_score": null,
+      "apoe4_carrier": null,
+      "brain_age_gap": null,
+      "cognitive_score": 1.359,
+      "creatinine": 1.0787,
+      "haemoglobin": 1.3834
+    },
+    "ehr_txt": {
+      "polygenic_risk_score": null,
+      "apoe4_carrier": null,
+      "brain_age_gap": 0.734,
+      "cognitive_score": 0.9999,
+      "creatinine": 0.0,
+      "haemoglobin": null
+    },
+    "gen": {
+      "polygenic_risk_score": 0.0,
+      "apoe4_carrier": 0.0,
+      "brain_age_gap": null,
+      "cognitive_score": null,
+      "creatinine": null,
+      "haemoglobin": null
+    },
+    "im": {
+      "polygenic_risk_score": null,
+      "apoe4_carrier": null,
+      "brain_age_gap": 1.1788,
+      "cognitive_score": 1.3155,
+      "creatinine": null,
+      "haemoglobin": null
+    }
+  },
+  "best_single_modality_ceiling_r2": {
+    "polygenic_risk_score": 0.870749,
+    "apoe4_carrier": 0.364358,
+    "brain_age_gap": 0.802355,
+    "cognitive_score": 0.749987,
+    "creatinine": 0.616518,
+    "haemoglobin": 0.265079
+  },
+  "per_cohort_r2": {
+    "adni_like": {
+      "polygenic_risk_score": 0.434203,
+      "apoe4_carrier": -0.137744,
+      "brain_age_gap": 0.724678,
+      "cognitive_score": 0.769303,
+      "creatinine": 0.772516,
+      "haemoglobin": 0.512827
+    },
+    "eicu_like": {
+      "polygenic_risk_score": -0.108865,
+      "apoe4_carrier": 0.162861,
+      "brain_age_gap": 0.901552,
+      "cognitive_score": 0.894361,
+      "creatinine": 0.683712,
+      "haemoglobin": 0.382164
+    },
+    "mimic_like": {
+      "polygenic_risk_score": 0.0822,
+      "apoe4_carrier": -0.243423,
+      "brain_age_gap": 0.867978,
+      "cognitive_score": 0.886236,
+      "creatinine": 0.810185,
+      "haemoglobin": 0.594504
+    },
+    "oasis_like": {
+      "polygenic_risk_score": -0.08819,
+      "apoe4_carrier": -0.059562,
+      "brain_age_gap": 0.905733,
+      "cognitive_score": 0.87999,
+      "creatinine": 0.828936,
+      "haemoglobin": 0.606631
+    }
+  },
+  "cohort_test_counts": {
+    "adni_like": 29,
+    "eicu_like": 30,
+    "mimic_like": 34,
+    "oasis_like": 27
+  },
+  "image_reconstruction": {
+    "psnr_db_median": 16.8493,
+    "psnr_db_p05": 13.0575,
+    "ssim_median": 0.530572,
+    "ssim_p05": 0.38014,
+    "n_volumes": 120
+  },
+  "survival": {
+    "c_index": 0.726701,
+    "brier": {
+      "t=3": 0.175759,
+      "t=6": 0.186774,
+      "t=9": 0.150199,
+      "t=12": 0.121926
+    },
+    "expected_calibration_error": 0.116624,
+    "n_events": 71,
+    "n_censored": 49
+  }
+}

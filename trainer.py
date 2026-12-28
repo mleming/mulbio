@@ -257,20 +257,51 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
 # Tier-3 Longitudinal & Legacy DataLoader Builders
 # ---------------------------------------------------------------------------
 
-def _resolve_tier3_dataset_name(data_cfg: dict[str, Any]) -> str | None:
-    """Determine if `data_cfg` points to a populated `data/<dataset>/3_tensor/` cohort."""
-    explicit = data_cfg.get("dataset")
-    if isinstance(explicit, str) and explicit.strip():
-        return explicit.strip()
+def _cohort_dir_is_populated(cohort: str) -> bool:
+    t3_dir = REPO_ROOT / "datasets" / cohort / "3_tensor"
+    return t3_dir.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in t3_dir.iterdir())
 
-    datasets_list = data_cfg.get("datasets")
-    if isinstance(datasets_list, list) and len(datasets_list) == 1:
-        cand = str(datasets_list[0]).strip()
-        # Normalize common alias e.g. "mimic_iv" -> "mimic" if data/mimic/3_tensor exists
-        for alias in (cand, cand.replace("_iv", "")):
-            t3_dir = REPO_ROOT / "datasets" / alias / "3_tensor"
-            if t3_dir.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in t3_dir.iterdir()):
-                return alias
+
+def _resolve_cohort_alias(cand: str) -> str:
+    """Map a declared cohort onto a populated `datasets/<cohort>/3_tensor/`, both ways.
+
+    Configs say `mimic` while the ETL writes `datasets/mimic_iv/`, and vice versa. The
+    declared name is returned unchanged when nothing matches, so the eventual error
+    names the directory the config actually asked for.
+    """
+    cand = str(cand).strip()
+    if not cand:
+        return cand
+    aliases = [cand]
+    if cand.endswith("_iv"):
+        aliases.append(cand[: -len("_iv")])
+    else:
+        aliases.append(f"{cand}_iv")
+    for alias in aliases:
+        if _cohort_dir_is_populated(alias):
+            return alias
+    return cand
+
+
+def _resolve_tier3_dataset_name(data_cfg: dict[str, Any]) -> str | list[str] | None:
+    """Resolve the configured cohort(s) for `datasets/<cohort>/3_tensor/`.
+
+    Accepts a single name, a comma-separated string, or a list under any of
+    `data.dataset`, `data.datasets` or `data.tier3_dataset`, and returns a list when
+    more than one cohort is configured so multi-cohort pooling reaches the loaders.
+    """
+    for key in ("dataset", "datasets", "tier3_dataset"):
+        raw = data_cfg.get(key)
+        if raw is None:
+            continue
+        try:
+            cohorts = [c for c in _tr_parse_dataset_list(raw) if str(c).strip()]
+        except (TypeError, ValueError):
+            continue
+        if not cohorts:
+            continue
+        resolved = [_resolve_cohort_alias(c) for c in cohorts]
+        return resolved[0] if len(resolved) == 1 else resolved
     return None
 
 
@@ -298,7 +329,15 @@ def build_dataloaders(
     tier_root = Path(data_cfg["tier_root"]) if data_cfg.get("tier_root") else None
 
     if tier3_dataset is not None:
-        check_root = tier_root if tier_root is not None else get_tier_dir(tier3_dataset, "3_tensor")
+        is_pooled = isinstance(tier3_dataset, list)
+        if is_pooled:
+            # Per-cohort Tier-3 roots are resolved inside build_*_dataset_splits.
+            check_root = tier_root
+            logger.info(
+                "Pooling %d cohorts: %s", len(tier3_dataset), _tr_format_dataset_label(tier3_dataset)
+            )
+        else:
+            check_root = tier_root if tier_root is not None else get_tier_dir(tier3_dataset, "3_tensor")
         tier_mods = ["ehr_tab", "ehr_txt"] if modality == "ehr" else [modality]
         mode = str(data_cfg.get("mode", "subject")).lower()
         index_source = data_cfg.get("index_source", "auto")
@@ -816,6 +855,34 @@ def evaluate_loader(
     return (loss_sum / n_batches) if n_batches > 0 else None
 
 
+# Keys that an earlier config schema placed elsewhere. The trainer does not read them,
+# so a config using them is silently running on defaults; warn loudly rather than drift.
+_MISPLACED_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("<root>", "modality", "model.modality"),
+    ("<root>", "output_dir", "training.output_dir"),
+    ("<root>", "mlflow_experiment", "mlflow.experiment / experiment_name"),
+    ("model", "mask_ratio", "training.mask_ratio"),
+    ("model", "ema_decay", "training.ema_momentum"),
+    ("model", "forecast_horizon_ratio", "data.forecast_horizon_ratio"),
+)
+
+
+def warn_misplaced_config_keys(cfg: dict[str, Any], config_path: Path, logger: logging.Logger) -> list[str]:
+    """Log every config key the trainer will ignore. Returns the warnings raised."""
+    raised: list[str] = []
+    for section, key, canonical in _MISPLACED_CONFIG_KEYS:
+        holder = cfg if section == "<root>" else cfg.get(section)
+        if isinstance(holder, dict) and key in holder:
+            where = key if section == "<root>" else f"{section}.{key}"
+            msg = (
+                f"'{config_path.name}' sets `{where}`, which {config_path.stem} does not read. "
+                f"Move it to `{canonical}` or it will silently use the default."
+            )
+            logger.warning(msg)
+            raised.append(where)
+    return raised
+
+
 def train_from_config(config_path: Path) -> Path:
     """Run a full MulBio JEPA training job defined by `config_path` and return the final checkpoint path."""
     if not config_path.is_file():
@@ -840,6 +907,7 @@ def train_from_config(config_path: Path) -> Path:
 
     logger = setup_logger(output_dir / "train.log")
     logger.info("Loaded config '%s' -> experiment='%s'", config_path, experiment_name)
+    warn_misplaced_config_keys(cfg, config_path, logger)
 
     seed = int(train_cfg.get("seed", cfg.get("seed", 42)))
     seed_everything(seed)
@@ -1055,6 +1123,12 @@ def train_from_config(config_path: Path) -> Path:
                 save_checkpoint(model, output_dir / f"model_epoch_{epoch:03d}")
 
         final_ckpt = save_checkpoint(model, final_ckpt_stem)
+        # Stage 2 and 3 discover heads by `jepa_<head>` name, so publish the final weights
+        # under that convention as well; without it nothing trainer.py produces is visible
+        # to `submit_job.py --stage2-only`.
+        head_name = "ehr_tab" if modality == "ehr" else modality
+        head_ckpt = save_checkpoint(model, output_dir / f"jepa_{head_name}")
+        logger.info("Stage-2 discoverable head checkpoint: %s", head_ckpt)
         resolved_cfg_out = output_dir / "config_resolved.json"
         resolved_cfg_out.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 

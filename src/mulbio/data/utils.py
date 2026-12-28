@@ -197,26 +197,64 @@ def normalize_dicom_dt(date_str: str | None, time_str: str | None = None) -> str
     return iso_date
 
 
+FIT_MANIFEST_NAME = "preprocessing_fit_manifest.json"
+
+
 def deterministic_train_subset(
     subject_ids: list[str],
     dataset: str,
     seed: int = 42,
     train_ratio: float = 0.8,
+    tier_root: Path | str | None = None,
 ) -> set[str]:
     """
-    Return the deterministic SHA-256 `train` subject ID subset (matching `splits.py`)
-    for leak-free vocabulary, Set-BPE grammar, and feature-scaler fitting.
+    Return the deterministic SHA-256 `train` subject ID subset for leak-free vocabulary,
+    Set-BPE grammar, and feature-scaler fitting.
+
+    This runs during preprocessing, before any Tier-3 split exists, so it cannot use the
+    stratified allocation in `splits.py` -- a flat cut over the same hash ordering will
+    not agree with a per-stratum cut, and disagrees badly when `train_ratio` differs from
+    the eventual `data.ratios[0]`. Pass `tier_root` to record the fitted subjects; the
+    splitter then pins them to `train` so none can reach val/test.
     """
     if not subject_ids:
         return set()
     if len(subject_ids) <= 2:
-        return {subject_ids[0]}
-    ordered = sorted(
-        subject_ids,
-        key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode()).hexdigest() + f":{sid}",
-    )
-    n_train = max(1, int(len(ordered) * train_ratio))
-    return set(ordered[:n_train])
+        chosen = {subject_ids[0]}
+    else:
+        ordered = sorted(
+            subject_ids,
+            key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode()).hexdigest() + f":{sid}",
+        )
+        n_train = max(1, int(len(ordered) * train_ratio))
+        chosen = set(ordered[:n_train])
+    if tier_root is not None:
+        write_fit_manifest(tier_root, dataset, chosen, seed=seed, train_ratio=train_ratio)
+    return chosen
+
+
+def write_fit_manifest(
+    tier_root: Path | str,
+    dataset: str,
+    fit_subject_ids: set[str] | list[str],
+    seed: int = 42,
+    train_ratio: float = 0.8,
+) -> Path:
+    """Record which subjects shaped the preprocessing artifacts, for the splitter to honour."""
+    root = Path(tier_root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / FIT_MANIFEST_NAME
+    payload = {
+        "dataset": dataset,
+        "seed": int(seed),
+        "train_ratio": float(train_ratio),
+        "count": len(set(fit_subject_ids)),
+        "fit_subject_ids": sorted(str(s) for s in set(fit_subject_ids)),
+    }
+    tmp = root / f".tmp_{FIT_MANIFEST_NAME}"
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return path
 
 
 def upsert_subject_timeline(

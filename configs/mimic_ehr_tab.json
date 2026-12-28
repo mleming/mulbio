@@ -7,7 +7,7 @@
     "depth": 4
   },
   "data": {
-    "dataset": "mimic",
+    "dataset": "mimic_iv",
     "mode": "subject",
     "index_source": "auto",
     "ratios": [
@@ -15,7 +15,7 @@
       0.1,
       0.1
     ],
-    "split_file": "datasets/mimic/3_tensor/splits_seed42.json",
+    "split_file": "datasets/mimic_iv/3_tensor/splits_seed42.json",
     "ehr_max_events": 256,
     "allow_synthetic_fallback": false
   },

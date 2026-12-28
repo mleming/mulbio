@@ -1,21 +1,23 @@
 {
-  "experiment_name": "mulbio_toy_smoke_gen",
-  "modality": "gen",
+  "experiment_name": "mulbio_smoke_e2e",
   "data": {
-    "tier3_dataset": "1000_genomes",
     "tier_root": "datasets/1000_genomes/3_tensor",
     "preprocessed_root": "datasets/preprocessed",
     "modalities": [
       "gen"
     ],
     "min_dynamic_events": 0,
-    "allow_synthetic_fallback": true
+    "allow_synthetic_fallback": true,
+    "dataset": "1000_genomes"
   },
   "training": {
     "batch_size": 2,
     "num_workers": 0,
     "epochs": 2,
-    "lr": 0.001
+    "lr": 0.001,
+    "output_dir": "checkpoints/toy_smoke_gen",
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.99
   },
   "model": {
     "embed_dim": 64,
@@ -25,9 +27,9 @@
     "predictor_depth": 1,
     "vocab_size": 512,
     "ntv3_dim": 16,
-    "mask_ratio": 0.25,
-    "ema_decay": 0.99
+    "modality": "gen"
   },
-  "output_dir": "checkpoints/toy_smoke_gen",
-  "mlflow_experiment": "mulbio_smoke_e2e"
+  "mlflow": {
+    "enabled": true
+  }
 }

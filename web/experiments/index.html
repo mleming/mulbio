@@ -164,7 +164,7 @@
           </span>
         </div>
         <span class="text-[11px] text-slate-500 dark:text-slate-400">
-          Rendered by <code class="font-mono">scripts/build_pages_assets.py</code> and committed to the repository
+          Rendered by <code class="font-mono">scripts/build_pages_assets.py</code>; readout metrics are scored on held-out subjects
         </span>
       </div>
       <div id="stagesBody" class="divide-y divide-slate-200/70 dark:divide-slate-800/80">
@@ -1567,7 +1567,7 @@
                   <a href="../data/${encodeURI(stage.metrics_path || '')}" target="_blank" rel="noopener"
                      class="mt-1.5 inline-block font-mono text-[10px] text-brand-600 hover:underline dark:text-brand-300">${escapeHtml(stage.metrics_path || '')}</a>
                 </div>
-                <div class="flex flex-wrap gap-2">${chips}</div>
+                <div class="flex max-w-full flex-wrap gap-2">${chips}</div>
               </div>
               <div class="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2">${figures}</div>
             </article>`;

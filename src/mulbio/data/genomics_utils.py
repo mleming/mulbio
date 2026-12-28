@@ -1279,7 +1279,9 @@ def run_genomics_tensorize(
             f"from {grammar_json_path} (RSS={current_rss_mb():.0f} MB)"
         )
     else:
-        train_sids = deterministic_train_subset(all_sids, dataset, seed=seed, train_ratio=0.8)
+        train_sids = deterministic_train_subset(
+            all_sids, dataset, seed=seed, train_ratio=0.8, tier_root=tier3_root
+        )
         eff_min = min(min_common_count, max(1, len(train_sids) // 2))
         grammar = fit_window_set_grammar(
             dataset=dataset,

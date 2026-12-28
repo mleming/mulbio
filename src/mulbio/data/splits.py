@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,7 +74,17 @@ class SubjectSplitAssignment:
         }
 
     def save_json(self, path: Path) -> Path:
-        """Persist exact subject ID lists to JSON so future data additions cannot shift splits."""
+        """Persist exact subject ID lists to JSON so future data additions cannot shift splits.
+
+        Refuses to write an empty assignment: a run against a missing or not-yet-tensorized
+        cohort would otherwise leave behind a split file that later loads cleanly and
+        silently yields zero training subjects.
+        """
+        if not (self.train or self.val or self.test):
+            raise ValueError(
+                f"Refusing to write an empty split for dataset={self.dataset!r} to {path}. "
+                "No eligible subjects were found -- run 2_preprocess.py and 3_tensorize.py first."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.parent / f".tmp_{path.name}"
         tmp_path.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
@@ -81,7 +92,19 @@ class SubjectSplitAssignment:
         return path
 
     @classmethod
-    def load_json(cls, path: Path) -> SubjectSplitAssignment:
+    def load_json(
+        cls,
+        path: Path,
+        expect_dataset: str | None = None,
+        expect_seed: int | None = None,
+        expect_ratios: tuple[float, float, float] | None = None,
+    ) -> SubjectSplitAssignment:
+        """Load a frozen split, verifying it was produced for the requested configuration.
+
+        A split file is reused verbatim when present, so without these checks a changed
+        `seed` or `ratios` is silently ignored -- the filename is a literal in the config
+        and does not track either value.
+        """
         raw = json.loads(path.read_text(encoding="utf-8"))
         ratios_raw = raw.get("ratios", [0.8, 0.1, 0.1])
         splits = raw["splits"]
@@ -95,12 +118,58 @@ class SubjectSplitAssignment:
             stratum_counts=dict(raw.get("stratum_counts", {})),
         )
         inst.verify_disjoint()
+
+        if not (inst.train or inst.val or inst.test):
+            raise ValueError(
+                f"Split file {path} contains no subjects. It was most likely written by a run "
+                "against a cohort that had not been tensorized yet; delete it and re-run."
+            )
+
+        mismatches: list[str] = []
+        if expect_dataset is not None and inst.dataset != expect_dataset:
+            mismatches.append(f"dataset: file={inst.dataset!r} requested={expect_dataset!r}")
+        if expect_seed is not None and inst.seed != int(expect_seed):
+            mismatches.append(f"seed: file={inst.seed} requested={int(expect_seed)}")
+        if expect_ratios is not None and not all(
+            abs(a - b) < 1e-6 for a, b in zip(inst.ratios, expect_ratios, strict=True)
+        ):
+            mismatches.append(f"ratios: file={inst.ratios} requested={tuple(expect_ratios)}")
+        if mismatches:
+            raise ValueError(
+                f"Split file {path} does not match the requested configuration "
+                f"({'; '.join(mismatches)}). Point `data.split_file` at a new path or delete "
+                "this one to recompute the split."
+            )
         return inst
 
 
 def _subject_hash_key(seed: int, dataset: str, subject_id: str) -> str:
     digest = hashlib.sha256(f"{seed}:{dataset}:{subject_id}".encode()).hexdigest()
     return f"{digest}:{subject_id}"
+
+
+FIT_MANIFEST_NAME = "preprocessing_fit_manifest.json"
+
+
+def load_fit_manifest(tier_root: Path | None, dataset: str) -> set[str]:
+    """Subjects already used to fit preprocessing artifacts (vocabularies, scalers, grammars).
+
+    `2_preprocess.py` / `3_tensorize.py` fit these artifacts before any split exists, so the
+    subjects they touched must land in `train`; otherwise the fitted vocabulary has seen the
+    evaluation set. The ETL records them via `utils.write_fit_manifest`.
+    """
+    if tier_root is None:
+        return set()
+    path = Path(tier_root) / FIT_MANIFEST_NAME
+    if not path.is_file():
+        return set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if str(raw.get("dataset", dataset)) != dataset:
+        return set()
+    return {str(s) for s in raw.get("fit_subject_ids", [])}
 
 
 def _allocate_stratum_counts(
@@ -207,13 +276,32 @@ def build_stratified_subject_splits(
     val_ids: list[str] = []
     test_ids: list[str] = []
     stratum_counts: dict[str, dict[str, int]] = {}
+    fit_subjects = load_fit_manifest(tier_root, dataset)
+    pinned_total = 0
 
     for stratum_key in sorted(strata):
         ordered = sorted(
             strata[stratum_key],
             key=lambda sid: _subject_hash_key(seed, dataset, sid),
         )
+        # Subjects that already shaped the preprocessing artifacts are pinned to the front
+        # so the stratified cut can never place them in val/test.
+        if fit_subjects:
+            pinned = [s for s in ordered if s in fit_subjects]
+            rest = [s for s in ordered if s not in fit_subjects]
+            pinned_total += len(pinned)
+            ordered = pinned + rest
+
         n_tr, n_va, n_te = _allocate_stratum_counts(len(ordered), norm_ratios)
+        if fit_subjects:
+            # A stratum whose fitted subjects outnumber its train quota would still leak.
+            n_pinned_here = sum(1 for s in ordered if s in fit_subjects)
+            if n_pinned_here > n_tr:
+                deficit = n_pinned_here - n_tr
+                n_tr = n_pinned_here
+                take_from_test = min(deficit, n_te)
+                n_te -= take_from_test
+                n_va -= deficit - take_from_test
 
         tr_slice = ordered[:n_tr]
         va_slice = ordered[n_tr : n_tr + n_va]
@@ -229,6 +317,26 @@ def build_stratified_subject_splits(
             "val": len(va_slice),
             "test": len(te_slice),
         }
+
+    if fit_subjects:
+        requested_train = norm_ratios[0]
+        total_n = len(train_ids) + len(val_ids) + len(test_ids)
+        actual_train = len(train_ids) / total_n if total_n else 0.0
+        if actual_train - requested_train > 0.02:
+            warnings.warn(
+                f"{dataset!r}: preprocessing fitted on {pinned_total} subject(s), which forces "
+                f"train to {actual_train:.1%} against the requested {requested_train:.1%}. "
+                "Re-run the ETL with a matching train_ratio to honour `data.ratios` exactly.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        leaked = (set(val_ids) | set(test_ids)) & fit_subjects
+        if leaked:
+            raise ValueError(
+                f"{len(leaked)} subject(s) used to fit preprocessing artifacts for {dataset!r} "
+                f"landed in val/test (e.g. {sorted(leaked)[:3]}). Re-run the ETL with the same "
+                "ratios, or delete the fit manifest and refit."
+            )
 
     assignment = SubjectSplitAssignment(
         dataset=dataset,
