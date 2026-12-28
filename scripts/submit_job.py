@@ -487,6 +487,40 @@ def discover_datasets() -> list[DatasetInfo]:
     return found
 
 
+
+KNOWN_JEPA_HEADS: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
+
+
+def discover_trained_jepa_heads(ckpt_root: Path = CHECKPOINTS_DIR) -> dict[str, list[Path]]:
+    """Scan checkpoints/ for trained JEPA head artifacts (`jepa_<head>.pt` or unified bundles)."""
+    found: dict[str, list[Path]] = {h: [] for h in KNOWN_JEPA_HEADS}
+    if not ckpt_root.is_dir():
+        return {k: v for k, v in found.items() if v}
+
+    for pt_path in sorted(ckpt_root.rglob("*.pt")):
+        name = pt_path.name
+        for head in KNOWN_JEPA_HEADS:
+            if name == f"jepa_{head}.pt" or name.startswith(f"jepa_{head}_"):
+                found[head].append(pt_path)
+        if name == "mulbio_unified.pt":
+            try:
+                import torch
+                bundle = torch.load(pt_path, map_location="cpu", weights_only=False)
+                if isinstance(bundle, dict):
+                    enc_map = bundle.get("jepa_encoders") or {}
+                    if isinstance(enc_map, dict):
+                        for head in enc_map.keys():
+                            if head in found:
+                                found[head].append(pt_path)
+                    for head in bundle.get("heads") or []:
+                        if head in found:
+                            found[head].append(pt_path)
+            except Exception:
+                pass
+
+    return {k: v for k, v in found.items() if v}
+
+
 def discover_configs() -> list[Path]:
     if not CONFIGS_DIR.is_dir():
         return []
@@ -1217,8 +1251,47 @@ def build_trainer_workflow(configs: Sequence[Path]) -> tuple[str, str, str] | No
 
 def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
     if kind == "fusion":
-        raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default="im,gen,ehr_tab,ehr_txt")
-        heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
+        detected = discover_trained_jepa_heads(CHECKPOINTS_DIR)
+        detected_heads = [h for h in KNOWN_JEPA_HEADS if h in detected]
+        if detected_heads:
+            banner = [
+                f"Detected trained JEPA heads in checkpoints/: {', '.join(detected_heads)}",
+                *[f"  - {h}: {paths[-1].relative_to(REPO_ROOT)}" for h, paths in detected.items()],
+            ]
+            default_heads = ",".join(detected_heads)
+            mode_opts = [
+                MenuOption(
+                    label=f"Use Auto-Detected Trained Heads ({default_heads})",
+                    value="auto",
+                    detail="Selects only JEPA heads that already have checkpoints on disk.",
+                ),
+                MenuOption(
+                    label="Override / Enter Custom Comma-Separated Heads...",
+                    value="custom",
+                    detail="Manually specify head subset.",
+                ),
+                MenuOption("← Back", "__back__"),
+            ]
+            mode = select_menu(
+                title="Stage 2: Auto-Select Trained JEPA Heads",
+                subtitle="Heads are discovered from `jepa_<head>.pt` and `mulbio_unified.pt` bundles.",
+                options=mode_opts,
+                banner_lines=banner,
+            )
+            if mode in (None, "__back__", "__refresh__"):
+                return None
+            if mode == "auto":
+                heads = detected_heads
+            else:
+                raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default=default_heads)
+                heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
+        else:
+            print("[WARN] No trained JEPA checkpoints found under checkpoints/; falling back to manual entry.")
+            raw_heads = prompt_text("Comma-separated JEPA heads to fuse", default="im,gen,ehr_tab,ehr_txt")
+            heads = [h.strip() for h in raw_heads.split(",") if h.strip()]
+
+        if not heads:
+            return None
         out_dir = prompt_text("Output checkpoint dir", default="checkpoints/fusion_stage2")
         epochs = int(prompt_text("Epochs", default="10") or "10")
         return (
@@ -1324,11 +1397,13 @@ def main() -> int:
 
         active_fusion = running_by_target.get("__fusion__", [])
         fusion_badge = f"  [🟢 RUNNING: {len(active_fusion)}]" if active_fusion else ""
+        detected_heads_main = list(discover_trained_jepa_heads(CHECKPOINTS_DIR).keys())
+        detected_lbl = ",".join(detected_heads_main) if detected_heads_main else "none found"
         top_options.append(
             MenuOption(
-                label=f"Stage 2: Train Fusion + Continuous-Time Predictor (select heads){fusion_badge}",
+                label=f"Stage 2: Train Fusion + Predictor  [auto: {detected_lbl}]{fusion_badge}",
                 value="__fusion__",
-                detail=STAGE_ESTIMATES["fusion_predictor"],
+                detail=f"{STAGE_ESTIMATES['fusion_predictor']} | Detected checkpoints: {detected_lbl}",
             )
         )
 
