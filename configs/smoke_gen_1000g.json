@@ -1,0 +1,45 @@
+{
+  "experiment_name": "mulbio_toy_smoke_gen",
+  "modality": "gen",
+  "data_root": "datasets",
+  "cohorts": [
+    "1000_genomes"
+  ],
+  "tier": "3_tensor",
+  "max_subjects_per_cohort": 8,
+  "batch_size": 2,
+  "num_workers": 0,
+  "epochs": 2,
+  "lr": 0.001,
+  "latent_dim": 64,
+  "tensor_keys": {
+    "is_static": true,
+    "positions": "positions",
+    "dosages": "dosages",
+    "positions_shape": [
+      1024
+    ],
+    "dosages_shape": [
+      1024
+    ],
+    "common_window_ids": "common_window_ids",
+    "common_positions": "common_positions",
+    "common_base_token_ids": "common_base_token_ids",
+    "common_dosages": "common_dosages",
+    "rare_window_ids": "rare_window_ids",
+    "rare_positions": "rare_positions",
+    "rare_dosages": "rare_dosages"
+  },
+  "model": {
+    "block_size": 16,
+    "num_heads": 4,
+    "depth": 2,
+    "predictor_depth": 1,
+    "vocab_size": 512,
+    "ntv3_dim": 16,
+    "mask_ratio": 0.25,
+    "ema_decay": 0.99
+  },
+  "output_dir": "checkpoints/toy_smoke_gen",
+  "mlflow_experiment": "mulbio_smoke_e2e"
+}

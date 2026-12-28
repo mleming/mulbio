@@ -1,0 +1,47 @@
+{
+  "experiment_name": "mulbio_toy_smoke_im",
+  "modality": "im",
+  "data_root": "datasets",
+  "cohorts": [
+    "adni",
+    "oasis",
+    "abide",
+    "openneuro"
+  ],
+  "tier": "3_tensor",
+  "max_subjects_per_cohort": 8,
+  "batch_size": 2,
+  "num_workers": 0,
+  "epochs": 2,
+  "lr": 0.001,
+  "latent_dim": 64,
+  "tensor_keys": {
+    "volume": "volume",
+    "shape": [
+      1,
+      128,
+      128,
+      128
+    ],
+    "age_key": "age_years",
+    "days_from_t0_key": "days_from_t0",
+    "metadata_keys": [
+      "affine",
+      "orig_shape",
+      "voxel_spacing_mm",
+      "acq_date_iso",
+      "body_part",
+      "modality_subtype"
+    ]
+  },
+  "model": {
+    "in_channels": 1,
+    "patch_size": 8,
+    "num_heads": 4,
+    "depth": 2,
+    "mask_ratio": 0.25,
+    "ema_decay": 0.99
+  },
+  "output_dir": "checkpoints/toy_smoke_im",
+  "mlflow_experiment": "mulbio_smoke_e2e"
+}

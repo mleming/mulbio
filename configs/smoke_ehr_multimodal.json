@@ -1,0 +1,28 @@
+{
+  "experiment_name": "mulbio_toy_smoke_ehr",
+  "modality": "ehr_tab",
+  "secondary_modalities": [
+    "ehr_txt"
+  ],
+  "data_root": "datasets",
+  "cohorts": [
+    "adni",
+    "oasis"
+  ],
+  "tier": "3_tensor",
+  "max_subjects_per_cohort": 8,
+  "batch_size": 2,
+  "num_workers": 0,
+  "epochs": 2,
+  "lr": 0.001,
+  "latent_dim": 64,
+  "model": {
+    "vocab_size": 512,
+    "num_heads": 4,
+    "depth": 2,
+    "forecast_horizon_ratio": 0.25,
+    "ema_decay": 0.99
+  },
+  "output_dir": "checkpoints/toy_smoke_ehr",
+  "mlflow_experiment": "mulbio_smoke_e2e"
+}
