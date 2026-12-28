@@ -2,15 +2,17 @@
 """
 datasets/openneuro/2_preprocess.py
 
-Step 2 (`1_raw` -> `2_preprocessed`) for OpenNeuro BIDS studies:
-  - Scans BIDS datasets (`datasets/openneuro/1_raw/dsXXXXXX/`) and namespaces
-    subjects as `<ds_id>_<sub-label>` (e.g. `ds000102_sub-01`) so identical BIDS
-    participant labels across distinct OpenNeuro studies do not collide.
-  - Parses study-level `dataset_description.json` + `participants.tsv` covariates
-    and resolves longitudinal timestamps from `*_scans.tsv` (`acq_time`),
-    `*_sessions.tsv` (`acq_time` or session `age` deltas), or `ses-*` labels.
-  - Canonicalizes 3D MRI volumes (and optional 4D BOLD/DWI temporal means) to
-    RAS+ 3D NIfTI-1 (`.nii.gz`) at native spatial resolution under `im/<body_part>/`:
+Step 2 (`1_raw` -> `2_preprocessed`) for OpenNeuro BIDS studies.
+
+Designed for unattended zero-argument execution (`python3 datasets/openneuro/2_preprocess.py`
+or via `scripts/submit_job.py`):
+  - Automatically discovers all downloaded `dsXXXXXX/` BIDS studies under `datasets/openneuro/1_raw/`.
+  - Defaults to 3D structural brain MRI (`datatypes=["anat"]`, `body_part="brain"`,
+    `strict_3d_only=True`, standard structural suffixes `T1w`, `T2w`, `FLAIR`, `PDw`,
+    `UNIT1`, `MP2RAGE`, `T2starw`, `inplaneT1`, `inplaneT2`, excluding phase-only maps).
+  - Namespaces subjects as `<ds_id>_<sub-label>` (e.g. `ds007116_sub-01`), parses
+    `participants.tsv` + longitudinal `*_sessions.tsv` / `*_scans.tsv` timestamps, and
+    reorients volumes to canonical RAS+ 3D NIfTI-1 under:
         datasets/openneuro/2_preprocessed/<ds_id>_<sub-XX>/im/brain/<YYYY-MM-DD[THHMM]>_d+<NNNNN>_<series>.nii.gz
         datasets/openneuro/2_preprocessed/<ds_id>_<sub-XX>/subject_timeline.json
 """
@@ -45,11 +47,23 @@ PREPROC_DIR = COHORT_DIR / "2_preprocessed"
 ANCHOR_DT = datetime(2000, 1, 1, 0, 0, 0)
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
+DEFAULT_STRUCTURAL_SUFFIXES: tuple[str, ...] = (
+    "T1w",
+    "T2w",
+    "FLAIR",
+    "PDw",
+    "UNIT1",
+    "MP2RAGE",
+    "T2starw",
+    "inplaneT1",
+    "inplaneT2",
+)
+
 ACCESSION_RE = re.compile(r"^ds\d{6}$")
 BIDS_SUB_RE = re.compile(r"^(sub-[A-Za-z0-9]+)$")
 BIDS_SES_RE = re.compile(r"^(ses-[A-Za-z0-9]+)$")
 EXCLUDE_DERIV_MASK_RE = re.compile(
-    r"(?:^|[/._-])(mask|brainmask|dseg|probseg|aseg|aparcaseg|aparc|seg|label|defacemask)(?:$|[/._-])",
+    r"(?:^|[/._-])(mask|brainmask|dseg|probseg|aseg|aparcaseg|aparc|seg|label|defacemask|part-phase|phasediff)(?:$|[/._-])",
     re.IGNORECASE,
 )
 EXCLUDED_SUBTREES = {"derivatives", "sourcedata", "stimuli", "code", ".datalad", ".git"}
@@ -85,13 +99,11 @@ def _is_na(val: str | None) -> bool:
 
 
 def _parse_bids_datetime(raw: str | None) -> datetime | None:
-    """Parse BIDS ISO-8601 `acq_time` (stripping timezone offset to wall-clock naive datetime)."""
     if _is_na(raw):
         return None
     s = (raw or "").strip().replace(" ", "T")
     if s.endswith("Z"):
         s = s[:-1]
-    # Strip trailing +HH:MM / -HH:MM timezone offset while keeping YYYY-MM-DD
     if len(s) > 10:
         s = re.sub(r"[+-]\d{2}:?\d{2}$", "", s)
     for fmt in (
@@ -109,7 +121,6 @@ def _parse_bids_datetime(raw: str | None) -> datetime | None:
 
 
 def _parse_ses_offset_days(ses_label: str | None) -> tuple[datetime | None, float | None]:
-    """Infer calendar date or relative day offset from common BIDS `ses-*` naming conventions."""
     if not ses_label:
         return None, 0.0
     tok = ses_label[4:] if ses_label.lower().startswith("ses-") else ses_label
@@ -118,13 +129,11 @@ def _parse_ses_offset_days(ses_label: str | None) -> tuple[datetime | None, floa
     if low in {"baseline", "bl", "pre", "preop", "t0", "v0", "0", "00"}:
         return None, 0.0
 
-    # Explicit YYYYMMDD date in session label (e.g. `ses-20220514`)
     if re.fullmatch(r"(?:19|20|21)\d{6}", tok):
         dt = _parse_bids_datetime(tok)
         if dt is not None:
             return dt, None
 
-    # Explicit unit tags: `ses-d0120`, `ses-day30`, `ses-w12`, `ses-6mo`, `ses-m06`, `ses-2yr`, `ses-y02`
     m_day = re.fullmatch(r"(?:d|day)(\d+(?:\.\d+)?)", low)
     if m_day:
         return None, float(m_day.group(1))
@@ -151,7 +160,6 @@ def load_tsv_rows(tsv_path: Path) -> list[dict[str, str]]:
 
 
 def load_participants_map(ds_root: Path) -> dict[str, dict[str, Any]]:
-    """Parse BIDS `participants.tsv` into normalized per-participant static covariate dicts."""
     out: dict[str, dict[str, Any]] = {}
     for row in load_tsv_rows(ds_root / "participants.tsv"):
         pid = (row.get("participant_id") or "").strip()
@@ -189,7 +197,6 @@ def load_subject_sessions_info(
     sub_dir: Path,
     baseline_age: float | None,
 ) -> tuple[dict[str, datetime], dict[str, float]]:
-    """Read `sub-XX_sessions.tsv` for session-level `acq_time` timestamps or `age` offsets."""
     ses_dts: dict[str, datetime] = {}
     ses_days: dict[str, float] = {}
     ses_ages: dict[str, float] = {}
@@ -225,7 +232,6 @@ def load_subject_sessions_info(
 
 
 def load_scans_acq_times(folder: Path) -> dict[str, datetime]:
-    """Read `*_scans.tsv` inside `sub-XX/` or `sub-XX/ses-YY/`, mapping relative NIfTI path -> `acq_time`."""
     out: dict[str, datetime] = {}
     for scans_tsv in sorted(folder.glob("*_scans.tsv")):
         for row in load_tsv_rows(scans_tsv):
@@ -275,6 +281,9 @@ def resolve_scan_body_part(forced_body_part: str, sidecar: dict[str, Any]) -> st
     if forced_body_part != "auto":
         return normalize_body_part(forced_body_part)
     raw_bp = str(sidecar.get("BodyPartExamined") or sidecar.get("BodyPart") or "").strip()
+    # Siemens HeadNeck_20/HeadNeck_64 coils frequently populate BodyPartExamined="HEADNECK" on brain scans
+    if raw_bp.upper().replace("_", "").replace("-", "") in {"HEAD", "BRAIN", "HEADNECK", "SKULL"}:
+        return "brain"
     if raw_bp:
         try:
             return normalize_body_part(raw_bp)
@@ -284,7 +293,6 @@ def resolve_scan_body_part(forced_body_part: str, sidecar: dict[str, Any]) -> st
 
 
 def discover_bids_roots(raw_dir: Path, datasets_filter: set[str] | None) -> list[tuple[str, Path]]:
-    """Locate `dsXXXXXX/` BIDS roots under `datasets/openneuro/1_raw/`."""
     roots: list[tuple[str, Path]] = []
     for child in sorted(raw_dir.iterdir()):
         if not child.is_dir() or child.name.startswith("."):
@@ -307,6 +315,7 @@ def discover_dataset_candidates(
     ds_root: Path,
     *,
     allowed_datatypes: set[str] | None,
+    allowed_suffixes_low: set[str] | None,
     forced_body_part: str,
     include_derivatives: bool,
     ordinal_session_step_days: float,
@@ -358,7 +367,9 @@ def discover_dataset_candidates(
 
                 stem = _strip_nii_ext(nii_path.name)
                 subtype = stem.rsplit("_", 1)[-1] if "_" in stem else datatype
-                # Build concise series tag by stripping leading `sub-XX_` (and `ses-YY_` if redundant)
+                if allowed_suffixes_low is not None and subtype.lower() not in allowed_suffixes_low:
+                    continue
+
                 short_tag = re.sub(rf"^{re.escape(sub_label)}_?", "", stem)
                 short_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", short_tag).strip("_") or subtype
 
@@ -415,12 +426,11 @@ def canonicalize_bids_nifti(
     src_path: Path,
     dst_nii_gz: Path,
     *,
-    strict_3d_only: bool = False,
+    strict_3d_only: bool = True,
 ) -> tuple[list[int], list[float], bool]:
-    """Reorient BIDS NIfTI to canonical RAS+ 3D NIfTI-1 (collapsing 4D via temporal mean unless `strict_3d_only`)."""
+    """Reorient BIDS NIfTI to canonical RAS+ 3D NIfTI-1 (skipping multi-frame 4D series by default)."""
     img_ras = nib.as_closest_canonical(nib.load(str(src_path)))
-    raw_ndim = len(img_ras.shape)
-    if raw_ndim > 3 and strict_3d_only and int(img_ras.shape[3]) > 1:
+    if len(img_ras.shape) > 3 and strict_3d_only and any(int(s) > 1 for s in img_ras.shape[3:]):
         return [], [], False
 
     arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
@@ -460,20 +470,31 @@ def _format_acq_prefix(dt: datetime, days_from_t0: float) -> tuple[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Preprocess OpenNeuro BIDS 1_raw datasets into RAS+ 2_preprocessed/<sid>/im/<body_part>/."
+        description="Preprocess OpenNeuro BIDS 1_raw datasets into RAS+ 2_preprocessed/<sid>/im/brain/ (zero-arg safe)."
     )
     parser.add_argument("--datasets", nargs="+", default=None, help="Optional filter for specific `dsXXXXXX` folder(s).")
     parser.add_argument(
         "--datatypes",
         nargs="+",
         default=["anat"],
-        help="BIDS datatypes to preprocess (default: `anat`; pass `anat func dwi` or `all` to include 4D means).",
+        help="BIDS datatypes to preprocess (default: `anat`; pass `anat func dwi` or `all` with `--allow-4d-mean`).",
+    )
+    parser.add_argument(
+        "--suffixes",
+        nargs="+",
+        default=list(DEFAULT_STRUCTURAL_SUFFIXES),
+        help="Allowed structural suffixes (default: T1w/T2w/FLAIR/PDw/UNIT1/MP2RAGE/T2starw; `--all-suffixes` disables).",
+    )
+    parser.add_argument(
+        "--all-suffixes",
+        action="store_true",
+        help="Preprocess all NIfTI suffixes in the selected `--datatypes`.",
     )
     parser.add_argument(
         "--body-part",
-        default="auto",
+        default="brain",
         choices=("auto", *CANONICAL_BODY_PARTS),
-        help="Anatomical subfolder under `im/` (`auto` checks BIDS JSON BodyPartExamined and defaults to `brain`).",
+        help="Anatomical subfolder under `im/` (default: `brain`; pass `auto` or `spine` for non-brain BIDS studies).",
     )
     parser.add_argument(
         "--ordinal-session-step-days",
@@ -481,7 +502,19 @@ def main(argv: list[str] | None = None) -> int:
         default=30.0,
         help="Fallback day spacing between undated `ses-01`, `ses-02`, ... visits (default: 30.0 days).",
     )
-    parser.add_argument("--3d-only", dest="strict_3d_only", action="store_true", help="Skip 4D functional/diffusion series.")
+    parser.add_argument(
+        "--3d-only",
+        dest="strict_3d_only",
+        action="store_true",
+        default=True,
+        help="Skip multi-frame 4D series (enabled by default for zero-argument `submit_job` safety).",
+    )
+    parser.add_argument(
+        "--allow-4d-mean",
+        dest="strict_3d_only",
+        action="store_false",
+        help="Collapse 4D BOLD/DWI/multi-echo series into 3D volumes via temporal mean instead of skipping.",
+    )
     parser.add_argument("--include-derivatives", action="store_true", help="Also scan `derivatives/` if downloaded.")
     parser.add_argument("--max-subjects", type=int, default=None, help="Limit total subjects across selected studies.")
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
@@ -494,6 +527,13 @@ def main(argv: list[str] | None = None) -> int:
     ds_filter = {d.strip().lower() for d in args.datasets if d.strip()} if args.datasets else None
     dt_raw = [d.strip().lower() for d in args.datatypes if d.strip()]
     allowed_dt = None if "all" in dt_raw else set(dt_raw)
+
+    if args.all_suffixes or (args.suffixes and any(s.lower() == "all" for s in args.suffixes)) or allowed_dt != {"anat"}:
+        allowed_suf_low: set[str] | None = None if args.all_suffixes or allowed_dt != {"anat"} else {
+            s.lower() for s in args.suffixes
+        }
+    else:
+        allowed_suf_low = {s.strip().lower() for s in args.suffixes if s.strip()} if args.suffixes else None
 
     bids_roots = discover_bids_roots(RAW_DIR, ds_filter)
     if not bids_roots:
@@ -508,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
             ds_id,
             ds_root,
             allowed_datatypes=allowed_dt,
+            allowed_suffixes_low=allowed_suf_low,
             forced_body_part=args.body_part,
             include_derivatives=args.include_derivatives,
             ordinal_session_step_days=args.ordinal_session_step_days,
@@ -533,7 +574,6 @@ def main(argv: list[str] | None = None) -> int:
         explicit_dts = [c.acq_dt for c in cands if c.acq_dt is not None]
         t0_dt = min(explicit_dts) if explicit_dts else ANCHOR_DT
 
-        # Resolve per-scan (datetime, exact_days_from_t0)
         timed_cands: list[tuple[datetime, float, BidsScanCandidate]] = []
         for c in cands:
             if c.acq_dt is not None:
@@ -544,7 +584,6 @@ def main(argv: list[str] | None = None) -> int:
                 scan_dt = t0_dt + timedelta(days=rel_days)
             timed_cands.append((scan_dt, round(rel_days, 6), c))
 
-        # Rebase so earliest event per subject sits at days_from_t0 == 0.0
         min_rel = min(item[1] for item in timed_cands)
         if min_rel > 0:
             t0_dt = t0_dt + timedelta(days=min_rel)

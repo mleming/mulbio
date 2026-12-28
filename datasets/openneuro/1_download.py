@@ -4,21 +4,13 @@ datasets/openneuro/1_download.py
 
 Downloads public BIDS neuroimaging datasets (`dsXXXXXX`) from OpenNeuro's anonymous
 AWS S3 bucket (`s3://openneuro.org`, region `us-east-1`, path-style HTTPS
-`https://s3.amazonaws.com/openneuro.org`) or via `openneuro-py` (for pinned snapshot
-versions `--tag` or private API-token datasets) into `datasets/openneuro/1_raw/<ds_id>/`.
+`https://s3.amazonaws.com/openneuro.org`) or via `openneuro-py` into
+`datasets/openneuro/1_raw/<ds_id>/`.
 
-Intentionally imports nothing from `src/mulbio` so raw acquisition can run
-standalone on any VM or transfer node.
-
-Usage examples:
-    # Preview anatomical MRI files & byte size for ds000102 (5 subjects) without downloading
-    python3 datasets/openneuro/1_download.py --datasets ds000102 --max-subjects 5 --dry-run
-
-    # Download 5 subjects' 3D anatomical MRI scans + BIDS TSV/JSON metadata from ds000102
-    python3 datasets/openneuro/1_download.py --datasets ds000102 --max-subjects 5
-
-    # Download multiple OpenNeuro studies (anatomical + functional) across all subjects
-    python3 datasets/openneuro/1_download.py --datasets ds000102 ds000221 --datatypes anat func
+Zero-argument execution (`python3 datasets/openneuro/1_download.py` or via `submit_job.py`)
+downloads the curated 7-study longitudinal & multi-contrast human structural brain MRI pack
+(`ds007116`, `ds006169`, `ds001894`, `ds005012`, `ds004712`, `ds008825`, `ds003592`)
+filtered to 3D `anat` (`T1w`, `T2w`, `FLAIR`) volumes and BIDS metadata.
 """
 from __future__ import annotations
 
@@ -52,9 +44,19 @@ except ImportError:
 
 S3_BUCKET = "openneuro.org"
 S3_REGION = "us-east-1"
-# Path-style HTTPS URL avoids wildcard TLS hostname mismatch on dotted bucket name `openneuro.org`
 S3_HTTPS_BASE = f"https://s3.amazonaws.com/{S3_BUCKET}"
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
+
+DEFAULT_OPENNEURO_DATASETS: tuple[str, ...] = (
+    "ds007116",
+    "ds006169",
+    "ds001894",
+    "ds005012",
+    "ds004712",
+    "ds008825",
+    "ds003592",
+)
+DEFAULT_STRUCTURAL_SUFFIXES: tuple[str, ...] = ("T1w", "T2w", "FLAIR")
 
 ACCESSION_RE = re.compile(r"^ds\d{6}$")
 BIDS_DATATYPES = ("anat", "func", "dwi", "fmap", "perf", "pet", "meg", "eeg", "ieeg", "beh", "micr")
@@ -75,7 +77,7 @@ class S3ObjectInfo:
 def validate_accession(ds_id: str) -> str:
     cleaned = ds_id.strip().lower()
     if not ACCESSION_RE.match(cleaned):
-        raise SystemExit(f"Invalid OpenNeuro dataset accession {ds_id!r}; expected format `dsXXXXXX` (e.g. ds000102).")
+        raise SystemExit(f"Invalid OpenNeuro dataset accession {ds_id!r}; expected format `dsXXXXXX` (e.g. ds007116).")
     return cleaned
 
 
@@ -181,15 +183,8 @@ def plan_bids_objects(
     max_subjects: int | None,
     include_derivatives: bool,
 ) -> tuple[list[S3ObjectInfo], list[str]]:
-    """
-    Filter an OpenNeuro BIDS S3 tree into:
-      1. Study-level BIDS metadata (`dataset_description.json`, `participants.*`, `README*`, `sessions`/`scans`).
-      2. Selected subject folders (`sub-*`) matching `datatypes` and optional `suffixes` (e.g. `T1w`, `FLAIR`).
-    Returns `(planned_objects, selected_subject_labels)`.
-    """
     top_metadata: list[S3ObjectInfo] = []
     by_subject: dict[str, list[S3ObjectInfo]] = {}
-
     suffixes_low = {s.lower() for s in suffixes} if suffixes else None
 
     for obj in objects:
@@ -202,13 +197,11 @@ def plan_bids_objects(
         if not include_derivatives and top in EXCLUDED_BIDS_DIRS:
             continue
 
-        # Study-level root metadata files (dataset_description.json, participants.tsv, etc.)
         if len(parts) == 1 and not top.startswith("."):
             if obj.size <= 50 * 1024 * 1024:
                 top_metadata.append(obj)
             continue
 
-        # Find which `sub-*` subject this file belongs to (either root `sub-01/...` or `derivatives/<pipe>/sub-01/...`)
         sub_part = next((p for p in parts if p.startswith("sub-")), None)
         if sub_part is None:
             if include_derivatives and obj.size <= 20 * 1024 * 1024 and parts[-1].endswith((".json", ".tsv")):
@@ -219,12 +212,13 @@ def plan_bids_objects(
             continue
 
         fname = parts[-1]
-        # Always keep subject/session-level BIDS tabular timelines (`*_sessions.tsv`, `*_scans.tsv`, `*.json`)
         if fname.endswith(("_sessions.tsv", "_sessions.json", "_scans.tsv", "_scans.json")):
             by_subject.setdefault(sub_part, []).append(obj)
             continue
 
-        # Identify BIDS datatype folder (`anat`, `func`, `dwi`, ...)
+        if "part-phase" in fname.lower():
+            continue
+
         parent_folder = parts[-2] if len(parts) >= 2 else ""
         if datatypes is not None and parent_folder not in datatypes:
             continue
@@ -236,7 +230,6 @@ def plan_bids_objects(
 
         by_subject.setdefault(sub_part, []).append(obj)
 
-    # Keep only subjects that actually have at least one NIfTI volume after filtering
     eligible_subjects = sorted(
         sub
         for sub, sub_objs in by_subject.items()
@@ -339,7 +332,6 @@ def download_via_openneuro_py(
     subjects_whitelist: set[str] | None,
     include_derivatives: bool,
 ) -> None:
-    """Use `openneuro-py` (`pip install openneuro-py`) for snapshot-pinned or token-gated datasets."""
     try:
         import openneuro as on  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -394,39 +386,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--datasets",
         nargs="+",
-        required=True,
-        help="One or more OpenNeuro dataset accessions (`dsXXXXXX`, e.g. `ds000102 ds000221`).",
+        default=list(DEFAULT_OPENNEURO_DATASETS),
+        help=(
+            "OpenNeuro dataset accessions (`dsXXXXXX`). Defaults to the 7-study longitudinal structural "
+            f"brain MRI pack: {' '.join(DEFAULT_OPENNEURO_DATASETS)}."
+        ),
     )
     parser.add_argument(
         "--datatypes",
         nargs="+",
         default=["anat"],
-        help="BIDS datatype folders to pull: e.g. `anat` (default), `anat func dwi`, or `all`.",
+        help="BIDS datatype folders to pull: `anat` (default), `anat func dwi`, or `all`.",
     )
     parser.add_argument(
         "--suffixes",
         nargs="+",
-        default=None,
-        help="Optional BIDS modality suffix filter (e.g. `T1w T2w FLAIR`).",
+        default=list(DEFAULT_STRUCTURAL_SUFFIXES),
+        help="BIDS modality suffix filter (default: `T1w T2w FLAIR`; pass `--all-suffixes` to disable).",
+    )
+    parser.add_argument(
+        "--all-suffixes",
+        action="store_true",
+        help="Disable BIDS suffix filtering and pull all NIfTI series in the selected `--datatypes`.",
     )
     parser.add_argument("--subjects", nargs="+", default=None, help="Optional BIDS participant filter (e.g. `sub-01`).")
     parser.add_argument("--max-subjects", type=int, default=None, help="Cap subjects per dataset for smoke tests.")
     parser.add_argument("--include-derivatives", action="store_true", help="Include `derivatives/` & `sourcedata/`.")
-    parser.add_argument(
-        "--tag",
-        type=str,
-        default=None,
-        help="Optional pinned OpenNeuro snapshot version (e.g. `1.0.0`; uses `openneuro-py` backend).",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["auto", "aws", "https", "openneuro-py"],
-        default="auto",
-        help="Transfer backend (default: `auto` uses anonymous S3 via `aws` CLI or stdlib `https`).",
-    )
+    parser.add_argument("--tag", type=str, default=None, help="Optional pinned OpenNeuro snapshot version.")
+    parser.add_argument("--backend", choices=["auto", "aws", "https", "openneuro-py"], default="auto")
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
-    parser.add_argument("--dry-run", action="store_true", help="List planned BIDS files and byte totals without saving.")
-    parser.add_argument("--force", action="store_true", help="Re-download existing files.")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
 
     raw_dir = cohort_raw_dir(__file__, args.dest)
@@ -442,9 +432,12 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Unsupported BIDS --datatypes {sorted(unknown_dt)}; expected {BIDS_DATATYPES} or 'all'.")
         datatypes_set = set(raw_dt)
 
-    suffixes_set = {s.strip() for s in args.suffixes if s.strip()} if args.suffixes else None
-    subj_whitelist = {_normalize_sub_label(s) for s in args.subjects if s.strip()} if args.subjects else None
+    if args.all_suffixes or (args.suffixes and any(s.lower() == "all" for s in args.suffixes)):
+        suffixes_set: set[str] | None = None
+    else:
+        suffixes_set = {s.strip() for s in args.suffixes if s.strip()} if args.suffixes else None
 
+    subj_whitelist = {_normalize_sub_label(s) for s in args.subjects if s.strip()} if args.subjects else None
     summary_datasets: list[dict[str, object]] = []
 
     for ds_id in accessions:
@@ -534,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         "cohort": "openneuro",
         "s3_bucket": S3_BUCKET,
         "datatypes": sorted(datatypes_set) if datatypes_set else "all",
-        "suffixes": sorted(suffixes_set) if suffixes_set else None,
+        "suffixes": sorted(suffixes_set) if suffixes_set else "all",
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "datasets": summary_datasets,
     }
