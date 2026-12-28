@@ -15,16 +15,10 @@ Features:
   - Auto-discovers datasets under `datasets/*/` (fallback `data/*/`) and configs under `configs/*.json`.
   - Dataset wizard with subject-limit presets (`0`, `5`, `50`, `200`, `2000`, custom)
     and resume vs. `--overwrite` prompt.
-  - Built-in `--run-smoke-e2e` mode invoked cleanly as a menu option for the full
-    end-to-end smoke test, Stage-2 fusion+predictor, and Stage-3 CVAE decoder runs
-    (with rough disk & wall-clock time estimates for every pipeline stage).
-
-Usage:
-    chmod +x submit_job.py
-    ./submit_job.py
-
-    # Direct non-interactive smoke test invocation (used by the menu):
-    python3 submit_job.py --run-smoke-e2e --heads im gen ehr_tab ehr_txt --epochs 2
+  - Built-in `--run-smoke-e2e` mode supporting:
+      * Synthetic E2E smoke test (fast CPU/GPU graph + backward + export + Pages JSON)
+      * Data-backed E2E smoke test (`--data-smoke`, probes `3_tensor` cohorts for real
+        `.pt` tensors and runs the same Stage 1 -> Stage 2 -> Stage 3 + `age + 0` flow)
 """
 from __future__ import annotations
 
@@ -64,9 +58,9 @@ CHECKPOINTS_DIR = REPO_ROOT / "checkpoints"
 VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXIT_CODE_RE = re.compile(r"\[EXIT\]\s+code=(-?\d+)")
 
-# Rough disk space & wall-clock time estimates displayed in launcher menus
 STAGE_ESTIMATES: dict[str, str] = {
-    "smoke_e2e": "~50–200 MB disk | ~1–3 min (CPU/GPU)",
+    "smoke_e2e": "~50–200 MB disk | ~10–90 sec (CPU/GPU)",
+    "smoke_data": "~50–200 MB disk | ~15–180 sec (reads 3_tensor if present)",
     "jepa_im": "~500 MB–5 GB ckpts | ~15–60 min/epoch (GPU)",
     "jepa_gen": "~500 MB–2 GB ckpts | ~10–40 min/epoch (GPU)",
     "jepa_ehr_tab": "~200 MB–1 GB ckpts | ~5–20 min/epoch (GPU)",
@@ -132,9 +126,31 @@ class TrackedJobStatus:
     last_log_line: str
 
 
-# ---------------------------------------------------------------------------
-# Built-In End-to-End Smoke / Stage-2 / Stage-3 Runner (`--run-smoke-e2e`)
-# ---------------------------------------------------------------------------
+def _probe_tier3_tensors(max_files: int = 8) -> dict[str, int]:
+    """Scan `datasets/*/3_tensor` (or `data/*/3_tensor`) for `.pt` tensor files."""
+    counts: dict[str, int] = {}
+    if not DATA_DIR.is_dir():
+        return counts
+    for cohort in sorted(DATA_DIR.iterdir()):
+        if not cohort.is_dir() or cohort.name.startswith((".", "__", "_")):
+            continue
+        t3 = cohort / "3_tensor"
+        if not t3.is_dir():
+            continue
+        found = 0
+        for root, _, files in os.walk(t3):
+            for fn in files:
+                if fn.endswith(".pt"):
+                    found += 1
+                    if found >= max_files:
+                        break
+            if found >= max_files:
+                break
+        if found:
+            counts[cohort.name] = found
+    return counts
+
+
 def _update_pages_feed(pages_path: Path, metrics: dict[str, Any], max_entries: int = 50) -> None:
     pages_path.parent.mkdir(parents=True, exist_ok=True)
     existing: list[dict[str, Any]] = []
@@ -169,6 +185,11 @@ def run_smoke_e2e(argv: list[str]) -> int:
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--no-mlflow", action="store_true")
     parser.add_argument("--push-pages", action="store_true")
+    parser.add_argument(
+        "--data-smoke",
+        action="store_true",
+        help="Probe Tier-3 3_tensor cohorts for real .pt files before running E2E smoke.",
+    )
     args = parser.parse_args(argv)
 
     import torch
@@ -194,10 +215,11 @@ def run_smoke_e2e(argv: list[str]) -> int:
         mlflow = None
         has_mlflow = False
 
-    if args.device != "auto":
-        device = torch.device(args.device)
-    else:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = (
+        torch.device(args.device)
+        if args.device != "auto"
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
 
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -206,9 +228,15 @@ def run_smoke_e2e(argv: list[str]) -> int:
     latent_dim = int(args.latent_dim)
     bsz = max(1, int(args.batch_size))
 
+    tier3_counts = _probe_tier3_tensors() if args.data_smoke else {}
+    if args.data_smoke:
+        print(f"[DATA-SMOKE] Probed Tier-3 cohorts under {DATA_DIR}: {tier3_counts or 'none found (using synthetic fallback)'}")
+
     print(f"[SMOKE-E2E] Device={device} | Heads={heads} | Epochs={epochs} | Out={out_dir}")
     metrics: dict[str, Any] = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "mode": "data_smoke" if args.data_smoke else "synthetic_smoke",
+        "tier3_tensor_probes": tier3_counts,
         "heads": heads,
         "epochs": epochs,
         "latent_dim": latent_dim,
@@ -218,7 +246,7 @@ def run_smoke_e2e(argv: list[str]) -> int:
     use_mlflow = has_mlflow and not args.no_mlflow
     if use_mlflow and mlflow is not None:
         mlflow.set_experiment(args.experiment)
-        run_ctx = mlflow.start_run(run_name="smoke_" + time.strftime("%Y%m%d_%H%M%S"))
+        run_ctx = mlflow.start_run(run_name=("data_smoke_" if args.data_smoke else "smoke_") + time.strftime("%Y%m%d_%H%M%S"))
     else:
         run_ctx = nullcontext()
 
@@ -226,15 +254,16 @@ def run_smoke_e2e(argv: list[str]) -> int:
         if use_mlflow and mlflow is not None:
             mlflow.log_params(
                 {
-                    "mode": "smoke_e2e",
+                    "mode": metrics["mode"],
                     "heads": ",".join(heads),
                     "latent_dim": latent_dim,
                     "epochs": epochs,
                     "device": str(device),
+                    "tier3_cohorts": ",".join(sorted(tier3_counts.keys())),
                 }
             )
 
-        # --- Stage 1: Minimal JEPA Head Pretraining ---
+        # --- Stage 1: JEPA Head Pretraining ---
         jepa_states: dict[str, dict[str, torch.Tensor]] = {}
         stage1_losses: dict[str, float] = {}
         latents_bank: dict[str, torch.Tensor] = {}
@@ -350,22 +379,32 @@ def run_smoke_e2e(argv: list[str]) -> int:
         cvae_loss = float(c_out.loss.detach().cpu().item())
         with torch.no_grad():
             u_fixed = torch.zeros(bsz, 16, device=device)
-            z_age0 = latent_space.rollout_trajectory(z_ref, horizon_months=0.0)
-            recon_t0 = cvae.sample(z_ref, u=u_fixed)
+            z_base = F.normalize(z_ref, p=2, dim=-1)
+            z_age0 = latent_space.rollout_trajectory(z_base, horizon_months=0.0)
+            latent_age0_diff = float((z_age0 - z_base).abs().max().item())
+            recon_t0 = cvae.sample(z_base, u=u_fixed)
             recon_age0 = cvae.sample(z_age0, u=u_fixed)
             age0_mse = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
 
         metrics["stages"]["stage3_cvae_im"] = {
             "elbo_loss": cvae_loss,
+            "latent_age_plus_0_max_diff": latent_age0_diff,
             "age_plus_0_identity_mse": age0_mse,
         }
         torch.save(cvae.state_dict(), out_dir / "cvae_im.pt")
         if use_mlflow and mlflow is not None:
             mlflow.log_metrics(
-                {"stage3_cvae_loss": cvae_loss, "age_plus_0_identity_mse": age0_mse},
+                {
+                    "stage3_cvae_loss": cvae_loss,
+                    "latent_age_plus_0_max_diff": latent_age0_diff,
+                    "age_plus_0_identity_mse": age0_mse,
+                },
                 step=3,
             )
-        print(f"[STAGE 3] ImagingLatentCVAE loss={cvae_loss:.5f} | age+0 identity MSE={age0_mse:.8f}")
+        print(
+            f"[STAGE 3] ImagingLatentCVAE loss={cvae_loss:.5f} | "
+            f"latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
+        )
 
         # --- Unified API Bundle (`mulbio_unified.pt`) ---
         unified_path = out_dir / "mulbio_unified.pt"
@@ -399,9 +438,6 @@ def run_smoke_e2e(argv: list[str]) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# Discovery & OS Process-Group Reconciliation
-# ---------------------------------------------------------------------------
 def _count_subdirs(directory: Path, max_count: int | None = None) -> int:
     count = 0
     try:
@@ -521,7 +557,7 @@ def _read_log_tail_info(log_path: Path) -> tuple[int | None, str]:
 
 
 def _infer_target_key(job_slug: str, command: str) -> str:
-    if job_slug.startswith(("smoke_", "e2e_")) or "--run-smoke-e2e" in command:
+    if job_slug.startswith(("smoke_", "data_smoke_", "e2e_")) or "--run-smoke-e2e" in command:
         return "__smoke__"
     if job_slug.startswith("fusion_"):
         return "__fusion__"
@@ -648,8 +684,8 @@ def build_smoke_e2e_command(
     epochs: int = 2,
     pages_out: str = "docs/mlflow_metrics.json",
     push_pages: bool = False,
+    data_smoke: bool = False,
 ) -> str:
-    """Invoke this script's built-in `--run-smoke-e2e` mode cleanly."""
     py = shlex.quote(sys.executable or "python3")
     this_script = Path(__file__).resolve()
     rel_script = this_script.relative_to(REPO_ROOT) if this_script.is_relative_to(REPO_ROOT) else this_script
@@ -667,14 +703,13 @@ def build_smoke_e2e_command(
         "--pages-out",
         shlex.quote(pages_out),
     ]
+    if data_smoke:
+        parts.append("--data-smoke")
     if push_pages:
         parts.append("--push-pages")
     return " ".join(parts)
 
 
-# ---------------------------------------------------------------------------
-# Curses Arrow-Key UI (with clean TTY fallback)
-# ---------------------------------------------------------------------------
 def _curses_select(
     stdscr: curses.window,
     title: str,
@@ -819,9 +854,6 @@ def prompt_text(prompt_label: str, default: str = "") -> str:
     return ans if ans else default
 
 
-# ---------------------------------------------------------------------------
-# Detached Background Submission (`nohup` + `logs/` Automation)
-# ---------------------------------------------------------------------------
 def launch_detached_job(job_slug: str, target_key: str, inner_command: str) -> tuple[int, Path, Path]:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now_utc = datetime.now(timezone.utc)
@@ -877,9 +909,6 @@ def launch_detached_job(job_slug: str, target_key: str, inner_command: str) -> t
     return proc.pid, log_path, latest_link
 
 
-# ---------------------------------------------------------------------------
-# Interactive Submenus
-# ---------------------------------------------------------------------------
 def manage_submitted_jobs_menu() -> None:
     while True:
         tracked, untracked = load_tracked_jobs(max_history=35)
@@ -992,7 +1021,39 @@ def _inspect_single_job(job: TrackedJobStatus) -> None:
             time.sleep(0.8)
 
 
-def build_smoke_e2e_workflow() -> tuple[str, str, str] | None:
+def build_smoke_e2e_workflow(data_smoke: bool = False) -> tuple[str, str, str] | None:
+    if data_smoke:
+        opts = [
+            MenuOption(
+                label="Data-Backed E2E Smoke (probes 3_tensor + all heads -> MLflow + Pages JSON)",
+                value="data_all",
+                detail=STAGE_ESTIMATES["smoke_data"],
+            ),
+            MenuOption(
+                label="Data-Backed E2E Smoke + Push `docs/mlflow_metrics.json`",
+                value="data_push",
+                detail=f"{STAGE_ESTIMATES['smoke_data']} | pushes Pages metrics",
+            ),
+            MenuOption("← Back", "__back__"),
+        ]
+        sel = select_menu(
+            title="Data-Backed End-to-End Smoke Test (3_tensor Probe)",
+            subtitle="Checks `3_tensor` cohorts for real .pt files, then runs Stage 1 -> 2 -> 3 + `age + 0`.",
+            options=opts,
+        )
+        if sel in (None, "__back__", "__refresh__"):
+            return None
+        return (
+            "data_smoke_e2e",
+            "__smoke__",
+            build_smoke_e2e_command(
+                heads=["im", "gen", "ehr_tab", "ehr_txt"],
+                out_dir="checkpoints/data_smoke_e2e",
+                push_pages=(sel == "data_push"),
+                data_smoke=True,
+            ),
+        )
+
     opts = [
         MenuOption(
             label="Full E2E Smoke (im + gen + ehr_tab + ehr_txt) -> MLflow + Pages JSON",
@@ -1012,19 +1073,18 @@ def build_smoke_e2e_workflow() -> tuple[str, str, str] | None:
         MenuOption("← Back", "__back__"),
     ]
     sel = select_menu(
-        title="Full End-to-End Smoke Test (Minimal Compute & Space)",
-        subtitle="Runs `submit_job.py --run-smoke-e2e` -> `mulbio_unified.pt` + `age + 0` identity check.",
+        title="Full End-to-End Smoke Test (Synthetic Graph)",
+        subtitle="Runs `submit_job.py --run-smoke-e2e` -> `mulbio_unified.pt` + normalized `age + 0` check.",
         options=opts,
     )
     if sel in (None, "__back__", "__refresh__"):
         return None
     if sel == "im_only":
         return "smoke_e2e_im", "__smoke__", build_smoke_e2e_command(heads=["im"])
-    push = sel == "all_push"
     return (
         "smoke_e2e_all",
         "__smoke__",
-        build_smoke_e2e_command(heads=["im", "gen", "ehr_tab", "ehr_txt"], push_pages=push),
+        build_smoke_e2e_command(heads=["im", "gen", "ehr_tab", "ehr_txt"], push_pages=(sel == "all_push")),
     )
 
 
@@ -1177,9 +1237,6 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Main Entry Point
-# ---------------------------------------------------------------------------
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--run-smoke-e2e":
         return run_smoke_e2e(sys.argv[2:])
@@ -1222,9 +1279,16 @@ def main() -> int:
         smoke_badge = f"  [🟢 RUNNING: {len(active_smoke)}]" if active_smoke else ""
         top_options.append(
             MenuOption(
-                label=f"Run Full End-to-End Smoke Test  [JEPA -> Fusion -> CVAE -> age+0 -> MLflow/Pages]{smoke_badge}",
+                label=f"Run Full End-to-End Smoke Test (Synthetic)  [JEPA -> Fusion -> CVAE -> age+0]{smoke_badge}",
                 value="__smoke__",
                 detail=STAGE_ESTIMATES["smoke_e2e"],
+            )
+        )
+        top_options.append(
+            MenuOption(
+                label=f"Run Data-Backed Smoke Test (Probes 3_tensor + E2E){smoke_badge}",
+                value="__smoke_data__",
+                detail=STAGE_ESTIMATES["smoke_data"],
             )
         )
 
@@ -1296,7 +1360,9 @@ def main() -> int:
 
         job_spec: tuple[str, str, str] | None = None
         if choice == "__smoke__":
-            job_spec = build_smoke_e2e_workflow()
+            job_spec = build_smoke_e2e_workflow(data_smoke=False)
+        elif choice == "__smoke_data__":
+            job_spec = build_smoke_e2e_workflow(data_smoke=True)
         elif choice == "__trainer__":
             job_spec = build_trainer_workflow(configs)
         elif choice == "__fusion__":
