@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import torch
 
-from mulbio.data.splits import build_subject_dataset_splits
 from mulbio.data.imaging import extract_im_body_part, normalize_body_part
+from mulbio.data.splits import build_subject_dataset_splits
 
 
 def test_body_part_normalization_and_extraction() -> None:

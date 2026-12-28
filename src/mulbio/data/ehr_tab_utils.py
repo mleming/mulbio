@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import csv
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -122,7 +122,7 @@ def _build_rid_to_ptid(csv_paths: list[Path]) -> dict[str, str]:
     for p in csv_paths:
         if "ADSL" not in p.name and "PTDEMOG" not in p.name:
             continue
-        with open(p, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        with open(p, encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
             if not reader.fieldnames:
                 continue
@@ -173,7 +173,7 @@ def run_adni_ehr_tab_preprocess(
 
     for csv_p in csv_paths:
         table_tag = csv_p.stem.replace("ADNIMERGE2_", "")
-        with open(csv_p, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        with open(csv_p, encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
             fields = reader.fieldnames or []
             if not fields:

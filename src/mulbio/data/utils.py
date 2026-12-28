@@ -8,25 +8,25 @@ longitudinal temporal-anchoring helpers for MulBio dataset pipelines:
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import datetime
+import contextlib as _u_contextlib
+import gzip
+import hashlib
 import json
 import os
-from pathlib import Path
-import re
-import shutil
-import tempfile
-from typing import Any, Iterator, Literal
-import zipfile
-import hashlib
-import resource
-import subprocess
-from typing import Iterator, TextIO
-
-
-import contextlib as _u_contextlib
 import os as _u_os
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
 from pathlib import Path as _u_Path
+from typing import Any, Literal, TextIO
 
 
 def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
@@ -123,7 +123,7 @@ def open_text_stream(path: Path) -> Iterator[TextIO]:
             fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
             yield fh
         else:
-            fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
+            fh = open(path, encoding="utf-8", errors="replace", newline="")
             yield fh
     finally:
         if fh is not None:
@@ -213,7 +213,7 @@ def deterministic_train_subset(
         return {subject_ids[0]}
     ordered = sorted(
         subject_ids,
-        key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode("utf-8")).hexdigest() + f":{sid}",
+        key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode()).hexdigest() + f":{sid}",
     )
     n_train = max(1, int(len(ordered) * train_ratio))
     return set(ordered[:n_train])

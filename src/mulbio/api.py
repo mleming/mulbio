@@ -14,10 +14,11 @@ CLI and Python API for `mulbio` supporting:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
 import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import torch
 

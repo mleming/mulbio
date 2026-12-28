@@ -10,15 +10,10 @@ functions with their fixed dataset constants rather than cross-executing scripts
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from contextlib import contextmanager
-from dataclasses import dataclass
 import gc
 import gzip
 import hashlib
-from io import BufferedWriter
 import json
-from pathlib import Path
 import re
 import shutil
 import struct
@@ -26,14 +21,20 @@ import subprocess
 import sys
 import tarfile
 import time
-from typing import Any, Callable, Iterator, TextIO
 import zipfile
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from io import BufferedWriter
+from pathlib import Path
+from typing import Any, TextIO
 
 import numpy as np
 import torch
 
 from mulbio.data.utils import (
-     atomic_subject_dir,
+    atomic_subject_dir,
     current_rss_mb,
     decompressor_name,
     deterministic_train_subset,
@@ -408,7 +409,7 @@ def stream_vcf_nonref_calls(
                 if len(raw_var_alts) == 1:
                     alt = raw_var_alts[0]
                     carriers: list[tuple[int, int]] = []
-                    for s_idx, gt in zip(sample_idx_list, var.genotypes):
+                    for s_idx, gt in zip(sample_idx_list, var.genotypes, strict=False):
                         dos = (1 if gt[0] == 1 else 0) + (1 if (len(gt) > 1 and gt[1] == 1) else 0)
                         if dos > 0:
                             carriers.append((s_idx, min(2, dos)))
@@ -418,7 +419,7 @@ def stream_vcf_nonref_calls(
                 else:
                     valid_set = set(valid_alt_indices)
                     per_alt: dict[int, dict[int, int]] = defaultdict(dict)
-                    for s_idx, gt in zip(sample_idx_list, var.genotypes):
+                    for s_idx, gt in zip(sample_idx_list, var.genotypes, strict=False):
                         alleles_to_check = (gt[0], gt[1]) if len(gt) > 1 else (gt[0],)
                         for allele_idx in alleles_to_check:
                             if allele_idx in valid_set:
@@ -577,7 +578,7 @@ def _merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_sing
             if not p_file.is_file():
                 continue
             agg: dict[int, list[object]] = {}
-            with open(p_file, "r", encoding="utf-8") as fh:
+            with open(p_file, encoding="utf-8") as fh:
                 for line in fh:
                     cols = line.rstrip("\n").split("\t")
                     if len(cols) < 6:
@@ -635,7 +636,9 @@ def _commit_binary_buckets_to_tier2(
             records["sid_idx"], return_index=True, return_counts=True
         )
 
-        for s_idx_val, start_i, cnt_i in zip(unique_sids.tolist(), start_indices.tolist(), counts.tolist()):
+        for s_idx_val, start_i, cnt_i in zip(
+            unique_sids.tolist(), start_indices.tolist(), counts.tolist(), strict=True
+        ):
             sid = idx_to_sid[int(s_idx_val)]
             sub = records[start_i : start_i + cnt_i]
 
@@ -962,14 +965,16 @@ def fit_window_set_grammar(
             pos_arr, hash_arr = _load_chrom_slice(npz_p, c_id)
             if hash_arr.size == 0:
                 continue
-            for pos_v, vh in zip(pos_arr.tolist(), hash_arr.tolist()):
+            for pos_v, vh in zip(pos_arr.tolist(), hash_arr.tolist(), strict=True):
                 vh_i = int(vh)
                 var_counts[vh_i] += 1
                 if vh_i not in var_pos:
                     var_pos[vh_i] = int(pos_v)
 
         common_vh = [vh for vh, cnt in var_counts.items() if cnt >= min_common_count]
-        common_vh.sort(key=lambda vh: (var_pos[vh], vh))
+        # `var_pos` is bound above; the `del` at the end of this loop body makes the
+        # checker treat the closure capture as unbound.
+        common_vh.sort(key=lambda vh: (var_pos[vh], vh))  # noqa: F821
 
         local_map: dict[int, tuple[int, int]] = {}
         for vh in common_vh:
@@ -1019,7 +1024,7 @@ def fit_window_set_grammar(
             if hash_arr.size == 0:
                 continue
             per_win: dict[int, set[int]] = defaultdict(set)
-            for pos_v, vh in zip(pos_arr.tolist(), hash_arr.tolist()):
+            for pos_v, vh in zip(pos_arr.tolist(), hash_arr.tolist(), strict=True):
                 hit = local_map.get(int(vh))
                 if hit is not None:
                     w_id = linear_window_id(c_id, int(pos_v), window_bp)
@@ -1159,7 +1164,7 @@ def _build_subject_base_tensor(
     rare_rows: list[tuple[int, int, float, int]] = []
     windows_per_chrom = CHROM_LINEAR_STRIDE // window_bp
 
-    for c_id, pos, v_hash, dos in zip(chroms, positions, hashes, dosages):
+    for c_id, pos, v_hash, dos in zip(chroms, positions, hashes, dosages, strict=True):
         vh = int(v_hash)
         c_int = int(c_id)
         p_int = int(pos)

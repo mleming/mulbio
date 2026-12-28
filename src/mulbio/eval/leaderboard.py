@@ -11,7 +11,6 @@ Unified MulBio Leaderboard Benchmark Suite covering:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 import torch
@@ -178,7 +177,7 @@ def evaluate_longitudinal_latent_predictions(
 
     # 5. Horizon-Stratified Breakdown (e.g. <=7d ICU acute, 7-90d subacute, 90-365d, >1yr chronic)
     horizons: dict[str, dict[str, float]] = {}
-    for lo, hi in zip(horizon_edges_days[:-1], horizon_edges_days[1:]):
+    for lo, hi in zip(horizon_edges_days[:-1], horizon_edges_days[1:], strict=True):
         mask_h = (dt > lo) & (dt <= hi)
         cnt = int(mask_h.sum().item())
         if cnt < 2:

@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
-import sys
 
 from mulbio.api import main as run_api_cli
 from mulbio.hub import MODEL_REGISTRY, ModelID, download_weights

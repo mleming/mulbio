@@ -33,6 +33,9 @@ class GenomicWindowViewConfig:
     teacher_p_ntv3: float = 0.0
 
 
+_DEFAULT_VIEW_CONFIG = GenomicWindowViewConfig()
+
+
 class StochasticGenomicViewCompiler:
     """
     Dataset `transform` callable that compiles `static_gen.pt` base variants into
@@ -42,7 +45,7 @@ class StochasticGenomicViewCompiler:
     def __init__(
         self,
         grammar_pt_path: Path | None,
-        cfg: GenomicWindowViewConfig = GenomicWindowViewConfig(),
+        cfg: GenomicWindowViewConfig = _DEFAULT_VIEW_CONFIG,
         is_train: bool = True,
     ) -> None:
         self.cfg = cfg
@@ -175,7 +178,7 @@ class StochasticGenomicViewCompiler:
         c_pos = raw_payload["common_positions"].tolist()
         c_toks = raw_payload["common_base_token_ids"].tolist()
         c_dos = raw_payload["common_dosages"].float().tolist()
-        for w_id, pos_v, tok_v, dos_v in zip(c_wins, c_pos, c_toks, c_dos):
+        for w_id, pos_v, tok_v, dos_v in zip(c_wins, c_pos, c_toks, c_dos, strict=True):
             common_by_win[int(w_id)].append((int(pos_v), int(tok_v), float(dos_v)))
 
         rare_by_win: dict[int, list[tuple[int, float, torch.Tensor]]] = defaultdict(list)
@@ -188,7 +191,7 @@ class StochasticGenomicViewCompiler:
             has_r_vec = isinstance(r_ntv3, torch.Tensor) and r_ntv3.shape[0] == len(r_wins)
             if has_r_vec:
                 self.has_ntv3 = True
-            for idx, (w_id, pos_v, dos_v) in enumerate(zip(r_wins, r_pos, r_dos)):
+            for idx, (w_id, pos_v, dos_v) in enumerate(zip(r_wins, r_pos, r_dos, strict=True)):
                 vec = r_ntv3[idx].float() if (has_r_vec and r_ntv3.shape[-1] == k_dim) else zero_ntv3  # type: ignore[union-attr,index]
                 rare_by_win[int(w_id)].append((int(pos_v), float(dos_v), vec))
 

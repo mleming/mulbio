@@ -17,12 +17,13 @@ Guarantees:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import math
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from mulbio.data.dataset import (
     IndexSource,
@@ -98,7 +99,7 @@ class SubjectSplitAssignment:
 
 
 def _subject_hash_key(seed: int, dataset: str, subject_id: str) -> str:
-    digest = hashlib.sha256(f"{seed}:{dataset}:{subject_id}".encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{seed}:{dataset}:{subject_id}".encode()).hexdigest()
     return f"{digest}:{subject_id}"
 
 
@@ -355,20 +356,30 @@ def build_pair_dataset_splits(
 
 
 # --- Compound `im/<body_part>` & Multi-Cohort Stratified Split Support ---
-from dataclasses import replace as _sp_replace
-import inspect as _sp_inspect
-import json as _sp_json
-from pathlib import Path as _sp_Path
-from typing import Mapping as _sp_Mapping
+# Imported here rather than at module scope to avoid a circular import with
+# `mulbio.data.dataset`, which imports helpers from this module.
+import inspect as _sp_inspect  # noqa: E402
+import json as _sp_json  # noqa: E402
+from collections.abc import Mapping as _sp_Mapping  # noqa: E402
+from dataclasses import replace as _sp_replace  # noqa: E402
+from pathlib import Path as _sp_Path  # noqa: E402
 
-from mulbio.data.dataset import (
+from mulbio.data.dataset import (  # noqa: E402
     LongitudinalSubjectDataset as _sp_LongitudinalSubjectDataset,
+)
+from mulbio.data.dataset import (  # noqa: E402
     TensorEventRecord as _sp_TensorEventRecord,
+)
+from mulbio.data.dataset import (  # noqa: E402
     _matches_modality_filter as _sp_matches_modality_filter,
+)
+from mulbio.data.dataset import (  # noqa: E402
     _resolve_single_cohort_tier_root as _sp_resolve_cohort_root,
 )
-from mulbio.data.utils import (
+from mulbio.data.utils import (  # noqa: E402
     get_tier_dir as _sp_get_tier_dir,
+)
+from mulbio.data.utils import (  # noqa: E402
     parse_dataset_list as _sp_parse_dataset_list,
 )
 

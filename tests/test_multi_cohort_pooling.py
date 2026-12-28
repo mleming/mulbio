@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import torch
 
-from mulbio.data.dataset import LongitudinalPairDataset, LongitudinalSubjectDataset, VisitViewDataset
+from mulbio.data.dataset import (
+    LongitudinalPairDataset,
+    VisitViewDataset,
+)
 from mulbio.data.splits import build_subject_dataset_splits
 from mulbio.data.utils import format_dataset_label, parse_dataset_list
 

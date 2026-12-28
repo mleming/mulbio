@@ -15,10 +15,10 @@ Design:
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import torch
-import torch.nn.functional as F
 
 MODALITY_TO_ID: dict[str, int] = {
     "pad": 0,
@@ -61,7 +61,7 @@ def _collate_tensor_sequence(tensors: Sequence[torch.Tensor], pad_value: float =
     padded = tensors[0].new_full(out_shape, fill_value=pad_value)
     seq_mask = torch.zeros((batch_n, max_len), dtype=torch.bool)
 
-    for i, (t, length) in enumerate(zip(tensors, lengths)):
+    for i, (t, length) in enumerate(zip(tensors, lengths, strict=True)):
         padded[i, :length] = t
         seq_mask[i, :length] = True
 

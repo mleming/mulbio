@@ -11,21 +11,25 @@ with interchangeable indexing backends (`"auto"`, `"parquet"`, `"csv"`, `"scan"`
 """
 from __future__ import annotations
 
-from collections import Counter
 import contextlib as _contextlib
 import csv
-from dataclasses import dataclass, replace
 import json
 import os as _os
+import random
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from pathlib import Path as _Path
-import random
-from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
+from typing import Any, Literal
 
 import torch
 from torch.utils.data import Dataset
 
-from mulbio.data.imaging import CANONICAL_BODY_PARTS, DEFAULT_IMAGING_BODY_PART, extract_im_body_part
+from mulbio.data.imaging import (
+    DEFAULT_IMAGING_BODY_PART,
+    extract_im_body_part,
+)
 from mulbio.data.utils import (
     SPAN_PREFIX_RE,
     TEMPORAL_PREFIX_RE,
@@ -162,7 +166,7 @@ def _load_records_from_csv(tier_root: Path, dataset: str) -> list[TensorEventRec
         raise FileNotFoundError(f"CSV manifest not found: {csv_path}")
 
     records: list[TensorEventRecord] = []
-    with open(csv_path, "r", newline="", encoding="utf-8") as f:
+    with open(csv_path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             rel_path = row["rel_path"].strip()
@@ -673,7 +677,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         visit_window_days: float = 7.0,
         sample_unit: Literal["visit", "subject", "cohort"] = "visit",
         is_train: bool = True,
-    ) -> "VisitViewDataset":
+    ) -> VisitViewDataset:
         filtered = {sid: subj_ds.subject_events[sid] for sid in subj_ds.subjects}
         return cls(
             dataset=subj_ds.dataset,

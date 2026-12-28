@@ -1,7 +1,7 @@
 """Unified PyTorch Dataset loaders scanning `data/preprocessed/{im,ehr,gen}/<dataset>/<subject_id>/`."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -10,6 +10,8 @@ import numpy as np
 import torch
 import zarr
 from torch.utils.data import Dataset
+
+from mulbio.data.imaging import normalize_body_part
 
 ModalityCode = Literal["gen", "im", "ehr"]
 
@@ -35,6 +37,36 @@ class SubjectArtifact:
     dataset_name: str
     subject_id: str
     artifact_path: Path
+    body_part: str | None = None
+
+
+def _iter_cohort_dirs(mod_dir: Path, expected_name: str) -> Iterator[tuple[str | None, Path]]:
+    """Yield `(body_part, dataset_dir)` for flat and `im/<body_part>/` nested layouts.
+
+    Tier-2 and Tier-3 imaging is partitioned by anatomy
+    (`im/<body_part>/<dataset>/<subject_id>/`), while `gen`, `ehr` and older flat imaging
+    exports are `<modality>/<dataset>/<subject_id>/`. Detection is structural rather than
+    name-based, so a cohort whose name collides with a body part still resolves correctly.
+    """
+    for lvl1 in sorted(p for p in mod_dir.iterdir() if p.is_dir()):
+        children = sorted(p for p in lvl1.iterdir() if p.is_dir())
+        if any((child / expected_name).exists() for child in children):
+            yield None, lvl1
+            continue
+        nested = [
+            child
+            for child in children
+            if any((g / expected_name).exists() for g in child.iterdir() if g.is_dir())
+        ]
+        if not nested:
+            yield None, lvl1
+            continue
+        try:
+            body_part = normalize_body_part(lvl1.name)
+        except ValueError:
+            body_part = lvl1.name.strip().lower()
+        for ds_dir in nested:
+            yield body_part, ds_dir
 
 
 def discover_subjects(
@@ -42,7 +74,10 @@ def discover_subjects(
     modality: ModalityCode,
     datasets: Sequence[str] | None = None,
 ) -> list[SubjectArtifact]:
-    """Scan `preprocessed_root/<modality>/<dataset>/<subject_id>/` and return valid subject records.
+    """Scan `preprocessed_root/<modality>/.../<subject_id>/` and return valid subject records.
+
+    Handles both the flat `<modality>/<dataset>/<subject_id>/` layout and the anatomy-partitioned
+    `im/<body_part>/<dataset>/<subject_id>/` layout written by the Tier-2 preprocessing scripts.
 
     Args:
         preprocessed_root: Path to `data/preprocessed`.
@@ -60,7 +95,7 @@ def discover_subjects(
     records: list[SubjectArtifact] = []
     allowed = set(datasets) if datasets is not None else None
 
-    for ds_dir in sorted(p for p in mod_dir.iterdir() if p.is_dir()):
+    for body_part, ds_dir in _iter_cohort_dirs(mod_dir, expected_name):
         if allowed is not None and ds_dir.name not in allowed:
             continue
         for subj_dir in sorted(p for p in ds_dir.iterdir() if p.is_dir()):
@@ -72,8 +107,10 @@ def discover_subjects(
                         dataset_name=ds_dir.name,
                         subject_id=subj_dir.name,
                         artifact_path=art,
+                        body_part=body_part,
                     )
                 )
+    records.sort(key=lambda r: (r.dataset_name, r.subject_id, r.body_part or ""))
     return records
 
 
