@@ -311,6 +311,17 @@ def peek_source_samples(src: VcfStreamSource) -> list[str]:
     return []
 
 
+_SEQUENCE_ALLELE_RE = re.compile(r"^[ACGTN]+$")
+
+
+def _is_valid_alt_allele(ref: str, alt: str, snps_only: bool) -> bool:
+    if not alt or _SEQUENCE_ALLELE_RE.match(alt) is None:
+        return False
+    if snps_only and (len(ref) != 1 or len(alt) != 1):
+        return False
+    return True
+
+
 def _parse_gt_alt_dosages(gt_str: str, n_alts: int) -> list[tuple[int, int]]:
     gt_core = gt_str.split(":", 1)[0]
     if not gt_core or "." in gt_core:
@@ -380,35 +391,42 @@ def stream_vcf_nonref_calls(
                 if chrom_id is None:
                     continue
                 ref = str(var.REF).upper()
-                alts = [str(a).upper() for a in var.ALT if a and not str(a).startswith("<")]
-                if not alts:
+                raw_var_alts = [str(a).upper() if a else "" for a in (var.ALT or ())]
+                valid_alt_indices = [
+                    idx for idx, a in enumerate(raw_var_alts, start=1)
+                    if _is_valid_alt_allele(ref, a, snps_only)
+                ]
+                if not valid_alt_indices:
+                    if max_variants is not None and scanned >= max_variants:
+                        break
+                    continue
+                if var.num_het == 0 and var.num_hom_alt == 0:
+                    if max_variants is not None and scanned >= max_variants:
+                        break
                     continue
 
-                if len(alts) == 1:
-                    alt = alts[0]
-                    if not (snps_only and (len(ref) != 1 or len(alt) != 1)):
-                        carriers: list[tuple[int, int]] = []
-                        for s_idx, gt in zip(sample_idx_list, var.genotypes):
-                            dos = (1 if gt[0] == 1 else 0) + (1 if (len(gt) > 1 and gt[1] == 1) else 0)
-                            if dos > 0:
-                                carriers.append((s_idx, min(2, dos)))
-                        if carriers:
-                            emitted_sites += 1
-                            yield chrom_id, int(var.POS), ref, alt, carriers
+                if len(raw_var_alts) == 1:
+                    alt = raw_var_alts[0]
+                    carriers: list[tuple[int, int]] = []
+                    for s_idx, gt in zip(sample_idx_list, var.genotypes):
+                        dos = (1 if gt[0] == 1 else 0) + (1 if (len(gt) > 1 and gt[1] == 1) else 0)
+                        if dos > 0:
+                            carriers.append((s_idx, min(2, dos)))
+                    if carriers:
+                        emitted_sites += 1
+                        yield chrom_id, int(var.POS), ref, alt, carriers
                 else:
+                    valid_set = set(valid_alt_indices)
                     per_alt: dict[int, dict[int, int]] = defaultdict(dict)
                     for s_idx, gt in zip(sample_idx_list, var.genotypes):
                         alleles_to_check = (gt[0], gt[1]) if len(gt) > 1 else (gt[0],)
                         for allele_idx in alleles_to_check:
-                            if 1 <= allele_idx <= len(alts):
+                            if allele_idx in valid_set:
                                 d_map = per_alt[allele_idx]
                                 d_map[s_idx] = min(2, d_map.get(s_idx, 0) + 1)
-                    for alt_idx, d_map in per_alt.items():
-                        alt = alts[alt_idx - 1]
-                        if snps_only and (len(ref) != 1 or len(alt) != 1):
-                            continue
+                    for alt_idx in sorted(per_alt):
                         emitted_sites += 1
-                        yield chrom_id, int(var.POS), ref, alt, list(d_map.items())
+                        yield chrom_id, int(var.POS), ref, raw_var_alts[alt_idx - 1], list(per_alt[alt_idx].items())
 
                 if max_variants is not None and scanned >= max_variants:
                     break
@@ -473,12 +491,13 @@ def stream_vcf_nonref_calls(
 
             pos = int(fixed_cols[1])
             ref = fixed_cols[3].upper()
-            raw_alts = [a.upper() for a in fixed_cols[4].split(",") if a and not a.startswith("<")]
-            if not raw_alts:
-                continue
-
+            raw_alts = [a.upper() for a in fixed_cols[4].split(",")]
             n_alts = len(raw_alts)
-            if n_alts == 1 and snps_only and (len(ref) != 1 or len(raw_alts[0]) != 1):
+            valid_alt_indices = [
+                idx for idx, a in enumerate(raw_alts, start=1)
+                if _is_valid_alt_allele(ref, a, snps_only)
+            ]
+            if not valid_alt_indices:
                 if max_variants is not None and scanned >= max_variants:
                     break
                 continue
@@ -499,6 +518,7 @@ def stream_vcf_nonref_calls(
                     emitted_sites += 1
                     yield chrom_id, pos, ref, alt, carriers
             else:
+                valid_set = set(valid_alt_indices)
                 per_alt_carriers: dict[int, list[tuple[int, int]]] = defaultdict(list)
                 for col_i, s_idx in col_indices:
                     if col_i >= len(parts):
@@ -507,13 +527,11 @@ def stream_vcf_nonref_calls(
                     if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:")) or gt_f == "0":
                         continue
                     for alt_idx, dos in _parse_gt_alt_dosages(gt_f, n_alts):
-                        per_alt_carriers[alt_idx].append((s_idx, min(2, dos)))
-                for alt_idx, carrier_list in per_alt_carriers.items():
-                    alt = raw_alts[alt_idx - 1]
-                    if snps_only and (len(ref) != 1 or len(alt) != 1):
-                        continue
+                        if alt_idx in valid_set:
+                            per_alt_carriers[alt_idx].append((s_idx, min(2, dos)))
+                for alt_idx in sorted(per_alt_carriers):
                     emitted_sites += 1
-                    yield chrom_id, pos, ref, alt, carrier_list
+                    yield chrom_id, pos, ref, raw_alts[alt_idx - 1], per_alt_carriers[alt_idx]
 
             if max_variants is not None and scanned >= max_variants:
                 break
@@ -709,7 +727,7 @@ def run_genomics_preprocess(
 
     cached_panel_samples: dict[str, list[str]] = {}
     for src in primary_sources:
-        panel_prefix = re.sub(r"\.chr[0-9XYM]+\.vcf.*$", "", src.outer_path.name)
+        panel_prefix = re.sub(r"\.chr(?:[0-9]{1,2}|X|Y|MT|M)\b.*\.vcf(?:\.gz|\.bgz)?$", "", src.outer_path.name, flags=re.IGNORECASE)
         if panel_prefix != src.outer_path.name and panel_prefix in cached_panel_samples:
             raw_samples = cached_panel_samples[panel_prefix]
         else:
