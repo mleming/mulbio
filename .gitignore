@@ -160,3 +160,6 @@ cookies.txt
 *.xz
 *.zst
 *.7z
+
+# Temporary scripts directory
+tempscripts/
