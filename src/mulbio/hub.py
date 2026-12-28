@@ -22,6 +22,10 @@ ModelID = Literal[
     "mulbio-ehr-jepa-base",
     "mulbio-shared-latent-v1",
     "mulbio-survival-head-v1",
+    "mulbio-imaging-decoder-v1",
+    "mulbio-ehr-tab-decoder-v1",
+    "mulbio-ehr-txt-decoder-v1",
+    "mulbio-genomic-decoder-v1",
 ]
 
 
@@ -39,7 +43,10 @@ class PretrainedSpec:
     """
 
     repo_id: str
-    modality: Literal["genomics", "imaging", "ehr", "latent_space", "survival_head"]
+    modality: Literal[
+        "genomics", "imaging", "ehr", "latent_space", "survival_head",
+        "imaging_decoder", "tabular_decoder", "text_decoder", "genomic_decoder",
+    ]
     embed_dim: int = 256
     shared_dim: int = 256
     filename: str = "model.safetensors"
@@ -82,6 +89,27 @@ MODEL_REGISTRY: dict[ModelID, PretrainedSpec] = {
         shared_dim=256,
         training_datasets=("MIMIC-IV", "OASIS-3"),
     ),
+    # Conditioned decoders: without these, nothing can be synthesised from Z.
+    "mulbio-imaging-decoder-v1": PretrainedSpec(
+        repo_id="mulbio/imaging-decoder-v1",
+        modality="imaging_decoder",
+        training_datasets=("OASIS-3", "ADNI", "ABIDE I & II"),
+    ),
+    "mulbio-ehr-tab-decoder-v1": PretrainedSpec(
+        repo_id="mulbio/ehr-tab-decoder-v1",
+        modality="tabular_decoder",
+        training_datasets=("MIMIC-IV", "eICU-CRD"),
+    ),
+    "mulbio-ehr-txt-decoder-v1": PretrainedSpec(
+        repo_id="mulbio/ehr-txt-decoder-v1",
+        modality="text_decoder",
+        training_datasets=("MIMIC-IV-Note",),
+    ),
+    "mulbio-genomic-decoder-v1": PretrainedSpec(
+        repo_id="mulbio/genomic-decoder-v1",
+        modality="genomic_decoder",
+        training_datasets=("1000 Genomes 30x High-Coverage GRCh38",),
+    ),
 }
 
 
@@ -116,6 +144,11 @@ def instantiate_architecture(model_id: ModelID) -> nn.Module:
         return ImagingJEPA(embed_dim=spec.embed_dim)
     if spec.modality == "ehr":
         return EHRJEPA(embed_dim=spec.embed_dim)
+    if spec.modality.endswith("_decoder"):
+        raise ValueError(
+            f"'{model_id}' is a conditioned decoder; build it through "
+            "`mulbio.pipeline.load_models(decoders=...)`, which knows its output shape."
+        )
     if spec.modality == "latent_space":
         return SharedLatentSpace(
             genomic_dim=spec.embed_dim,

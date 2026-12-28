@@ -6,8 +6,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from mulbio.api import main as run_api_cli
 from mulbio.hub import MODEL_REGISTRY, ModelID, download_weights
+from mulbio.runner import main as run_inference_cli
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser(
         "run",
         add_help=False,
-        help="Run longitudinal rollouts or synthesis (`mulbio run --help`).",
+        help="Generate, encode or translate modalities (`mulbio run --help`).",
     )
     run_p.add_argument("api_args", nargs=argparse.REMAINDER)
     return parser
@@ -60,17 +60,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         POSIX exit code (`0` on success).
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if raw_argv and raw_argv[0] in {"--input", "--out-age", "--context-file", "--demo", "--demographics", "--tab", "--genomics", "--extra"}:
-        return run_api_cli(raw_argv)
+
+    # `mulbio run ...` forwards everything after `run` untouched. argparse's REMAINDER
+    # does not shield `--help` from the top-level parser, so the split happens here.
+    if raw_argv and raw_argv[0] == "run":
+        forwarded = raw_argv[1:]
+        if forwarded and forwarded[0] == "--":
+            forwarded = forwarded[1:]
+        return run_inference_cli(forwarded)
+
+    # Any leading inference flag means the user skipped the subcommand entirely.
+    if raw_argv and raw_argv[0].startswith("-") and raw_argv[0] not in {"-h", "--help"}:
+        return run_inference_cli(raw_argv)
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
 
     if args.command == "list":
-        print("Available MulBio Models on Hugging Face Hub:")
-        for reg_id, spec in MODEL_REGISTRY.items():
-            cohorts = ", ".join(spec.training_datasets)
-            print(f"  - {reg_id:<26} -> hf://{spec.repo_id} [{spec.modality}] (Trained on: {cohorts})")
+        encoders = {k: v for k, v in MODEL_REGISTRY.items() if not v.modality.endswith("_decoder")}
+        decoders = {k: v for k, v in MODEL_REGISTRY.items() if v.modality.endswith("_decoder")}
+        for title, group in (("Encoders & heads", encoders), ("Conditioned decoders", decoders)):
+            print(f"\n{title}:")
+            for reg_id, spec in group.items():
+                cohorts = ", ".join(spec.training_datasets) or "—"
+                print(f"  {reg_id:<28} hf://{spec.repo_id:<28} [{spec.modality}]")
+                print(f"  {'':<28} trained on: {cohorts}")
+        print("\nDownload one:  mulbio download --model <id> [--cache-dir DIR]")
+        print("Run inference: mulbio --help")
         return 0
 
     if args.command == "download":
@@ -87,7 +103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         forwarded = list(args.api_args)
         if forwarded and forwarded[0] == "--":
             forwarded = forwarded[1:]
-        return run_api_cli(forwarded)
+        return run_inference_cli(forwarded)
 
     return 1
 

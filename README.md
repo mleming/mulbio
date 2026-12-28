@@ -282,7 +282,35 @@ mulbio list
 mulbio download --model mulbio-genomic-jepa-base
 ```
 
-Or load them directly:
+`mulbio download` caches into the standard Hugging Face cache (override with `--cache-dir`),
+and `mulbio` resolves weights at run time — local `--weights DIR` first, then the Hub.
+
+### Running inference
+
+```bash
+# generate: sample a latent, roll it to a target age, decode a volume
+mulbio --seed 42 --out-age 5 --image -o brain.nii.gz
+
+# cross-modal: encode a genome, project into Z, decode another modality
+mulbio --genomics sample.vcf.gz --image --out-age 60 -o brain.nii.gz
+mulbio --genomics sample.vcf.gz --ehr-tab -o labs.json
+
+# age an existing scan, or export the shared latent itself
+mulbio --input scan.nii.gz --age 40 --out-age 55 -o aged.nii.gz
+mulbio --genomics sample.vcf.gz --latent -o z.pt
+```
+
+Inputs are read directly: VCF (plain or bgzipped), Tier-3 `.pt`, sparse `.npz`, or a
+positions/dosages table for genomics; NIfTI, `.npy` or `.pt` for imaging.
+
+> [!IMPORTANT]
+> Components without pretrained weights are **refused by default**. A volume decoded from
+> randomly initialised weights is a file shaped exactly like a real result that carries no
+> information. `--allow-untrained` proceeds anyway, and then every output is labelled: the
+> NIfTI header carries `UNTRAINED-WEIGHTS`, and the sidecar `.meta.json` records
+> `is_real_prediction: false` alongside which components were real.
+
+Or load models directly in Python:
 
 ```python
 from mulbio import load_pretrained
