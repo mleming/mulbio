@@ -2,38 +2,40 @@
 mulbio/data/dataset.py
 
 Longitudinal multimodal PyTorch Datasets for Tier-3 `.pt` tensors:
-    data/<dataset>/3_tensor/<subject_id>/<modality>/*.pt
+    datasets/<dataset>/3_tensor/<subject_id>/<modality>/*.pt
+    datasets/<dataset>/3_tensor/<subject_id>/im/<body_part>/*.pt
 
-Supports three interchangeable indexing backends via `index_source`:
-  - "auto"    : tries manifest.parquet -> manifest.csv -> live directory scan
-  - "parquet" : requires manifest.parquet (and pandas + pyarrow/fastparquet)
-  - "csv"     : reads manifest.csv via stdlib `csv` (no pandas needed)
-  - "scan"    : walks 3_tensor/<subject_id>/<modality>/*.pt directly on init
+Supports both single-cohort (`dataset="oasis"`) and multi-cohort pooled training
+(`dataset=["adni", "oasis", "abide", "openneuro"]` or `"adni+oasis+abide+openneuro"`),
+with interchangeable indexing backends (`"auto"`, `"parquet"`, `"csv"`, `"scan"`).
 """
 from __future__ import annotations
 
-import csv, random
-from dataclasses import dataclass
+from collections import Counter
+import contextlib as _contextlib
+import csv
+from dataclasses import dataclass, replace
+import json
+import os as _os
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal, Sequence
+from pathlib import Path as _Path
+import random
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 import torch
 from torch.utils.data import Dataset
 
+from mulbio.data.imaging import CANONICAL_BODY_PARTS, DEFAULT_IMAGING_BODY_PART, extract_im_body_part
 from mulbio.data.utils import (
     SPAN_PREFIX_RE,
     TEMPORAL_PREFIX_RE,
     VALID_MODALITIES,
     compute_days_from_t0,
+    format_dataset_label,
     get_tier_dir,
+    parse_dataset_list,
     read_subject_timeline,
 )
-
-
-import contextlib as _contextlib
-import os as _os
-from pathlib import Path as _Path
-from mulbio.data.imaging import CANONICAL_BODY_PARTS, DEFAULT_IMAGING_BODY_PART, extract_im_body_part
 
 
 def _iter_files_recursive(root_dir: _Path) -> list[_Path]:
@@ -101,7 +103,7 @@ class TensorEventRecord:
                     ap = cand
             if ap.parent.parent.name == "im":
                 bp = ap.parent.name
-                rp_parts = [x for x in str(self.rel_path).replace("\\", "/").split("/") if x]
+                rp_parts = [x for x in str(self.rel_path).replace("\\\\", "/").split("/") if x]
                 if len(rp_parts) == 2 and rp_parts[0] == "im":
                     object.__setattr__(self, "rel_path", f"im/{bp}/{ap.name}")
                 elif len(rp_parts) == 3 and rp_parts[1] == "im":
@@ -128,7 +130,7 @@ def _load_records_from_parquet(tier_root: Path, dataset: str) -> list[TensorEven
     if not parquet_path.is_file():
         raise FileNotFoundError(f"Parquet manifest not found: {parquet_path}")
 
-    import pandas as pd  # Optional dependency; only imported if parquet is used
+    import pandas as pd
 
     df = pd.read_parquet(parquet_path)
     records: list[TensorEventRecord] = []
@@ -184,8 +186,21 @@ def _load_records_from_csv(tier_root: Path, dataset: str) -> list[TensorEventRec
     return records
 
 
+def _read_local_or_tier_timeline(dataset: str, sid: str, subj_dir: Path | None = None) -> dict[str, Any]:
+    if subj_dir is not None:
+        local_tl = subj_dir / "subject_timeline.json"
+        if local_tl.is_file():
+            try:
+                data = json.loads(local_tl.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return read_subject_timeline(dataset, "3_tensor", sid) or {}
+
+
 def _scan_records_from_dirs(tier_root: Path, dataset: str) -> list[TensorEventRecord]:
-    """Walk `3_tensor/<subject_id>/<modality>/*.pt` directly with zero manifest files."""
+    """Walk `3_tensor/<subject_id>/<modality>/**/*.pt` directly with zero manifest files."""
     records: list[TensorEventRecord] = []
     if not tier_root.is_dir():
         return records
@@ -194,7 +209,7 @@ def _scan_records_from_dirs(tier_root: Path, dataset: str) -> list[TensorEventRe
         if not subj_dir.is_dir() or subj_dir.name.startswith("."):
             continue
         sid = subj_dir.name
-        tl = read_subject_timeline(dataset, "3_tensor", sid) or {}
+        tl = _read_local_or_tier_timeline(dataset, sid, subj_dir)
         t0_iso = tl.get("t0_iso") if isinstance(tl.get("t0_iso"), str) else None
 
         for mod in sorted(VALID_MODALITIES):
@@ -241,39 +256,107 @@ def _scan_records_from_dirs(tier_root: Path, dataset: str) -> list[TensorEventRe
     return records
 
 
-def resolve_tensor_records(
-    dataset: str,
-    tier_root: Path | None = None,
-    index_source: IndexSource = "auto",
-) -> tuple[list[TensorEventRecord], str]:
-    """
-    Load Tier-3 tensor index records using the requested backend, returning
-    `(records, resolved_backend_name)`.
-    """
-    root = tier_root.resolve() if tier_root is not None else get_tier_dir(dataset, "3_tensor")
+def _resolve_single_cohort_tier_root(
+    cohort: str,
+    tier_root: Path | Mapping[str, Path] | None,
+    is_multi: bool,
+) -> Path:
+    if isinstance(tier_root, Mapping):
+        if cohort in tier_root:
+            return Path(tier_root[cohort]).resolve()
+        return get_tier_dir(cohort, "3_tensor").resolve()
+    if isinstance(tier_root, Path):
+        tr = tier_root.resolve()
+        if not is_multi:
+            return tr
+        if (tr / cohort / "3_tensor").is_dir():
+            return (tr / cohort / "3_tensor").resolve()
+        if (tr / cohort).is_dir():
+            return (tr / cohort).resolve()
+        if tr.name == "3_tensor" and len(tr.parents) >= 2:
+            return (tr.parents[1] / cohort / "3_tensor").resolve()
+        return (tr / cohort).resolve()
+    return get_tier_dir(cohort, "3_tensor").resolve()
 
+
+def _resolve_single_cohort_records(
+    cohort: str,
+    root: Path,
+    index_source: IndexSource,
+) -> tuple[list[TensorEventRecord], str]:
     if index_source == "parquet":
-        return _load_records_from_parquet(root, dataset), "parquet"
+        return _load_records_from_parquet(root, cohort), "parquet"
     if index_source == "csv":
-        return _load_records_from_csv(root, dataset), "csv"
+        return _load_records_from_csv(root, cohort), "csv"
     if index_source == "scan":
-        return _scan_records_from_dirs(root, dataset), "scan"
+        return _scan_records_from_dirs(root, cohort), "scan"
     if index_source != "auto":
         raise ValueError(f"Invalid index_source={index_source!r}; expected auto/parquet/csv/scan.")
 
-    # Auto mode: try parquet -> csv -> live directory scan
     parquet_path = root / "manifest.parquet"
     if parquet_path.is_file():
         try:
-            return _load_records_from_parquet(root, dataset), "parquet"
+            return _load_records_from_parquet(root, cohort), "parquet"
         except ImportError:
-            pass  # pandas/pyarrow unavailable; gracefully try csv or directory scan
+            pass
 
     csv_path = root / "manifest.csv"
     if csv_path.is_file():
-        return _load_records_from_csv(root, dataset), "csv"
+        return _load_records_from_csv(root, cohort), "csv"
 
-    return _scan_records_from_dirs(root, dataset), "scan"
+    return _scan_records_from_dirs(root, cohort), "scan"
+
+
+def resolve_tensor_records(
+    dataset: str | Sequence[str],
+    tier_root: Path | Mapping[str, Path] | None = None,
+    index_source: IndexSource = "auto",
+) -> tuple[list[TensorEventRecord], str]:
+    """
+    Load Tier-3 tensor index records for one cohort or a multi-cohort pool,
+    returning `(records, resolved_backend_name)`. When pooling >= 2 cohorts,
+    `record.subject_id` is namespaced as `<cohort>:<subject_id>`.
+    """
+    cohorts = parse_dataset_list(dataset)
+    if len(cohorts) == 1:
+        c = cohorts[0]
+        root = _resolve_single_cohort_tier_root(c, tier_root, is_multi=False)
+        return _resolve_single_cohort_records(c, root, index_source)
+
+    pooled_records: list[TensorEventRecord] = []
+    backends: list[str] = []
+    for c in cohorts:
+        c_root = _resolve_single_cohort_tier_root(c, tier_root, is_multi=True)
+        if not c_root.is_dir() and index_source in ("auto", "scan"):
+            continue
+        c_recs, b_name = _resolve_single_cohort_records(c, c_root, index_source)
+        if c_recs:
+            backends.append(b_name)
+        prefix = f"{c}:"
+        for rec in c_recs:
+            ns_sid = rec.subject_id if rec.subject_id.startswith(prefix) else f"{prefix}{rec.subject_id}"
+            pooled_records.append(replace(rec, dataset=c, subject_id=ns_sid))
+
+    resolved_backend = "+".join(dict.fromkeys(backends)) if backends else "scan"
+    return pooled_records, resolved_backend
+
+
+def _subject_matches_whitelist(rec: TensorEventRecord, allowed_sids: set[str], has_prefixed: bool) -> bool:
+    if rec.subject_id in allowed_sids:
+        return True
+    raw_sid = rec.subject_id.split(":", 1)[1] if ":" in rec.subject_id else rec.subject_id
+    if f"{rec.dataset}:{raw_sid}" in allowed_sids:
+        return True
+    if not has_prefixed and raw_sid in allowed_sids:
+        return True
+    return False
+
+
+def _find_subject_dir_from_record(rec: TensorEventRecord) -> Path | None:
+    p = rec.abs_path.parent
+    if p.parent.name == "im":
+        return p.parent.parent
+    return p.parent
 
 
 # ---------------------------------------------------------------------------
@@ -282,14 +365,14 @@ def resolve_tensor_records(
 
 class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
     """
-    Subject-level longitudinal Dataset. Each item corresponds to one `subject_id`
-    and loads their chronologically sorted `.pt` events across requested modalities.
+    Subject-level longitudinal Dataset supporting single or pooled cohorts.
+    Each item corresponds to one `subject_id` and loads chronologically sorted `.pt` events.
     """
 
     def __init__(
         self,
-        dataset: str,
-        tier_root: Path | None = None,
+        dataset: str | Sequence[str],
+        tier_root: Path | Mapping[str, Path] | None = None,
         index_source: IndexSource = "auto",
         modalities: Iterable[str] | None = None,
         subject_ids: Iterable[str] | None = None,
@@ -297,21 +380,36 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         max_events_per_subject: int | None = None,
         weights_only: bool = True,
         transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        _preloaded_events: dict[str, list[TensorEventRecord]] | None = None,
+        _resolved_source: str | None = None,
     ) -> None:
-        self.dataset = dataset
-        self.tier_root = (
-            tier_root.resolve() if tier_root is not None else get_tier_dir(dataset, "3_tensor")
-        )
+        self.cohorts = parse_dataset_list(dataset)
+        self.is_multi_cohort = len(self.cohorts) > 1
+        self.dataset = format_dataset_label(self.cohorts)
+        if isinstance(tier_root, Path):
+            self.tier_root = tier_root.resolve()
+        elif self.is_multi_cohort:
+            self.tier_root = get_tier_dir(self.cohorts[0], "3_tensor").parents[1]
+        else:
+            self.tier_root = get_tier_dir(self.cohorts[0], "3_tensor")
+
         self.max_events_per_subject = max_events_per_subject
         self.weights_only = weights_only
         self.transform = transform
 
+        if _preloaded_events is not None:
+            self.resolved_index_source = _resolved_source or "scan"
+            self.subjects = sorted(_preloaded_events.keys())
+            self.subject_events = {sid: list(_preloaded_events[sid]) for sid in self.subjects}
+            return
+
         allowed_mods = set(modalities) if modalities is not None else set(VALID_MODALITIES)
         allowed_sids = {str(s) for s in subject_ids} if subject_ids is not None else None
+        has_prefixed = bool(allowed_sids and any(":" in s for s in allowed_sids))
 
         all_records, self.resolved_index_source = resolve_tensor_records(
-            dataset=dataset,
-            tier_root=self.tier_root,
+            dataset=self.cohorts if self.is_multi_cohort else self.cohorts[0],
+            tier_root=tier_root,
             index_source=index_source,
         )
 
@@ -319,7 +417,7 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         for rec in all_records:
             if not _matches_modality_filter(rec.modality, rec.rel_path, allowed_mods):
                 continue
-            if allowed_sids is not None and rec.subject_id not in allowed_sids:
+            if allowed_sids is not None and not _subject_matches_whitelist(rec, allowed_sids, has_prefixed):
                 continue
             by_subject.setdefault(rec.subject_id, []).append(rec)
 
@@ -337,6 +435,11 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
             self.subjects.append(sid)
             self.subject_events[sid] = events
 
+    @property
+    def cohort_subject_counts(self) -> dict[str, int]:
+        counts = Counter(recs[0].dataset for recs in self.subject_events.values() if recs)
+        return dict(sorted(counts.items()))
+
     def __len__(self) -> int:
         return len(self.subjects)
 
@@ -348,7 +451,6 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
                 static_recs = [r for r in records if r.is_static]
                 dyn_recs = [r for r in records if not r.is_static]
                 quota = max(0, self.max_events_per_subject - len(static_recs))
-                # Group by visit day so one baseline multi-echo burst doesn't crowd out later years
                 by_day: dict[float, list[TensorEventRecord]] = {}
                 for r in dyn_recs:
                     by_day.setdefault(round(r.days_from_t0, 2), []).append(r)
@@ -357,6 +459,7 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
                 records = static_recs + sampled_dyn
             else:
                 records = records[: self.max_events_per_subject]
+
         loaded_events: list[dict[str, Any]] = []
         for rec in records:
             payload = torch.load(rec.abs_path, map_location="cpu", weights_only=self.weights_only)
@@ -368,6 +471,7 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
             loaded_events.append(
                 {
                     "modality": rec.modality,
+                    "body_part": rec.body_part,
                     "is_static": rec.is_static,
                     "acq_date_iso": rec.acq_date_iso,
                     "days_from_t0": days_tensor,
@@ -376,9 +480,13 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
                 }
             )
 
-        timeline = read_subject_timeline(self.dataset, "3_tensor", sid) or {}
+        rec_dataset = records[0].dataset if records else self.cohorts[0]
+        raw_sid = sid.split(":", 1)[1] if (self.is_multi_cohort and ":" in sid) else sid
+        subj_dir = _find_subject_dir_from_record(records[0]) if records else None
+        timeline = _read_local_or_tier_timeline(rec_dataset, raw_sid, subj_dir)
+
         sample: dict[str, Any] = {
-            "dataset": self.dataset,
+            "dataset": rec_dataset,
             "subject_id": sid,
             "t0_iso": timeline.get("t0_iso") or (records[0].t0_iso if records else None),
             "static_covariates": timeline.get("static_covariates", {}),
@@ -392,15 +500,15 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
 
 class LongitudinalPairDataset(Dataset[dict[str, Any]]):
     """
-    Temporal pair Dataset for JEPA world-model training: yields `(context_event,
-    target_event, delta_days)` pairs within the same subject satisfying
+    Temporal pair Dataset for JEPA world-model training across one or multiple cohorts:
+    yields intra-subject `(context_event, target_event, delta_days)` pairs satisfying
     `min_delta_days <= (t_target - t_context) <= max_delta_days`.
     """
 
     def __init__(
         self,
-        dataset: str,
-        tier_root: Path | None = None,
+        dataset: str | Sequence[str],
+        tier_root: Path | Mapping[str, Path] | None = None,
         index_source: IndexSource = "auto",
         context_modalities: Sequence[str] = ("im", "ehr_txt", "ehr_tab"),
         target_modalities: Sequence[str] = ("im", "ehr_txt", "ehr_tab"),
@@ -410,26 +518,32 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
         allow_same_event: bool = False,
         weights_only: bool = True,
     ) -> None:
-        self.dataset = dataset
-        self.tier_root = (
-            tier_root.resolve() if tier_root is not None else get_tier_dir(dataset, "3_tensor")
-        )
+        self.cohorts = parse_dataset_list(dataset)
+        self.is_multi_cohort = len(self.cohorts) > 1
+        self.dataset = format_dataset_label(self.cohorts)
+        if isinstance(tier_root, Path):
+            self.tier_root = tier_root.resolve()
+        elif self.is_multi_cohort:
+            self.tier_root = get_tier_dir(self.cohorts[0], "3_tensor").parents[1]
+        else:
+            self.tier_root = get_tier_dir(self.cohorts[0], "3_tensor")
         self.weights_only = weights_only
 
         ctx_mods = set(context_modalities)
         tgt_mods = set(target_modalities)
         allowed_sids = {str(s) for s in subject_ids} if subject_ids is not None else None
+        has_prefixed = bool(allowed_sids and any(":" in s for s in allowed_sids))
 
         all_records, self.resolved_index_source = resolve_tensor_records(
-            dataset=dataset,
-            tier_root=self.tier_root,
+            dataset=self.cohorts if self.is_multi_cohort else self.cohorts[0],
+            tier_root=tier_root,
             index_source=index_source,
         )
 
         by_subject: dict[str, list[TensorEventRecord]] = {}
         static_by_subject: dict[str, list[TensorEventRecord]] = {}
         for rec in all_records:
-            if allowed_sids is not None and rec.subject_id not in allowed_sids:
+            if allowed_sids is not None and not _subject_matches_whitelist(rec, allowed_sids, has_prefixed):
                 continue
             if rec.is_static:
                 static_by_subject.setdefault(rec.subject_id, []).append(rec)
@@ -468,7 +582,7 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
             )
 
         return {
-            "dataset": self.dataset,
+            "dataset": ctx_rec.dataset,
             "subject_id": ctx_rec.subject_id,
             "context_modality": ctx_rec.modality,
             "target_modality": tgt_rec.modality,
@@ -480,36 +594,38 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
             "static": static_payloads,
         }
 
+
 class VisitViewDataset(Dataset[dict[str, Any]]):
     """
-    Groups dynamic subject records per `(subject_id, modality)` into visit windows
-    (`visit_window_days`) so each clinical timepoint has uniform marginal weight:
-      - If a visit bucket has >= 2 observations, draws two distinct files ("good view").
-      - If a visit bucket has 1 observation, returns that file twice so the model draws
-        two independently trimmed/masked sub-views ("bad-view fallback").
+    Groups dynamic subject records per `(subject_id, modality, body_part)` into visit windows
+    (`visit_window_days`). Supports three `sample_unit` modes:
+      - `"visit"`   : uniform marginal weight per clinical visit bucket.
+      - `"subject"` : uniform marginal weight per subject (balances dense vs. sparse longitudinal subjects).
+      - `"cohort"`  : during training, draws uniformly across active cohorts first, then subjects -> visits
+                      (prevents large cohorts from drowning out smaller cohorts in multi-cohort pools).
     """
 
     def __init__(
         self,
-        dataset: str,
+        dataset: str | Sequence[str],
         subject_events: dict[str, list[TensorEventRecord]],
         *,
         visit_window_days: float = 7.0,
-        sample_unit: Literal["visit", "subject"] = "visit",
+        sample_unit: Literal["visit", "subject", "cohort"] = "visit",
         is_train: bool = True,
         weights_only: bool = True,
         resolved_index_source: str = "auto",
     ) -> None:
-        self.dataset = dataset
+        self.dataset = format_dataset_label(dataset)
         self.visit_window_days = float(visit_window_days)
         self.sample_unit = sample_unit
         self.is_train = is_train
         self.weights_only = weights_only
         self.resolved_index_source = resolved_index_source
 
-        # List of (subject_id, modality, anchor_day, tuple[TensorEventRecord, ...])
         self.visit_buckets: list[tuple[str, str, float, tuple[TensorEventRecord, ...]]] = []
         self.buckets_by_subject: dict[str, list[int]] = {}
+        self.subjects_by_cohort: dict[str, list[str]] = {}
 
         for sid in sorted(subject_events):
             by_mod: dict[tuple[str, str | None], list[TensorEventRecord]] = {}
@@ -517,7 +633,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
                 if not rec.is_static:
                     by_mod.setdefault((rec.modality, rec.body_part), []).append(rec)
 
-            for mod_key in sorted(by_mod, key=lambda k: (k[0], k[1] or '')):
+            for mod_key in sorted(by_mod, key=lambda k: (k[0], k[1] or "")):
                 mod = mod_key[0]
                 evs = sorted(by_mod[mod_key], key=lambda r: (r.days_from_t0, r.rel_path))
                 cur_bucket: list[TensorEventRecord] = []
@@ -539,7 +655,12 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
                     self.visit_buckets.append((sid, mod, anchor_day, tuple(cur_bucket)))
                     self.buckets_by_subject.setdefault(sid, []).append(b_idx)
 
+            if sid in self.buckets_by_subject and subject_events[sid]:
+                c_name = subject_events[sid][0].dataset
+                self.subjects_by_cohort.setdefault(c_name, []).append(sid)
+
         self.subjects = sorted(self.buckets_by_subject)
+        self.active_cohorts = sorted(self.subjects_by_cohort)
         self.num_good_view_visits = sum(1 for _, _, _, recs in self.visit_buckets if len(recs) >= 2)
         total_v = len(self.visit_buckets)
         self.good_view_fraction = (self.num_good_view_visits / total_v) if total_v > 0 else 0.0
@@ -550,7 +671,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         subj_ds: LongitudinalSubjectDataset,
         *,
         visit_window_days: float = 7.0,
-        sample_unit: Literal["visit", "subject"] = "visit",
+        sample_unit: Literal["visit", "subject", "cohort"] = "visit",
         is_train: bool = True,
     ) -> "VisitViewDataset":
         filtered = {sid: subj_ds.subject_events[sid] for sid in subj_ds.subjects}
@@ -565,10 +686,16 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         )
 
     def __len__(self) -> int:
-        return len(self.subjects) if self.sample_unit == "subject" else len(self.visit_buckets)
+        if self.sample_unit in ("subject", "cohort"):
+            return len(self.subjects)
+        return len(self.visit_buckets)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        if self.sample_unit == "subject":
+        if self.sample_unit == "cohort" and self.is_train and self.active_cohorts:
+            chosen_cohort = random.choice(self.active_cohorts)
+            sid = random.choice(self.subjects_by_cohort[chosen_cohort])
+            b_idx = random.choice(self.buckets_by_subject[sid])
+        elif self.sample_unit in ("subject", "cohort"):
             sid = self.subjects[idx]
             cand_indices = self.buckets_by_subject[sid]
             b_idx = random.choice(cand_indices) if self.is_train else cand_indices[0]
@@ -591,7 +718,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
             payload2 = payload1
 
         return {
-            "dataset": self.dataset,
+            "dataset": recs[0].dataset if recs else self.dataset,
             "subject_id": sid,
             "modality": mod,
             "visit_day": torch.tensor(visit_day, dtype=torch.float32),
@@ -599,5 +726,3 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
             "view1": payload1,
             "view2": payload2,
         }
-
-# _body_part_wrapped: handled natively via _matches_modality_filter

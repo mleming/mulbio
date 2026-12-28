@@ -34,6 +34,15 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+
+from mulbio.data.utils import (
+    discover_tier3_modalities as _tr_discover_tier3_modalities,
+    format_dataset_label as _tr_format_dataset_label,
+    has_tier3_tensors as _tr_has_tier3_tensors,
+    parse_dataset_list as _tr_parse_dataset_list,
+)
+
+
 try:
     from safetensors.torch import save_file as _save_safetensors  # type: ignore[import-not-found]
 

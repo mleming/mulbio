@@ -747,3 +747,77 @@ def rebase_subject_t0_if_earlier(
                 fpath.replace(fpath.parent / new_name)
 
     return candidate_t0_iso
+
+
+# --- Multi-cohort dataset specification helpers ---
+def parse_dataset_list(dataset_spec: object) -> list[str]:
+    """Normalize a single cohort name, `+`/`,`-delimited string, or list of cohorts into ordered cohort names."""
+    if isinstance(dataset_spec, str):
+        tokens = [t.strip() for part in dataset_spec.split("+") for t in part.split(",") if t.strip()]
+    elif isinstance(dataset_spec, (list, tuple, set)):
+        tokens = []
+        for item in dataset_spec:
+            tokens.extend(parse_dataset_list(item))
+    else:
+        raise ValueError(f"Unsupported dataset specification: {dataset_spec!r}")
+    deduped = list(dict.fromkeys(tokens))
+    if not deduped:
+        raise ValueError(f"Empty dataset specification: {dataset_spec!r}")
+    return deduped
+
+
+def format_dataset_label(dataset_spec: object) -> str:
+    """Format a single or multi-cohort specification as a canonical string label (e.g. `adni+oasis`)."""
+    return "+".join(parse_dataset_list(dataset_spec))
+
+
+def get_tier_dirs(dataset_spec: object, tier: str = "3_tensor") -> dict[str, Path]:
+    """Return `{cohort: Path}` mapping for all cohorts in `dataset_spec`."""
+    return {c: _orig_get_tier_dir_single(c, tier) for c in parse_dataset_list(dataset_spec)}
+
+
+def has_tier3_tensors(dataset_spec: object, tier_root: Path | None = None) -> bool:
+    """Return True if at least one `.pt` event shard exists across any cohort in `dataset_spec`."""
+    roots = [Path(tier_root)] if isinstance(tier_root, Path) else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    for r in roots:
+        if r.is_dir() and any(
+            p.is_file() and not p.name.startswith((".", ".tmp_"))
+            for p in r.glob("*/*/**/*.pt")
+        ):
+            return True
+    return False
+
+
+def discover_tier3_modalities(dataset_spec: object, tier_root: Path | None = None) -> list[str]:
+    """Discover union of `VALID_MODALITIES` directories present across `dataset_spec`."""
+    roots = [Path(tier_root)] if isinstance(tier_root, Path) else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    found: set[str] = set()
+    for r in roots:
+        if not r.is_dir():
+            continue
+        for subj_dir in r.iterdir():
+            if not subj_dir.is_dir() or subj_dir.name.startswith("."):
+                continue
+            for mod in VALID_MODALITIES:
+                if (subj_dir / mod).is_dir():
+                    found.add(mod)
+    return sorted(found)
+
+
+if "get_tier_dir" in globals() and not getattr(get_tier_dir, "_multi_cohort_wrapped", False):
+    _orig_get_tier_dir_single = get_tier_dir
+
+    def get_tier_dir(dataset: object, tier: str) -> Path:  # type: ignore[no-redef]
+        cohorts = parse_dataset_list(dataset)
+        if len(cohorts) == 1:
+            return _orig_get_tier_dir_single(cohorts[0], tier)
+        candidates = [_orig_get_tier_dir_single(c, tier) for c in cohorts]
+        for cand in candidates:
+            if cand.is_dir() and any(cand.glob("*/*/**/*.pt")):
+                return cand
+        for cand in candidates:
+            if cand.is_dir():
+                return cand
+        return candidates[0]
+
+    get_tier_dir._multi_cohort_wrapped = True  # type: ignore[attr-defined]
