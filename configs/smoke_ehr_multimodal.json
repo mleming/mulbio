@@ -1,22 +1,24 @@
 {
   "experiment_name": "mulbio_toy_smoke_ehr",
   "modality": "ehr_tab",
-  "secondary_modalities": [
-    "ehr_txt"
-  ],
-  "data_root": "datasets",
-  "cohorts": [
-    "adni",
-    "oasis"
-  ],
-  "tier": "3_tensor",
-  "max_subjects_per_cohort": 8,
-  "batch_size": 2,
-  "num_workers": 0,
-  "epochs": 2,
-  "lr": 0.001,
-  "latent_dim": 64,
+  "data": {
+    "tier3_dataset": "oasis",
+    "tier_root": "datasets/oasis/3_tensor",
+    "preprocessed_root": "datasets/preprocessed",
+    "modalities": [
+      "ehr_tab",
+      "ehr_txt"
+    ],
+    "allow_synthetic_fallback": true
+  },
+  "training": {
+    "batch_size": 2,
+    "num_workers": 0,
+    "epochs": 2,
+    "lr": 0.001
+  },
   "model": {
+    "embed_dim": 64,
     "vocab_size": 512,
     "num_heads": 4,
     "depth": 2,

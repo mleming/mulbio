@@ -1,42 +1,26 @@
 {
   "experiment_name": "mulbio_toy_smoke_im",
   "modality": "im",
-  "data_root": "datasets",
-  "cohorts": [
-    "adni",
-    "oasis",
-    "abide",
-    "openneuro"
-  ],
-  "tier": "3_tensor",
-  "max_subjects_per_cohort": 8,
-  "batch_size": 2,
-  "num_workers": 0,
-  "epochs": 2,
-  "lr": 0.001,
-  "latent_dim": 64,
-  "tensor_keys": {
-    "volume": "volume",
-    "shape": [
-      1,
-      128,
-      128,
-      128
+  "data": {
+    "tier3_dataset": "oasis",
+    "tier_root": "datasets/oasis/3_tensor",
+    "preprocessed_root": "datasets/preprocessed",
+    "modalities": [
+      "im/brain"
     ],
-    "age_key": "age_years",
-    "days_from_t0_key": "days_from_t0",
-    "metadata_keys": [
-      "affine",
-      "orig_shape",
-      "voxel_spacing_mm",
-      "acq_date_iso",
-      "body_part",
-      "modality_subtype"
-    ]
+    "body_part": "brain",
+    "allow_synthetic_fallback": true
+  },
+  "training": {
+    "batch_size": 2,
+    "num_workers": 0,
+    "epochs": 2,
+    "lr": 0.001
   },
   "model": {
     "in_channels": 1,
     "patch_size": 8,
+    "embed_dim": 64,
     "num_heads": 4,
     "depth": 2,
     "mask_ratio": 0.25,
