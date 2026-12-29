@@ -172,3 +172,37 @@ def test_metrics_are_reported_per_term() -> None:
     m = obj()(torch.randn(B, D), latents()).as_metrics()
     assert {"fusion_loss", "fusion_recon", "fusion_var", "fusion_cov"} <= set(m)
     assert all(f"fusion_recon_{mod}" in m for mod in MODS)
+
+
+# ---------------------------------------------------------- synthetic cohort loci
+# Kept here rather than in a cohort-specific file because it is the fixture that
+# feeds every control in this suite.
+
+
+def test_synthetic_variant_loci_are_shared_across_subjects() -> None:
+    """Loci belong to the cohort, not the subject.
+
+    A VCF has one fixed set of variant sites; each sample carries a genotype at each.
+    Drawing them per subject gave variant j a different coordinate for every subject,
+    and since `GenomicJEPA._flat_to_window_sets` hashes token ids from position, the
+    trunk had no stable token identity to learn. Measured against a raw-dosage ceiling
+    of R^2 +0.866: per-subject loci scored -0.001, shared loci +0.822.
+    """
+    import importlib.util
+    import sys
+
+    import torch as _torch
+
+    spec = importlib.util.spec_from_file_location("_bpa", "scripts/build_pages_assets.py")
+    assert spec is not None and spec.loader is not None
+    bpa = importlib.util.module_from_spec(spec)
+    sys.modules["_bpa"] = bpa
+    spec.loader.exec_module(bpa)
+
+    cohort = bpa.build_synthetic_cohort(24, _torch.device("cpu"), seed=0)
+    pos = cohort.gen_pos
+    assert pos.shape[0] == 24, "expected one row per subject"
+    assert bool((pos == pos[0]).all()), (
+        "variant loci differ between subjects; token ids are hashed from position, so "
+        "variant j would have a different identity for every subject"
+    )

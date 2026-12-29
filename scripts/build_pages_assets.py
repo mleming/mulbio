@@ -315,7 +315,18 @@ def build_synthetic_cohort(
     gen_dos = torch.binomial(
         torch.full((n, n_variants), 2.0), torch.sigmoid(logit).clamp(0.02, 0.98), generator=g
     )
-    gen_pos = torch.cumsum(torch.randint(10, 100, (n, n_variants), generator=g), dim=1)
+    # Loci are a property of the COHORT, not of a subject: a VCF has one fixed set of
+    # variant sites and each sample carries a genotype at each of them. Drawing them
+    # per subject -- `(n, n_variants)` -- gave every subject a different coordinate for
+    # variant j, and because GenomicJEPA hashes its token ids from position
+    # (`_flat_to_window_sets`), variant j then had a different identity for every
+    # subject and there was nothing stable left to learn. Measured on the planted
+    # polygenic factor, with the raw-dosage ceiling at R^2 +0.866: per-subject loci
+    # scored -0.001 after 600 steps, shared loci +0.822. The trunk was fine; this line
+    # was what made it look broken.
+    gen_pos = torch.cumsum(
+        torch.randint(10, 100, (1, n_variants), generator=g), dim=1
+    ).repeat(n, 1)
 
     # --- EHR: tabular carries physiology, text carries severity with its own noise ---
     n_events = 32
@@ -486,7 +497,10 @@ def build_stage1(
     if cohort is not None:
         gen_pos, gen_dos = cohort.gen_pos[tr], cohort.gen_dos[tr]
     else:
-        gen_pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
+        # Shared loci across the batch, for the same reason as the cohort builder above.
+        gen_pos = torch.cumsum(
+            torch.randint(10, 100, (1, 64), device=device), dim=1
+        ).repeat(bsz, 1)
         gen_dos = torch.randint(0, 3, (bsz, 64), device=device).float()
     gen_out = None
     gen_steps = epochs * 4
