@@ -473,6 +473,14 @@ Omitting `--model-id` keeps the original single-model layout (`web/data/manifest
 the page falls back to it whenever `models.json` is absent — so nothing changes until you
 opt in.
 
+> **Once `models.json` exists, always build with `--model-id`.** The page then reads
+> `models/<id>/manifest.json` and ignores the root manifest, so a plain
+> `build_pages_assets.py` would write a file nothing displays — the build succeeds, the
+> Pages gate passes, and the site does not change. The builder refuses that case and names
+> the models to rebuild. `--validate-only` also reports when models were built from
+> different commits, since a model left behind after the others were rebuilt otherwise
+> looks identical to one that is current.
+
 
 ### Inference backend on Cloud Run
 

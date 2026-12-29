@@ -1870,6 +1870,31 @@ def main(argv: list[str] | None = None) -> int:
     # deployment and the Pages gate are unaffected until a --model-id is used.
     out_root = data_root / MODELS_DIR_NAME / model_id if model_id else data_root
 
+    # Once models.json exists the page reads models/<id>/manifest.json and IGNORES
+    # the root manifest, so building without --model-id writes a file nothing will
+    # ever display. That is a silent no-op: the build succeeds, the gate passes, the
+    # site does not change, and the root manifest looks freshly updated while the
+    # page is still showing whatever the per-model builds last produced.
+    if not model_id and not args.validate_only:
+        existing = read_models_index(data_root)
+        registered = [str(m.get("id")) for m in (existing or {}).get("models", [])]
+        if registered:
+            listed = "\n".join(
+                f"    python3 scripts/build_pages_assets.py --model-id {mid}" for mid in registered
+            )
+            print(
+                f"[ERROR] {_shown(data_root / MODELS_INDEX_NAME)} registers "
+                f"{len(registered)} model(s): {', '.join(registered)}.\n"
+                "        While it exists the page reads models/<id>/manifest.json and ignores\n"
+                "        the root manifest, so this build would not change anything on the site.\n"
+                "        Rebuild the model(s) instead:\n"
+                f"{listed}\n"
+                "        (add the original --model-label and any training flags), or delete\n"
+                f"        {_shown(data_root / MODELS_INDEX_NAME)} to return to single-model mode.",
+                file=sys.stderr,
+            )
+            return 2
+
     if args.validate_only:
         problems = []
         index = read_models_index(data_root)
@@ -1889,6 +1914,23 @@ def main(argv: list[str] | None = None) -> int:
             if index.get("default") not in known:
                 problems.append(
                     f"models.json default {index.get('default')!r} is not one of {sorted(known)}"
+                )
+
+            # Not a failure: comparing models built at different times is a real use
+            # case. But a model left behind after the others were rebuilt looks
+            # identical to one that is up to date, so say which commit each came from.
+            by_commit: dict[str, list[str]] = {}
+            for entry in index.get("models", []):
+                commit = str((entry.get("provenance") or {}).get("git_commit") or "unknown")
+                by_commit.setdefault(commit, []).append(str(entry.get("id")))
+            if len(by_commit) > 1:
+                detail = "; ".join(
+                    f"{commit}: {', '.join(sorted(ids))}" for commit, ids in sorted(by_commit.items())
+                )
+                print(
+                    f"[NOTE] models were built from {len(by_commit)} different commits "
+                    f"({detail}). Rebuild any that should match the others.",
+                    file=sys.stderr,
                 )
         for p in problems:
             print(f"[INVALID] {p}", file=sys.stderr)

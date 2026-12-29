@@ -206,3 +206,98 @@ def test_rejected_model_id_exits_before_building(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "--model-id" in result.stderr
     assert not (tmp_path / "models").exists(), "nothing should be written for a bad id"
+
+
+# --- the silent no-op guard -------------------------------------------------
+
+def _index_with(tmp_path: Path, ids: list[str], commit: str = "abc1234") -> None:
+    (tmp_path / "models.json").write_text(json.dumps({
+        "schema_version": 1, "default": ids[0],
+        "models": [{"id": i, "label": i, "path": f"models/{i}",
+                    "provenance": {"git_commit": commit}} for i in ids],
+    }), encoding="utf-8")
+
+
+def test_building_without_model_id_is_refused_once_an_index_exists(tmp_path: Path) -> None:
+    """
+    The failure this exists for: with models.json present the page reads
+    models/<id>/manifest.json and ignores the root manifest, so a plain build
+    writes a file nothing displays. The build succeeds, the gate passes, the site
+    does not change - and the root manifest looks freshly updated the whole time.
+    """
+    _index_with(tmp_path, ["baseline", "narrow-d64"])
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--epochs", "1"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
+    )
+    assert result.returncode == 2
+    # The message has to name both remedies and the models that need rebuilding.
+    assert "--model-id baseline" in result.stderr
+    assert "--model-id narrow-d64" in result.stderr
+    assert "single-model mode" in result.stderr
+    assert not (tmp_path / "manifest.json").exists(), "nothing should be written"
+
+
+def test_the_guard_does_not_block_a_model_build(tmp_path: Path) -> None:
+    """--model-id is the remedy, so it must still work with the index present."""
+    _index_with(tmp_path, ["baseline"])
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--model-id", "baseline",
+         "--epochs", "1", "--cohort-size", "40"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
+    )
+    if result.returncode == 2 and "plotting stack" in result.stderr:
+        import pytest
+        pytest.skip("render stack not installed")
+    assert result.returncode == 0, result.stderr[-600:]
+    assert (tmp_path / "models" / "baseline" / "manifest.json").is_file()
+
+
+def test_the_guard_does_not_block_validation(tmp_path: Path) -> None:
+    _index_with(tmp_path, ["baseline"])
+    m = _module()
+    manifest, stages = _fake_model(tmp_path, "baseline", BENCH)
+    m.update_models_index(tmp_path, "baseline", "Baseline", manifest, stages,
+                          tmp_path / "models" / "baseline")
+    assert _validate(tmp_path).returncode == 0
+
+
+def test_single_model_mode_is_unaffected(tmp_path: Path) -> None:
+    """With no index there is nothing to shadow, so a plain build is correct."""
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--epochs", "1",
+         "--cohort-size", "40"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
+    )
+    if result.returncode == 2 and "plotting stack" in result.stderr:
+        import pytest
+        pytest.skip("render stack not installed")
+    assert result.returncode == 0, result.stderr[-600:]
+    assert (tmp_path / "manifest.json").is_file()
+
+
+def test_models_from_different_commits_are_reported(tmp_path: Path) -> None:
+    """
+    A model left behind after the others were rebuilt looks identical to one that
+    is current. Not a failure - comparing across commits is a real use case - but
+    it must be visible.
+    """
+    m = _module()
+    for mid, commit in (("baseline", "aaaa111"), ("variant", "bbbb222")):
+        manifest, stages = _fake_model(tmp_path, mid, BENCH)
+        manifest["provenance"] = {"git_commit": commit}
+        m.update_models_index(tmp_path, mid, mid, manifest, stages, tmp_path / "models" / mid)
+
+    result = _validate(tmp_path)
+    assert result.returncode == 0, "commit drift is a note, not a failure"
+    assert "different commits" in result.stderr
+    assert "aaaa111" in result.stderr and "bbbb222" in result.stderr
+
+
+def test_matching_commits_produce_no_note(tmp_path: Path) -> None:
+    m = _module()
+    for mid in ("baseline", "variant"):
+        manifest, stages = _fake_model(tmp_path, mid, BENCH)
+        manifest["provenance"] = {"git_commit": "same123"}
+        m.update_models_index(tmp_path, mid, mid, manifest, stages, tmp_path / "models" / mid)
+    assert "different commits" not in _validate(tmp_path).stderr
