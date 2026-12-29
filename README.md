@@ -427,6 +427,15 @@ vary with release version and selected derivatives.
 **Legend** — ✅ available · — not present. Italics mark a partial or derived subset rather than the full modality.
 Tick the first column as you acquire and process each cohort.
 
+### Synthetic Data Disclosure
+
+All example inputs and evaluation artifacts committed to this repository (`web/data/`, `web/samples/demo_patient.json`, and test fixtures under `tests/`) are purely synthetic.
+
+1. **Generation method:** Synthetic cohorts are generated purely from mathematical simulation (random Gaussian factors, synthetic geometric 3D phantoms, and planted linear relationships) using alphanumeric identifiers (`SYN00000` to `SYN00479`).
+2. **Purpose:** These synthetic artifacts exist solely to power automated CI testing, quick-start demos, and the static GitHub Pages documentation site without requiring access to controlled cohorts.
+3. **Code:** The exact generation methodology is open-source and reproducible via [`scripts/build_pages_assets.py`](scripts/build_pages_assets.py) and [`tests/conftest.py`](tests/conftest.py).
+4. **No participant data:** No individual-level UK Biobank data (or any other controlled-access participant-level clinical or genomic data) was used to generate, calibrate, or derive any synthetic data committed to this repository.
+
 ### Integrated cohorts
 
 These have working ETL in this repository.
