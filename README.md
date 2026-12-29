@@ -255,6 +255,40 @@ name stages 2 and 3 discover. The smoke test additionally exports a unified
 `checkpoints/smoke_e2e/mulbio_unified.pt` bundle loadable by
 [`mulbio.api.MulbioPipeline`](src/mulbio/api.py).
 
+### What Stage 1 does internally
+
+The four trunks are trained **independently** — there is no ordering between them, and no trunk
+consumes another's output. Each is a separate run of `trainer.py` with its own config.
+
+Within a trunk there are two encoders, and only one of them is trained:
+
+| | role | trained? | how it changes |
+| :--- | :--- | :--- | :--- |
+| `context_encoder` | **student** — sees the masked or earlier view | yes, by backprop | the optimizer step |
+| `target_encoder` | **teacher** — sees the full or later view, stop-gradient | **no** | an EMA of the student |
+
+[`clone_as_ema_target`](src/mulbio/models/base.py) deep-copies the context encoder and sets
+`requires_grad = False` on every parameter, so no gradient ever reaches the teacher. It is updated
+immediately after each optimizer step:
+
+```python
+scaler.step(optimizer)
+scheduler.step()
+ema_m = cosine_ema_momentum(global_step, total_steps, base_momentum=base_ema)
+model.step_ema(momentum=ema_m)
+```
+
+Momentum is cosine-annealed from `training.ema_momentum` (default `0.996`) toward `1.0`, so the
+teacher tracks the student closely at first and freezes as training converges — at `1.0` it stops
+moving entirely.
+
+**There is no separate teacher-training phase.** Student and teacher co-evolve in a single pass,
+the teacher being a temporally smoothed copy of the student. This is the standard JEPA / BYOL /
+DINO arrangement, and it is what distinguishes the method from **knowledge distillation**, where a
+teacher genuinely is trained first, frozen, and then distilled from. The distinction matters for
+reading the loss: the prediction target here is non-stationary by design, so Stage 1 loss curves
+are not comparable across runs with different EMA schedules.
+
 ## Evaluation
 
 Beyond the self-supervised objective, [`src/mulbio/eval/clinical.py`](src/mulbio/eval/clinical.py)
