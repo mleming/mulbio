@@ -7,6 +7,7 @@ with no encoders or decoders, so every inference path raised `RuntimeError: ... 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from safetensors.torch import save_file
 
 from mulbio.cli import main as cli_main
 from mulbio.hub import MODEL_REGISTRY
-from mulbio.inputs import read_genomics
+from mulbio.inputs import MissingImagingDependency, read_genomics, require_nibabel
 from mulbio.models.cvae_decoders import ImagingLatentCVAE, TabularLatentCVAE
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.latent_space import SharedLatentSpace
@@ -194,3 +195,41 @@ def test_list_includes_encoders_and_decoders(capsys) -> None:
     out = capsys.readouterr().out
     assert "mulbio-genomic-jepa-base" in out
     assert "mulbio-imaging-decoder-v1" in out
+
+
+def test_missing_nibabel_is_explained_not_a_traceback(tmp_path: Path, monkeypatch) -> None:
+    """nibabel is an optional extra, so NIfTI paths must say how to get it.
+
+    A plain `pip install mulbio` has no nibabel, and the README's first example writes
+    a .nii.gz -- without this the user gets a bare ModuleNotFoundError from deep inside
+    the write path, after the decode work has already been done.
+    """
+    monkeypatch.setitem(sys.modules, "nibabel", None)
+
+    with pytest.raises(MissingImagingDependency) as exc:
+        require_nibabel("Writing brain.nii.gz")
+    assert "mulbio[imaging]" in str(exc.value)
+
+    out = tmp_path / "brain.nii.gz"
+    rc = run_main([
+        "--seed", "1", "--out-age", "5", "--image", "-o", str(out),
+        "--offline", "--allow-untrained", "--latent-dim", "32", "--grid", "16",
+    ])
+    assert rc == 3, "a missing optional dependency should be its own exit code"
+    assert not out.exists()
+
+
+def test_npy_output_needs_no_nibabel(tmp_path: Path, weights_dir: Path, monkeypatch) -> None:
+    """The .npy fallback the error message suggests must actually work without nibabel."""
+    monkeypatch.setitem(sys.modules, "nibabel", None)
+    out = tmp_path / "brain.npy"
+    rc = run_main([
+        "--seed", "42", "--out-age", "5", "--image", "-o", str(out),
+        "--weights", str(weights_dir), "--offline", "--latent-dim", "32", "--grid", "16",
+    ])
+    assert rc == 0, "writing .npy must not require the imaging extra"
+    assert out.is_file()
+
+    import numpy as np
+
+    assert np.load(out).ndim == 3

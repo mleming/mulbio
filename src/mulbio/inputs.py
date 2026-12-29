@@ -7,11 +7,36 @@ four should reach `GenomicJEPA.encode` without the caller converting anything fi
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import torch
 
 GENOMIC_SUFFIXES = (".vcf", ".vcf.gz", ".npz", ".pt", ".tsv", ".csv", ".txt", ".zarr")
 IMAGING_SUFFIXES = (".nii", ".nii.gz", ".pt", ".npy")
+
+NIFTI_SUFFIXES = (".nii", ".nii.gz")
+
+
+class MissingImagingDependency(RuntimeError):
+    """Raised when NIfTI I/O is requested but the optional imaging extra is absent."""
+
+
+def require_nibabel(action: str) -> Any:
+    """Import nibabel, or explain how to get it.
+
+    nibabel is in the optional `imaging` extra, not the core dependencies, so a plain
+    `pip install mulbio` followed by the README's first example would otherwise hit a
+    bare ModuleNotFoundError traceback at the point the file is written.
+    """
+    try:
+        import nibabel as nib
+    except ImportError as exc:  # pragma: no cover - exercised via the simulated test
+        raise MissingImagingDependency(
+            f"{action} needs nibabel, which ships in the optional imaging extra.\n"
+            '  pip install "mulbio[imaging]"\n'
+            "Or choose a .npy output path, which needs only numpy."
+        ) from exc
+    return nib
 
 
 def _pad_or_trim(x: torch.Tensor, length: int, pad_value: float = 0.0) -> torch.Tensor:
@@ -138,10 +163,10 @@ def read_imaging(path: Path, patch_size: int = 8, grid: int = 64) -> dict[str, t
 
     path = Path(path)
     name = path.name.lower()
-    if name.endswith((".nii", ".nii.gz")):
-        import nibabel as nib
+    if name.endswith(NIFTI_SUFFIXES):
         import numpy as np
 
+        nib = require_nibabel(f"Reading {path.name}")
         img = nib.as_closest_canonical(nib.load(str(path)))
         arr = np.asarray(img.get_fdata(dtype=np.float32), dtype=np.float32)
         vol = torch.from_numpy(arr)[None, None]

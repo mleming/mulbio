@@ -26,6 +26,7 @@ from typing import Any
 
 import torch
 
+from mulbio.inputs import NIFTI_SUFFIXES, MissingImagingDependency, require_nibabel
 from mulbio.pipeline import (
     DECODER_IDS,
     LoadedModels,
@@ -121,10 +122,10 @@ def _resolve_source(args: argparse.Namespace) -> tuple[str | None, Path | None]:
 
 def _write_volume(tensor: torch.Tensor, out: Path, affine: torch.Tensor | None, description: str) -> None:
     arr = tensor.squeeze().detach().cpu().numpy()
-    if out.name.lower().endswith((".nii", ".nii.gz")):
-        import nibabel as nib
+    if out.name.lower().endswith(NIFTI_SUFFIXES):
         import numpy as np
 
+        nib = require_nibabel(f"Writing {out.name}")
         aff = np.eye(4, dtype="float32") if affine is None else affine.detach().cpu().numpy()
         img = nib.Nifti1Image(arr.astype("float32"), aff)
         # Stamp provenance into the header so it survives being copied out of context.
@@ -140,6 +141,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     target = _resolve_target(args)
     source_mod, source_path = _resolve_source(args)
+
+    # Fail fast: loading weights and decoding only to die at write time wastes the work.
+    nifti_paths = [args.output] + ([source_path] if source_mod == "im" and source_path else [])
+    if any(str(p).lower().endswith(NIFTI_SUFFIXES) for p in nifti_paths):
+        try:
+            require_nibabel("NIfTI input/output")
+        except MissingImagingDependency as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
 
     needed_decoders: tuple[str, ...] = () if target == "latent" else (target,)
     needed_encoders = (source_mod,) if source_mod else ()
