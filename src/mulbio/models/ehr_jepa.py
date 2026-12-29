@@ -61,13 +61,20 @@ class _TemporalEHREncoder(nn.Module):
         values: torch.Tensor,
         timestamps: torch.Tensor,
         padding_mask: torch.Tensor | None = None,
+        token_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Encode clinical events into contextualized token representations `(B, L, D)`."""
+        """Encode clinical events into contextualized token representations `(B, L, D)`.
+
+        `token_embeds` replaces the learned lookup table when a pretrained text
+        trunk supplies contextual embeddings for the same ids. The value and time
+        pathways are unchanged either way.
+        """
         if padding_mask is not None:
             padding_mask = _ensure_at_least_one_valid(padding_mask)
         scaled_time = torch.log1p(timestamps.clamp(min=0.0)).unsqueeze(-1)
+        base = self.code_embed(code_ids) if token_embeds is None else token_embeds
         x = (
-            self.code_embed(code_ids)
+            base
             + self.value_proj(values.unsqueeze(-1))
             + self.time_mlp(scaled_time)
         )
@@ -84,10 +91,16 @@ class EHRJEPA(nn.Module):
         embed_dim: int = 256,
         num_heads: int = 4,
         depth: int = 3,
+        text_embedder: nn.Module | None = None,
     ) -> None:
         super().__init__()
         self.vocab_size = vocab_size
         self.embed_dim = embed_dim
+
+        # Held here rather than inside context_encoder: `clone_as_ema_target` deep-copies
+        # the encoder, which would duplicate a ~110M-param frozen trunk. One copy, shared
+        # by both encoders, and the EMA clone covers only the trainable temporal stack.
+        self.text_embedder = text_embedder
 
         self.context_encoder = _TemporalEHREncoder(
             vocab_size=vocab_size, embed_dim=embed_dim, num_heads=num_heads, depth=depth
@@ -95,6 +108,15 @@ class EHRJEPA(nn.Module):
         self.target_encoder = clone_as_ema_target(self.context_encoder)
         self.predictor = LatentPredictor(embed_dim=embed_dim, predictor_dim=embed_dim // 2)
         self.good_view_head = GoodViewHead(embed_dim=embed_dim)
+
+    def _embed_text(
+        self, code_ids: torch.Tensor, padding_mask: torch.Tensor | None
+    ) -> torch.Tensor | None:
+        """Contextual embeddings from the pretrained trunk, or None to use the lookup table."""
+        if self.text_embedder is None:
+            return None
+        attn = None if padding_mask is None else (~padding_mask).long()
+        return self.text_embedder(code_ids, attn)
 
     def encode(
         self,
@@ -107,7 +129,10 @@ class EHRJEPA(nn.Module):
         if padding_mask is None:
             padding_mask = code_ids == 0
         safe_mask = _ensure_at_least_one_valid(padding_mask)
-        tokens = self.context_encoder(code_ids, values, timestamps, padding_mask=safe_mask)
+        embeds = self._embed_text(code_ids, safe_mask)
+        tokens = self.context_encoder(
+            code_ids, values, timestamps, padding_mask=safe_mask, token_embeds=embeds
+        )
         valid = (~safe_mask).float().unsqueeze(-1)
         denom = valid.sum(dim=1).clamp(min=1.0)
         return (tokens * valid).sum(dim=1) / denom
@@ -251,8 +276,15 @@ class EHRJEPA(nn.Module):
         tgt_idx = (split_pos.unsqueeze(1) + tgt_offsets).clamp(max=max_valid - 1)
         tgt_valid = (tgt_offsets < tgt_lens.unsqueeze(1)).float().unsqueeze(-1)
 
+        # Embed the full span once; the context view is a prefix slice of it, so the
+        # frozen trunk runs a single time per batch rather than once per view.
+        full_embeds = self._embed_text(codes, full_pad)
+        ctx_embeds = None if full_embeds is None else full_embeds[:, :max_ctx]
+
         with torch.no_grad():
-            full_targets = self.target_encoder(codes, vals, times, padding_mask=full_pad)
+            full_targets = self.target_encoder(
+                codes, vals, times, padding_mask=full_pad, token_embeds=full_embeds
+            )
             gt_targets = torch.gather(
                 full_targets, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, self.embed_dim)
             )
@@ -262,6 +294,7 @@ class EHRJEPA(nn.Module):
             vals[:, :max_ctx],
             times[:, :max_ctx],
             padding_mask=ctx_pad,
+            token_embeds=ctx_embeds,
         )
         pred_targets = self.predictor(ctx_tokens, ctx_idx, tgt_idx)
 

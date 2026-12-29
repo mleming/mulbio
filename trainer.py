@@ -242,11 +242,29 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
         )
     if modality in {"ehr", "ehr_tab", "ehr_txt"}:
         default_vocab = 32768 if modality == "ehr_txt" else 4096
+        # Opt-in: absent `model.text_encoder` keeps the from-scratch trunk, so existing
+        # ehr_txt checkpoints load unchanged and `transformers` stays out of the path.
+        text_name = model_cfg.get("text_encoder")
+        text_embedder = None
+        if text_name:
+            if modality == "ehr_tab":
+                raise ValueError(
+                    "`model.text_encoder` applies to ehr_txt (token ids), not ehr_tab "
+                    "(binned numeric features). Remove it from this config."
+                )
+            from mulbio.models.text_encoder import PretrainedTextEmbedder
+
+            text_embedder = PretrainedTextEmbedder(
+                str(text_name),
+                embed_dim=embed_dim,
+                trainable=bool(model_cfg.get("text_encoder_trainable", False)),
+            )
         return EHRJEPA(
             vocab_size=int(model_cfg.get("vocab_size", default_vocab)),
             embed_dim=embed_dim,
             num_heads=num_heads,
             depth=depth,
+            text_embedder=text_embedder,
         )
     raise ValueError(
         f"Unsupported modality '{modality}'. Expected one of: {sorted(VALID_TRAINER_MODALITIES)}."
@@ -351,6 +369,15 @@ def build_dataloaders(
             _tok_id = verify_text_tokenizer_consistency([r for r in _txt_roots if r is not None])
             if _tok_id:
                 logger.info("ehr_txt tokenizer: %s", _tok_id)
+            _text_enc = model_cfg.get("text_encoder")
+            if _text_enc and _tok_id and str(_text_enc) != _tok_id:
+                # A pretrained trunk only makes sense on ids from its own tokenizer.
+                raise ValueError(
+                    f"`model.text_encoder` is {str(_text_enc)!r} but these ehr_txt tensors "
+                    f"were tokenized with {_tok_id!r}. The id spaces differ, so the trunk's "
+                    "embeddings would be meaningless. Re-tensorize with "
+                    f"`--tokenizer {_text_enc}`, or set `model.text_encoder` to {_tok_id!r}."
+                )
         mode = str(data_cfg.get("mode", "subject")).lower()
         index_source = data_cfg.get("index_source", "auto")
 

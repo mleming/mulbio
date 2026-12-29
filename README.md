@@ -97,6 +97,12 @@ flowchart LR
    encoder, plus a VICReg variance floor to prevent collapse. `ehr_tab` and `ehr_txt` share the
    [`EHRJEPA`](src/mulbio/models/ehr_jepa.py) implementation with separate weights and vocabularies.
 
+   By default the `ehr_txt` trunk is trained from scratch: a learned embedding table over the
+   tokenizer's vocabulary feeding the temporal transformer. Since Tier-3 notes are already
+   tokenized with a named HF tokenizer, the matching pretrained weights can be loaded instead
+   with no re-tensorization, by setting `model.text_encoder` — see
+   [Pretrained text trunk](#pretrained-text-trunk-for-ehr_txt).
+
 2. **Graceful missing modalities.** Projection adapters in
    [`SharedLatentSpace`](src/mulbio/models/latent_space.py) align every trunk onto $Z$, so a patient
    with any subset of 1 to 4 modalities maps into the same manifold. The published
@@ -147,6 +153,44 @@ Multi-cohort pooling works across all loaders and [`trainer.py`](trainer.py) via
 // configs/pooled_brain_im.json
 "dataset": ["adni", "oasis", "abide", "openneuro"]
 ```
+
+## Pretrained text trunk for `ehr_txt`
+
+By default, `ehr_txt` is modelled by a randomly initialized embedding table feeding a 3-layer
+transformer. With `embed_dim=256` and `vocab_size=32768`, roughly 77% of that encoder's
+parameters are the embedding table, leaving about 2.4M parameters of actual transformer to
+learn clinical language from the cohort's own notes.
+
+Tier-3 note tensors are produced by a named HF tokenizer (MIMIC-IV defaults to
+`emilyalsentzer/Bio_ClinicalBERT`) and every payload records which one under `tokenizer`. The
+ids on disk are therefore exactly what the matching pretrained model expects, so its weights
+can be adopted without re-running `3_tensorize.py`:
+
+```jsonc
+"model": {
+  "modality": "ehr_txt",
+  "embed_dim": 256,
+  "text_encoder": "emilyalsentzer/Bio_ClinicalBERT",  // omit to keep the from-scratch trunk
+  "text_encoder_trainable": false                     // true to fine-tune the backbone
+}
+```
+
+A ready-made config is at [`configs/mimic_ehr_txt_pretrained.json`](configs/mimic_ehr_txt_pretrained.json).
+Requires the `text` extra: `pip install "mulbio[text]"`.
+
+Notes on the implementation:
+
+- **Opt-in.** Omitting `model.text_encoder` leaves the from-scratch path exactly as it was, so
+  existing `ehr_txt` checkpoints keep loading and `transformers` stays out of the training path.
+- **One frozen copy.** The backbone is owned by `EHRJEPA`, not by the context encoder, because
+  the EMA target is built with `copy.deepcopy` — a trunk held inside the encoder would be
+  duplicated. Both encoders share the single frozen instance; only the trainable temporal stack
+  is cloned.
+- **Tokenizer agreement is enforced.** Training refuses to start if `model.text_encoder`
+  disagrees with the `tokenizer` recorded in the cohort's tensors, since embeddings from one
+  model over another's id space are meaningless.
+- **Only the embedding source changes.** The value projection, time MLP, temporal transformer,
+  JEPA masking and EMA target are untouched.
 
 ## Training stages
 
