@@ -70,7 +70,7 @@ for _p in (SRC_DIR, REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.data.utils import get_tier_dir  # noqa: E402
+from mulbio.data.utils import get_tier_dir, verify_text_tokenizer_consistency  # noqa: E402
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
@@ -339,6 +339,18 @@ def build_dataloaders(
         else:
             check_root = tier_root if tier_root is not None else get_tier_dir(tier3_dataset, "3_tensor")
         tier_mods = ["ehr_tab", "ehr_txt"] if modality == "ehr" else [modality]
+        if "ehr_txt" in tier_mods:
+            # Byte ids and wordpiece ids are indistinguishable once tensorized, so
+            # check the provenance string each payload carries before training on a
+            # silent mixture of the two.
+            _txt_roots = (
+                [get_tier_dir(c, "3_tensor") for c in tier3_dataset]
+                if is_pooled
+                else [check_root]
+            )
+            _tok_id = verify_text_tokenizer_consistency([r for r in _txt_roots if r is not None])
+            if _tok_id:
+                logger.info("ehr_txt tokenizer: %s", _tok_id)
         mode = str(data_cfg.get("mode", "subject")).lower()
         index_source = data_cfg.get("index_source", "auto")
 

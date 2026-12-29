@@ -97,12 +97,25 @@ def build_text_tokenizer(
                 )
 
             return _hf_encode, tokenizer_name
+        except ImportError as err:
+            # Do NOT silently fall back. Byte ids and wordpiece ids are both
+            # `long [L]`, the trunk's embedding table is sized for the larger of
+            # the two, and nothing downstream compares them - so a quiet fallback
+            # produces a cohort whose notes are tokenized two incompatible ways
+            # with no error at any point. `--tokenizer byte` is how you ask for
+            # bytes deliberately.
+            raise RuntimeError(
+                f"Tokenizer {tokenizer_name!r} needs `transformers`, which is not installed "
+                f"({err}).\n"
+                '  pip install "mulbio[text]"\n'
+                "Or pass `--tokenizer byte` to use the UTF-8 byte tokenizer deliberately. "
+                "Do not mix the two within a cohort: the id spaces are unrelated."
+            ) from err
         except Exception as err:
-            print(
-                f"[WARN] Could not load HF tokenizer {tokenizer_name!r} ({err}); "
-                "falling back to deterministic UTF-8 byte tokenizer.",
-                file=sys.stderr,
-            )
+            raise RuntimeError(
+                f"Could not load tokenizer {tokenizer_name!r}: {err}\n"
+                "Pass `--tokenizer byte` to use the UTF-8 byte tokenizer deliberately."
+            ) from err
 
     def _byte_encode(text: str) -> tuple[torch.Tensor, torch.Tensor]:
         raw_bytes = text.encode("utf-8", errors="ignore")[: max(1, max_length - 2)]

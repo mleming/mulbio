@@ -36,6 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 genomics = ["scikit-allel>=1.3.7"]
 imaging = ["nibabel>=5.2", "pydicom>=2.4"]
+text = ["transformers>=4.40"]
 api = ["fastapi>=0.111", "uvicorn[standard]>=0.30", "pydantic>=2.7"]
 pages = ["matplotlib>=3.7"]
 dev = [

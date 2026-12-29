@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -861,3 +861,85 @@ if "get_tier_dir" in globals() and not getattr(get_tier_dir, "_multi_cohort_wrap
         return candidates[0]
 
     get_tier_dir._multi_cohort_wrapped = True  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# Text tokenizer provenance
+# ---------------------------------------------------------------------------
+TOKENIZER_KEY = "tokenizer"
+BYTE_TOKENIZER_ID = "utf8-byte-v1"
+
+
+def collect_text_tokenizer_ids(
+    roots: Sequence[Path] | Path,
+    max_files: int = 256,
+) -> dict[str, int]:
+    """
+    Tally the tokenizer each Tier-3 `ehr_txt` payload records under `tokenizer`.
+
+    Tier-3 note tensors are opaque integer sequences: wordpiece ids and raw UTF-8
+    byte ids are both `long [L]` with a plausible `attention_mask`, and a trunk
+    sized for the larger vocabulary accepts either without error. The only thing
+    distinguishing them is this provenance string, so it is worth reading.
+
+    Scans at most `max_files` payloads, spread across subjects rather than taken
+    from the first one, so a cohort that changed tokenizer partway is still seen.
+    """
+    import torch  # lazy, matching this module's convention (see `save_tensor_atomic`)
+
+    root_list = [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    counts: dict[str, int] = {}
+    seen = 0
+    for root in root_list:
+        if not root.is_dir():
+            continue
+        subject_dirs = sorted(p for p in root.iterdir() if p.is_dir())
+        # Round-robin over subjects so the sample is not all one subject's notes.
+        per_subject: list[list[Path]] = [
+            sorted((d / "ehr_txt").glob("*.pt")) for d in subject_dirs
+        ]
+        for rank in range(max((len(f) for f in per_subject), default=0)):
+            for files in per_subject:
+                if rank >= len(files) or seen >= max_files:
+                    continue
+                try:
+                    payload = torch.load(files[rank], map_location="cpu", weights_only=True)
+                except Exception:  # unreadable payload is a separate problem
+                    continue
+                seen += 1
+                if isinstance(payload, dict):
+                    tok = payload.get(TOKENIZER_KEY)
+                    if isinstance(tok, str) and tok:
+                        counts[tok] = counts.get(tok, 0) + 1
+            if seen >= max_files:
+                break
+    return counts
+
+
+def verify_text_tokenizer_consistency(
+    roots: Sequence[Path] | Path,
+    max_files: int = 256,
+) -> str | None:
+    """
+    Refuse to train on `ehr_txt` tensors built by more than one tokenizer.
+
+    `datasets/mimic_iv/3_tensorize.py` falls back to a UTF-8 byte tokenizer when
+    `transformers` is unavailable. Tensorizing some subjects on a machine that had
+    it and others on a machine that did not yields two incompatible id spaces in
+    one cohort, and nothing downstream notices: the trunk's embedding table is
+    large enough for both, so training converges on a mixture of wordpiece and
+    byte sequences that share no vocabulary.
+
+    Returns the single tokenizer id in use, or None when no payload records one.
+    """
+    counts = collect_text_tokenizer_ids(roots, max_files=max_files)
+    if len(counts) <= 1:
+        return next(iter(counts), None)
+    summary = ", ".join(f"{name!r} ({n} file{'s' if n != 1 else ''})" for name, n in sorted(counts.items()))
+    raise ValueError(
+        f"`ehr_txt` tensors were built by {len(counts)} different tokenizers: {summary}. "
+        "These id spaces are not comparable, and the trunk cannot detect the difference. "
+        "Re-run `3_tensorize.py --overwrite` for the affected cohort with one tokenizer. "
+        f"({BYTE_TOKENIZER_ID!r} means `transformers` was missing: "
+        'install it with `pip install "mulbio[text]"` before re-running.)'
+    )
