@@ -1,12 +1,208 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-29T12:54:10Z",
+  "cohort_composition": {
+    "source": "synthetic_smoke",
+    "n_subjects_total": 480,
+    "split_ratios": {
+      "train": 0.75,
+      "test": 0.25
+    },
+    "splits": {
+      "train": {
+        "n_subjects": 360,
+        "by_dataset": {
+          "adni_like": 87,
+          "eicu_like": 94,
+          "mimic_like": 80,
+          "oasis_like": 99
+        },
+        "by_modality": {
+          "im": 360,
+          "gen": 360,
+          "ehr_tab": 360,
+          "ehr_txt": 360
+        },
+        "events_observed": 227,
+        "censored": 133
+      },
+      "test": {
+        "n_subjects": 120,
+        "by_dataset": {
+          "adni_like": 30,
+          "eicu_like": 31,
+          "mimic_like": 35,
+          "oasis_like": 24
+        },
+        "by_modality": {
+          "im": 120,
+          "gen": 120,
+          "ehr_tab": 120,
+          "ehr_txt": 120
+        },
+        "events_observed": 78,
+        "censored": 42
+      }
+    },
+    "datasets": [
+      "adni_like",
+      "eicu_like",
+      "mimic_like",
+      "oasis_like"
+    ],
+    "modalities": [
+      "im",
+      "gen",
+      "ehr_tab",
+      "ehr_txt"
+    ],
+    "split_unit": "subject",
+    "split_note": "Splits are assigned per subject, never per scan or per visit, so no subject contributes rows to more than one split.",
+    "tabular": {
+      "eicu": {
+        "selection": "curated",
+        "groups": {
+          "STATIC_CONTINUOUS_FEATURES": {
+            "count": 4,
+            "examples": [
+              "age_years",
+              "admission_height_cm",
+              "admission_weight_kg",
+              "bmi_kg_m2"
+            ]
+          },
+          "GENDER_CATEGORIES": {
+            "count": 3,
+            "examples": [
+              "female",
+              "male",
+              "other_unknown"
+            ]
+          },
+          "ETHNICITY_CATEGORIES": {
+            "count": 6,
+            "examples": [
+              "caucasian",
+              "african_american",
+              "hispanic",
+              "asian",
+              "native_american",
+              "other_unknown"
+            ]
+          },
+          "UNITTYPE_CATEGORIES": {
+            "count": 8,
+            "examples": [
+              "med_surg_icu",
+              "micu",
+              "sicu",
+              "cticu",
+              "ccu_cticu",
+              "csicu",
+              "cardiac_icu",
+              "neuro_icu"
+            ]
+          },
+          "VITAL_PERIODIC_SPECS": {
+            "count": 9,
+            "examples": [
+              "vital_heartrate",
+              "vital_respiration",
+              "vital_sao2",
+              "vital_temperature_c",
+              "vital_sbp_invasive",
+              "vital_dbp_invasive",
+              "vital_map_invasive",
+              "vital_cvp"
+            ]
+          },
+          "VITAL_APERIODIC_SPECS": {
+            "count": 3,
+            "examples": [
+              "vital_sbp_noninvasive",
+              "vital_dbp_noninvasive",
+              "vital_map_noninvasive"
+            ]
+          },
+          "LAB_SPECS": {
+            "count": 28,
+            "examples": [
+              "lab_glucose",
+              "lab_sodium",
+              "lab_potassium",
+              "lab_chloride",
+              "lab_bicarbonate",
+              "lab_bun",
+              "lab_creatinine",
+              "lab_calcium"
+            ]
+          },
+          "DIAGNOSIS_DOMAINS": {
+            "count": 8,
+            "examples": [
+              "dx_cardiovascular",
+              "dx_pulmonary",
+              "dx_renal",
+              "dx_neurologic",
+              "dx_gastrointestinal",
+              "dx_infectious",
+              "dx_endocrine",
+              "dx_hematology_oncology"
+            ]
+          }
+        },
+        "declared_total": 69,
+        "resolved_features": null
+      },
+      "mimic_iv": {
+        "selection": "data-resolved",
+        "groups": {
+          "MIMIC_MODALITIES": {
+            "count": 3,
+            "examples": [
+              "ehr_txt",
+              "ehr_tab",
+              "im"
+            ]
+          },
+          "CHEXPERT_PATHOLOGIES": {
+            "count": 14,
+            "examples": [
+              "Atelectasis",
+              "Cardiomegaly",
+              "Consolidation",
+              "Edema",
+              "Enlarged Cardiomediastinum",
+              "Fracture",
+              "Lung Lesion",
+              "Lung Opacity"
+            ]
+          },
+          "ECG_NUMERIC_COLS": {
+            "count": 9,
+            "examples": [
+              "rr_interval",
+              "p_onset",
+              "p_end",
+              "qrs_onset",
+              "qrs_end",
+              "t_end",
+              "p_axis",
+              "qrs_axis"
+            ]
+          }
+        },
+        "declared_total": 26,
+        "resolved_features": null
+      }
+    }
+  },
+  "generated_at": "2026-12-29T14:46:42Z",
   "provenance": {
     "source": "synthetic_smoke",
     "source_label": "Simulated cohort, known ground-truth factors",
-    "git_commit": "0a2a30b",
+    "git_commit": "69d0b4c",
     "git_dirty": true,
-    "generated_at": "2026-12-29T12:54:10Z",
+    "generated_at": "2026-12-29T14:46:42Z",
     "seed": 42,
     "device": "cpu",
     "torch_version": "2.16.0",
@@ -39,21 +235,36 @@
           "title": "JEPA head pretraining loss",
           "caption": "Masked latent-prediction loss per modality trunk against its stop-gradient EMA target encoder. Log y-axis.",
           "width": 1204,
-          "height": 504
+          "height": 504,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage1_jepa/latent_prediction.png",
           "title": "Predicted vs EMA-target latents",
           "caption": "JEPA predicts in representation space, not pixel space: the predictor output at masked patch positions is compared against the stop-gradient EMA target encoder.",
           "width": 1484,
-          "height": 490
+          "height": 490,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage1_jepa/modality_inputs.png",
           "title": "Trunk inputs and masking",
           "caption": "The context/target split each trunk sees: a masked genomic window set, an EHR trajectory split at the forecast horizon, and the 3D patch grid with target patches held out.",
           "width": 1484,
-          "height": 476
+          "height": 476,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         }
       ],
       "charts": []
@@ -83,14 +294,24 @@
           "title": "Graceful missing-modality projection",
           "caption": "PCA of the fused patient latent for every modality subset. Patients with any subset of 1 to 4 modalities map into the same manifold; the bar panel shows how far each subset lands from the full-modality latent.",
           "width": 1484,
-          "height": 532
+          "height": 532,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage2_fusion/rollout_drift.png",
           "title": "Rollout drift and reality check",
           "caption": "Mahalanobis distance of the rolled-out latent from the fitted training manifold, against rollout horizon, with the in-distribution threshold marked.",
           "width": 1484,
-          "height": 490
+          "height": 490,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         }
       ],
       "charts": []
@@ -120,14 +341,24 @@
           "title": "age + 0 identity preservation",
           "caption": "Decoding the latent before and after a zero-length continuous-time rollout, at fixed nuisance u. A correct world model leaves the volume unchanged.",
           "width": 1484,
-          "height": 462
+          "height": 462,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage3_decoders/decoder_reconstruction.png",
           "title": "Conditioned decoder reconstruction",
           "caption": "Mid-plane slices of the synthetic phantom, its CVAE reconstruction conditioned on the frozen shared latent, and the absolute error.",
           "width": 1176,
-          "height": 616
+          "height": 616,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         }
       ],
       "charts": []
@@ -161,28 +392,48 @@
           "title": "Cross-modal clinical readout",
           "caption": "Ridge probes fitted on train latents and scored on held-out subjects. Each cell is the R\u00b2 for predicting that clinical variable from that modality alone, so the row for gen shows exactly which tabular variables genomics carries.",
           "width": 1484,
-          "height": 588
+          "height": 588,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage4_evaluation/cohort_breakdown.png",
           "title": "Error and per-cohort generalisation",
           "caption": "Left: held-out mean absolute error in each variable's own units. Right: the same fused-latent probe scored separately within each simulated cohort, which is where site effects and acquisition differences show up.",
           "width": 1484,
-          "height": 560
+          "height": 560,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage4_evaluation/reconstruction_fidelity.png",
           "title": "Generated image fidelity",
           "caption": "PSNR and SSIM between held-out volumes and their decoder reconstructions, with the worst-SSIM case shown so the failure mode is visible rather than averaged away.",
           "width": 1484,
-          "height": 504
+          "height": 504,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         },
         {
           "path": "stages/stage4_evaluation/survival_performance.png",
           "title": "Survival discrimination and calibration",
           "caption": "Held-out C-index with mean survival curves above and below the median predicted risk, Brier score at four horizons against the uninformative 0.25 line, and a reliability curve with its expected calibration error.",
           "width": 1484,
-          "height": 504
+          "height": 504,
+          "formats": [
+            "svg",
+            "png",
+            "pdf"
+          ]
         }
       ],
       "charts": []

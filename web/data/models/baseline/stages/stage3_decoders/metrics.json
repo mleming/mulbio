@@ -3,9 +3,9 @@
   "provenance": {
     "source": "synthetic_smoke",
     "source_label": "Simulated cohort, known ground-truth factors",
-    "git_commit": "0a2a30b",
-    "git_dirty": true,
-    "generated_at": "2026-12-29T12:53:07Z",
+    "git_commit": "69d0b4c",
+    "git_dirty": false,
+    "generated_at": "2026-12-29T14:45:44Z",
     "seed": 42,
     "device": "cpu",
     "torch_version": "2.16.0",
