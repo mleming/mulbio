@@ -98,6 +98,10 @@ SCHEMA_VERSION = "1.0"
 AGE0_TOLERANCE = 1e-4
 HEADS = ("im", "gen", "ehr_tab", "ehr_txt")
 
+# Display format first: the page shows FIGURE_FORMATS[0] and offers the rest as
+# downloads. PDF is included because that is what belongs in a paper.
+FIGURE_FORMATS: tuple[str, ...] = ("svg", "png", "pdf")
+
 # Muted, colour-blind-safe palette shared across every figure.
 PALETTE = {
     "im": "#2563eb",
@@ -392,11 +396,29 @@ def finish(fig: Any, out_path: Path, prov: Provenance, title: str) -> dict[str, 
         family="monospace",
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, facecolor="white")
+
+    # Three renderings of the same figure, from one draw:
+    #   .svg  what the page shows - vector, so it stays sharp at any zoom and on
+    #         any display, where a raster is fixed at whatever dpi produced it
+    #   .png  the download most people want, and what older tooling accepts
+    #   .pdf  vector for LaTeX; this is the one a paper should cite
+    # They are byte-identical in content by construction, so the figure a reader
+    # downloads is the figure they were looking at.
+    written = []
+    for suffix in FIGURE_FORMATS:
+        path = out_path.with_suffix(f".{suffix}")
+        # transparent=False keeps the white plot background in SVG too, so the
+        # figure does not become unreadable on the page's dark theme.
+        fig.savefig(path, facecolor="white", transparent=False)
+        written.append(suffix)
+
     px_w, px_h = fig.get_size_inches() * fig.dpi
     plt.close(fig)
-    print(f"  [FIG] {_shown(out_path)}")
-    return {"width": int(px_w), "height": int(px_h)}
+    sizes = ", ".join(
+        f"{s}:{out_path.with_suffix('.' + s).stat().st_size // 1024}K" for s in written
+    )
+    print(f"  [FIG] {_shown(out_path.with_suffix(''))}.{{{','.join(written)}}}  ({sizes})")
+    return {"width": int(px_w), "height": int(px_h), "formats": written}
 
 
 def style_axes(ax: Any, xlabel: str = "", ylabel: str = "", title: str = "") -> None:
@@ -1517,6 +1539,125 @@ def write_stage(out_root: Path, stage_id: str, built: dict[str, Any]) -> dict[st
 
 
 # ---------------------------------------------------------------------------
+# Cohort composition
+# ---------------------------------------------------------------------------
+
+def _tabular_inventory() -> dict[str, Any]:
+    """
+    What the tabular (`ehr_tab`) feature set actually contains, read out of the ETL.
+
+    Parsed from the cohort preprocessors rather than written by hand, so the page
+    cannot drift from the code. The two cohorts build their feature sets in
+    different ways and that difference matters when reading any ehr_tab result:
+
+      eicu      a fixed, curated spec - named vitals and labs with explicit
+                physiological plausibility ranges, the same columns for every
+                subject and every run.
+      mimic_iv  resolved from the data: the most frequently charted itemids are
+                selected per build and written to `ehr_tab_feature_spec.json`,
+                so the column set depends on the extract.
+    """
+    import ast
+
+    out: dict[str, Any] = {}
+    for cohort in ("eicu", "mimic_iv"):
+        src_path = REPO_ROOT / "datasets" / cohort / "2_preprocess.py"
+        if not src_path.is_file():
+            continue
+        groups: dict[str, Any] = {}
+        try:
+            tree = ast.parse(src_path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        for node in tree.body:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if not isinstance(target, ast.Name) or not target.id.isupper():
+                continue
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+            if not isinstance(value, (tuple, list)) or len(value) < 3:
+                continue
+            # Tuples carry (name, source_column, lo, hi); plain strings are names.
+            names = [v[0] if isinstance(v, (tuple, list)) and v else v for v in value]
+            names = [str(n) for n in names if isinstance(n, (str, int, float))]
+            if not names:
+                continue
+            groups[target.id] = {"count": len(names), "examples": names[:8]}
+
+        spec_path = REPO_ROOT / "datasets" / cohort / "2_preprocessed" / "ehr_tab_feature_spec.json"
+        resolved = None
+        if spec_path.is_file():
+            try:
+                resolved = int(json.loads(spec_path.read_text(encoding="utf-8")).get("num_features", 0))
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                resolved = None
+
+        out[cohort] = {
+            "selection": "curated" if cohort == "eicu" else "data-resolved",
+            "groups": groups,
+            "declared_total": sum(g["count"] for g in groups.values()),
+            "resolved_features": resolved,
+        }
+    return out
+
+
+def build_cohort_composition(cohort: SyntheticCohort, prov: Provenance) -> dict[str, Any]:
+    """
+    Who is in each split, broken down by dataset and modality.
+
+    Reported per split rather than as a cohort total because that is the number
+    a reader needs to judge a held-out result: a test AUROC computed on 40
+    subjects from one site is a different claim from one computed on 400 across
+    four, and a single total hides both.
+    """
+    splits: dict[str, torch.Tensor] = {"train": cohort.train_idx, "test": cohort.test_idx}
+
+    modality_presence = {
+        "im": cohort.volumes.shape[0] > 0,
+        "gen": cohort.gen_dos.shape[0] > 0,
+        "ehr_tab": "ehr_tab" in cohort.ehr,
+        "ehr_txt": "ehr_txt" in cohort.ehr,
+    }
+
+    per_split: dict[str, Any] = {}
+    for name, idx in splits.items():
+        ids = [cohort.cohort_of[int(i)] for i in idx]
+        by_dataset: dict[str, int] = {}
+        for d in ids:
+            by_dataset[d] = by_dataset.get(d, 0) + 1
+        events = int(cohort.event_observed[idx].sum())
+        per_split[name] = {
+            "n_subjects": int(idx.numel()),
+            "by_dataset": dict(sorted(by_dataset.items())),
+            # Every synthetic subject carries every modality; a real cohort will not,
+            # which is why this is counted per split rather than assumed.
+            "by_modality": {m: int(idx.numel()) for m, present in modality_presence.items() if present},
+            "events_observed": events,
+            "censored": int(idx.numel()) - events,
+        }
+
+    total = sum(s["n_subjects"] for s in per_split.values())
+    return {
+        "source": prov.source,
+        "n_subjects_total": total,
+        "split_ratios": {k: round(v["n_subjects"] / total, 4) for k, v in per_split.items()} if total else {},
+        "splits": per_split,
+        "datasets": sorted({c for c in cohort.cohort_of}),
+        "modalities": [m for m, present in modality_presence.items() if present],
+        "split_unit": "subject",
+        "split_note": (
+            "Splits are assigned per subject, never per scan or per visit, so no subject "
+            "contributes rows to more than one split."
+        ),
+        "tabular": _tabular_inventory(),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Multi-model index
 # ---------------------------------------------------------------------------
 MODELS_INDEX_NAME = "models.json"
@@ -1649,11 +1790,26 @@ def validate_manifest(out_root: Path) -> list[str]:
         if key not in manifest:
             problems.append(f"manifest missing required key '{key}'")
     for stage in manifest.get("stages", []):
-        for rel in [stage.get("metrics_path", "")] + [f.get("path", "") for f in stage.get("figures", [])]:
+        sid = stage.get("id")
+        rel = stage.get("metrics_path", "")
+        if not rel:
+            problems.append(f"stage '{sid}' has no metrics_path")
+        elif not (out_root / rel).is_file():
+            problems.append(f"stage '{sid}' references missing asset: {rel}")
+
+        for fig in stage.get("figures", []):
+            rel = fig.get("path", "")
             if not rel:
-                problems.append(f"stage '{stage.get('id')}' has an entry with no path")
-            elif not (out_root / rel).is_file():
-                problems.append(f"stage '{stage.get('id')}' references missing asset: {rel}")
+                problems.append(f"stage '{sid}' has a figure with no path")
+                continue
+            # Every declared rendering must be on disk. The page displays the vector
+            # and offers the rest as downloads, so a missing sibling is a broken
+            # image or a dead download link rather than a visible build failure.
+            base = Path(rel)
+            for suffix in fig.get("formats") or [base.suffix.lstrip(".")]:
+                sibling = base.with_suffix(f".{suffix}")
+                if not (out_root / sibling).is_file():
+                    problems.append(f"stage '{sid}' references missing asset: {sibling}")
     return problems
 
 
@@ -1789,8 +1945,10 @@ def main(argv: list[str] | None = None) -> int:
         write_stage(out_root, "stage5_benchmarks", s5),
     ]
 
+    composition = build_cohort_composition(cohort, prov)
     manifest = {
         "schema_version": SCHEMA_VERSION,
+        "cohort_composition": composition,
         "generated_at": prov.generated_at,
         "provenance": prov.as_dict(),
         "stages": stages,

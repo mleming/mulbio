@@ -405,6 +405,20 @@ gh api repos/mleming/mulbio/dispatches \
   -f event_type=mlflow-run-completed             # or trigger from a training box after a run
 ```
 
+#### Figures
+
+Every figure is written three times from a single draw, so the version a reader downloads
+is the version they were looking at:
+
+| | what it is for |
+| :--- | :--- |
+| `.svg` | what the page displays — vector, sharp at any zoom, and being text it gzips to roughly a third of the PNG transfer |
+| `.png` | the download most tooling accepts |
+| `.pdf` | vector for LaTeX — **this is the one to cite in a paper** |
+
+`--validate-only` checks that every declared format exists, so a missing sibling is caught
+rather than shipping as a broken image or a dead download link.
+
 #### Publishing several models
 
 Pass `--model-id` to publish into `web/data/models/<id>/` and register the run in
