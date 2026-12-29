@@ -165,6 +165,21 @@ class SubjectSplitAssignment:
         return inst
 
 
+def normalize_ratios(ratios: tuple[float, float, float]) -> tuple[float, float, float]:
+    """Scale `ratios` to sum to 1.
+
+    A split file stores the normalized form, so anything comparing a config's ratios
+    against a stored split must normalize first: a config of `[8, 1, 1]` describes the
+    same split as `[0.8, 0.1, 0.1]` and must not be reported as a mismatch.
+    """
+    if len(ratios) != 3 or any(r < 0.0 for r in ratios):
+        raise ValueError(f"ratios must be 3 non-negative floats, got {ratios!r}")
+    total = sum(ratios)
+    if total <= 0.0:
+        raise ValueError("Sum of split ratios must be positive.")
+    return (ratios[0] / total, ratios[1] / total, ratios[2] / total)
+
+
 def _subject_hash_key(seed: int, dataset: str, subject_id: str) -> str:
     digest = hashlib.sha256(f"{seed}:{dataset}:{subject_id}".encode()).hexdigest()
     return f"{digest}:{subject_id}"
@@ -256,12 +271,7 @@ def build_stratified_subject_splits(
     partly covered -- MIMIC-IV has far more EHR subjects than MIMIC-CXR radiographs --
     stay balanced in the part that is still free to assign.
     """
-    if len(ratios) != 3 or any(r < 0.0 for r in ratios):
-        raise ValueError(f"ratios must be 3 non-negative floats, got {ratios!r}")
-    total_r = sum(ratios)
-    if total_r <= 0.0:
-        raise ValueError("Sum of split ratios must be positive.")
-    norm_ratios = (ratios[0] / total_r, ratios[1] / total_r, ratios[2] / total_r)
+    norm_ratios = normalize_ratios(ratios)
 
     if records is None:
         all_records, _ = resolve_tensor_records(
@@ -482,7 +492,13 @@ def build_subject_dataset_splits(
     source, external, provenance = resolve_official_split(dataset, use_official_split)
 
     if split_file is not None and split_file.is_file():
-        assignment = SubjectSplitAssignment.load_json(split_file, expect_source=source)
+        assignment = SubjectSplitAssignment.load_json(
+            split_file,
+            expect_dataset=dataset,
+            expect_seed=seed,
+            expect_ratios=normalize_ratios(ratios),
+            expect_source=source,
+        )
     else:
         assignment = build_stratified_subject_splits(
             dataset=dataset,
@@ -542,7 +558,13 @@ def build_pair_dataset_splits(
     source, external, provenance = resolve_official_split(dataset, use_official_split)
 
     if split_file is not None and split_file.is_file():
-        assignment = SubjectSplitAssignment.load_json(split_file, expect_source=source)
+        assignment = SubjectSplitAssignment.load_json(
+            split_file,
+            expect_dataset=dataset,
+            expect_seed=seed,
+            expect_ratios=normalize_ratios(ratios),
+            expect_source=source,
+        )
     else:
         assignment = build_stratified_subject_splits(
             dataset=dataset,

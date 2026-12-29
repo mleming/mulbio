@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import re
@@ -70,9 +71,11 @@ try:
         leave_one_cohort_out,
         multistep_additivity,
         persistence_skill,
+        random_encoder_control,
         sex_probe,
         site_probe,
         time_reversal_consistency,
+        unimodal_ablation,
     )
     from mulbio.eval.clinical import (  # noqa: E402
         brier_score,
@@ -1330,6 +1333,36 @@ def _chart(chart_id: str, kind: str, title: str, caption: str, **payload: Any) -
     return {"id": chart_id, "kind": kind, "title": title, "caption": caption, **payload}
 
 
+def _reinitialized(module: Any, seed: int) -> tuple[Any, dict[str, int]]:
+    """An architecturally identical copy of `module` with freshly initialised weights.
+
+    Deep-copied rather than reconstructed so the random control cannot accidentally
+    differ in width, depth or head count from the trained model it is compared
+    against -- if it did, the control would be measuring architecture, not training.
+
+    `reset_parameters()` covers standard layers; bare `nn.Parameter`s (positional and
+    class embeddings) have no such hook and are redrawn transformer-style. Counts are
+    returned so a low-coverage reinit cannot pass unnoticed.
+    """
+    clone = copy.deepcopy(module)
+    torch.manual_seed(seed)
+    covered: set[int] = set()
+    for m in clone.modules():
+        if hasattr(m, "reset_parameters"):
+            m.reset_parameters()
+            covered.update(id(q) for q in m.parameters(recurse=False))
+    stats = {"reset_parameters": 0, "redrawn": 0}
+    with torch.no_grad():
+        for q in clone.parameters():
+            if id(q) in covered:
+                stats["reset_parameters"] += 1
+            else:
+                q.normal_(0.0, 0.02)
+                stats["redrawn"] += 1
+    clone.eval()
+    return clone, stats
+
+
 def build_stage5(
     out_dir: Path, prov: Provenance, device: torch.device,
     cohort: SyntheticCohort, encoders: dict[str, Any], fusion: Any,
@@ -1362,6 +1395,33 @@ def build_stage5(
     results.append(brain_age_probe(z, age_years))
     loco = leave_one_cohort_out(z, age_years, cohort.cohort_of, task="regression")
     results.extend(loco)
+
+    # --- controls ---------------------------------------------------------------
+    # Two comparisons that can invalidate everything above, both on this same split.
+    # They are run here rather than offered as an option because a control nobody
+    # runs is not a control.
+    untrained = {k: _reinitialized(m, prov.seed + 1)[0] for k, m in encoders.items()}
+    fusion_untrained, fuse_stats = _reinitialized(fusion, prov.seed + 1)
+    with torch.no_grad():
+        per_mod_rand = _encode_all(untrained, cohort, idx, device)
+        z_rand = F.normalize(
+            fusion_untrained({k: v.to(device) for k, v in per_mod_rand.items()}), p=2, dim=-1
+        ).cpu()
+    print(f"  [CONTROL] untrained stack rebuilt (fusion: {fuse_stats})")
+
+    results.append(random_encoder_control(z, z_rand, age_years, name="random_encoder_age"))
+    results.append(random_encoder_control(z, z_rand, sex, name="random_encoder_sex"))
+    # Ablated on severity, not age or sex: those are planted in the imaging signal
+    # alone, so no fusion could beat imaging on them and the control would read red
+    # for a structural reason rather than a real one. Severity is driven by `genetic`
+    # (r~0.47, carried by `gen`) and also written into the imaging basis, so beating
+    # every single modality on it genuinely requires combining two of them.
+    # Per-modality latents are L2-normalised to match `z`, which is. Comparing a
+    # normalised fused latent against un-normalised unimodal ones would charge
+    # fusion for the normalisation rather than for the fusion.
+    per_mod_n = {k: F.normalize(v.cpu(), p=2, dim=-1) for k, v in per_mod.items()}
+    results.append(unimodal_ablation(z, per_mod_n, cohort.factors["severity"],
+                                     name="unimodal_ablation_severity"))
 
     # --- world-model invariants ------------------------------------------------
     def rollout(zz: torch.Tensor, months: float) -> torch.Tensor:
@@ -1405,6 +1465,8 @@ def build_stage5(
     invariants = [r for r in results if r.name in
                   {"identity_at_zero", "multistep_additivity", "time_reversal_error",
                    "persistence_skill"}]
+    controls = [r for r in results
+                if r.name.startswith(("random_encoder_", "unimodal_ablation_"))]
 
     charts = [
         _chart(
@@ -1424,6 +1486,15 @@ def build_stage5(
                      "baseline": r.baseline, "n": r.n} for r in loco],
             value_label="MAE (years)", baseline_label="predict train mean",
             lower_is_better=True,
+        ),
+        _chart(
+            "controls", "verdict_bars",
+            "Controls",
+            "The two comparisons that can invalidate everything above, both on this "
+            "same split. A trained encoder must beat its own untrained weights, and a "
+            "fused latent must beat its own best single modality -- otherwise the "
+            "probe, not the representation, is doing the work.",
+            series=[r.to_dict() for r in controls],
         ),
         _chart(
             "invariants", "verdict_bars",
@@ -1605,6 +1676,63 @@ def _tabular_inventory() -> dict[str, Any]:
     return out
 
 
+def build_split_provenance(cohorts: dict[str, int], seed: int) -> dict[str, Any]:
+    """Which split each detected Tier-3 cohort is partitioned by.
+
+    The comparability claim lives or dies on this: a number computed on a locally
+    derived split cannot be set beside a published baseline, however well it scores.
+    Reporting it next to the numbers keeps the claim checkable instead of implied.
+    """
+    from mulbio.data.official_splits import has_official_split, official_split_source
+
+    per_cohort: dict[str, Any] = {}
+    for cohort in sorted(cohorts):
+        entry: dict[str, Any] = {
+            "publishes_a_split": has_official_split(cohort),
+            "published_source": official_split_source(cohort),
+            "split_source": None,
+            "comparable": False,
+            "note": "",
+        }
+        split_file = REPO_ROOT / "datasets" / cohort / "3_tensor" / f"splits_seed{seed}.json"
+        if not split_file.is_file():
+            entry["note"] = "no split file yet; written on the first training run"
+        else:
+            try:
+                raw = json.loads(split_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                entry["note"] = f"split file unreadable ({type(exc).__name__})"
+            else:
+                source = str(raw.get("split_source", "hash"))
+                prov = raw.get("split_provenance", {}) or {}
+                entry["split_source"] = source
+                entry["counts"] = raw.get("counts", {})
+                entry["comparable"] = source != "hash"
+                if entry["comparable"]:
+                    entry["published_subjects"] = prov.get("external_subjects")
+                    entry["local_subjects"] = prov.get("local_subjects")
+                    entry["note"] = (
+                        f"{prov.get('external_subjects', '?')} subject(s) placed by the "
+                        f"published split; {prov.get('local_subjects', '?')} assigned locally"
+                    )
+                elif entry["publishes_a_split"]:
+                    entry["note"] = (
+                        "this cohort publishes a split but the local one is in use; "
+                        "results are NOT comparable to published baselines"
+                    )
+                else:
+                    entry["note"] = "cohort publishes no split; a local split is the only option"
+        per_cohort[cohort] = entry
+
+    comparable = sorted(c for c, e in per_cohort.items() if e["comparable"])
+    return {
+        "seed": seed,
+        "cohorts": per_cohort,
+        "any_comparable": bool(comparable),
+        "comparable_cohorts": comparable,
+    }
+
+
 def build_cohort_composition(cohort: SyntheticCohort, prov: Provenance) -> dict[str, Any]:
     """
     Who is in each split, broken down by dataset and modality.
@@ -1643,6 +1771,7 @@ def build_cohort_composition(cohort: SyntheticCohort, prov: Provenance) -> dict[
     total = sum(s["n_subjects"] for s in per_split.values())
     return {
         "source": prov.source,
+        "split_provenance": build_split_provenance(prov.tier3_cohorts, prov.seed),
         "n_subjects_total": total,
         "split_ratios": {k: round(v["n_subjects"] / total, 4) for k, v in per_split.items()} if total else {},
         "splits": per_split,

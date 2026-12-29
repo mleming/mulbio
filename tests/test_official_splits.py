@@ -282,3 +282,85 @@ def test_split_files_predating_provenance_load_as_hash(tmp_path: Path) -> None:
 def test_overlap_with_cohort_counts_matches() -> None:
     assert overlap_with_cohort({"a": "train", "b": "test"}, ["a", "b", "c"]) == (2, 3)
     assert overlap_with_cohort({}, ["a"]) == (0, 1)
+
+
+# ------------------------------------------------- the dataset/seed/ratios guard
+# These expectations were previously never passed at the production call sites, so a
+# changed seed was silently ignored despite the docstring promising otherwise.
+
+
+def _frozen(tmp_path: Path, seed: int = 42, ratios: tuple[float, float, float] = (0.8, 0.1, 0.1)):
+    import torch
+
+    sids = [f"s{i}" for i in range(20)]
+    for s in sids:
+        d = tmp_path / s / "ehr_tab"
+        d.mkdir(parents=True, exist_ok=True)
+        torch.save({"values": torch.zeros(2, 3), "days_from_t0": torch.zeros(2)}, d / "e.pt")
+    recs = [
+        TensorEventRecord(
+            dataset="oasis", subject_id=s, modality="ehr_tab", t0_iso="2000-01-01",
+            acq_date_iso="2000-01-01", days_from_t0=0.0, is_static=False,
+            rel_path=f"{s}/ehr_tab/e.pt", abs_path=tmp_path / s / "ehr_tab" / "e.pt",
+        )
+        for s in sids
+    ]
+    path = tmp_path / "splits_seed42.json"
+    build_stratified_subject_splits(
+        dataset="oasis", records=recs, seed=seed, ratios=ratios
+    ).save_json(path)
+    return path
+
+
+def test_a_matching_configuration_is_accepted(tmp_path: Path) -> None:
+    from mulbio.data.splits import build_subject_dataset_splits
+
+    path = _frozen(tmp_path)
+    _, assignment = build_subject_dataset_splits(
+        dataset="oasis", tier_root=tmp_path, split_file=path, seed=42, ratios=(0.8, 0.1, 0.1)
+    )
+    assert len(assignment.train) + len(assignment.val) + len(assignment.test) == 20
+
+
+def test_a_changed_seed_no_longer_passes_silently(tmp_path: Path) -> None:
+    from mulbio.data.splits import build_subject_dataset_splits
+
+    path = _frozen(tmp_path)
+    with pytest.raises(ValueError, match="seed: file=42 requested=1337"):
+        build_subject_dataset_splits(
+            dataset="oasis", tier_root=tmp_path, split_file=path, seed=1337,
+            ratios=(0.8, 0.1, 0.1),
+        )
+
+
+def test_changed_ratios_are_rejected(tmp_path: Path) -> None:
+    from mulbio.data.splits import build_subject_dataset_splits
+
+    path = _frozen(tmp_path)
+    with pytest.raises(ValueError, match="ratios"):
+        build_subject_dataset_splits(
+            dataset="oasis", tier_root=tmp_path, split_file=path, seed=42,
+            ratios=(0.7, 0.15, 0.15),
+        )
+
+
+def test_equivalent_unnormalized_ratios_are_not_a_mismatch(tmp_path: Path) -> None:
+    """`[8, 1, 1]` describes the same split as `[0.8, 0.1, 0.1]`; the file stores the
+    normalized form, so comparing raw against stored would reject a valid config."""
+    from mulbio.data.splits import build_subject_dataset_splits
+
+    path = _frozen(tmp_path)
+    _, assignment = build_subject_dataset_splits(
+        dataset="oasis", tier_root=tmp_path, split_file=path, seed=42, ratios=(8.0, 1.0, 1.0)
+    )
+    assert assignment.ratios == pytest.approx((0.8, 0.1, 0.1))
+
+
+def test_normalize_ratios_rejects_degenerate_input() -> None:
+    from mulbio.data.splits import normalize_ratios
+
+    assert normalize_ratios((8.0, 1.0, 1.0)) == pytest.approx((0.8, 0.1, 0.1))
+    with pytest.raises(ValueError, match="positive"):
+        normalize_ratios((0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="non-negative"):
+        normalize_ratios((-1.0, 1.0, 1.0))

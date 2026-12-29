@@ -327,6 +327,44 @@ are not comparable across runs with different EMA schedules.
 
 ## Evaluation
 
+### Controls
+
+Two comparisons run on every build, in [`src/mulbio/eval/benchmarks.py`](src/mulbio/eval/benchmarks.py),
+because each can invalidate every other number on the page and neither costs anything extra:
+
+| Control | Compares | Fails when |
+| --- | --- | --- |
+| `random_encoder_control` | the trained stack against **architecturally identical, freshly initialised** weights, same probe and same split | training buys less than `margin` over an untrained encoder |
+| `unimodal_ablation` | the fused latent against **its own best single modality** | fusion does not beat the best modality it was built from |
+
+The random encoder is a demanding baseline rather than a formality: a random projection of a
+structured input preserves a great deal, and in the synthetic smoke build it reaches R² ≈ 0.34–0.88
+on its own. Self-supervised results have repeatedly collapsed when someone finally ran this.
+
+The ablation is stronger evidence than any external baseline for the multimodal claim, because both
+sides share the cohort, the split, the probe and the compute — there is no confound left to argue
+about. It is scored on `severity`, which is driven by `genetic` (carried by `gen`) *and* written into
+the imaging basis, so beating every single modality on it genuinely requires combining two. Scoring
+it on age or sex would be meaningless: both are planted in the imaging signal alone, so no fusion
+could win and the control would read red for a structural reason rather than a real one.
+
+### Baseline provenance
+
+Every `BenchmarkResult` baseline carries a tier, because a reviewer's first question about a
+comparison table is which cells were measured and which were copied:
+
+| Tier | Meaning | Rendering |
+| --- | --- | --- |
+| `TIER_ANALYTIC` | chance, majority class, predict-the-mean | solid marker |
+| `TIER_SAME_SPLIT` | computed here, on this same split | solid marker |
+| `TIER_EXTERNAL` | computed here, on a cohort the baseline never trained on | solid marker |
+| `TIER_LITERATURE` | reported in a paper, **not** computed here | dashed marker, labelled *published* |
+
+A `TIER_LITERATURE` baseline without a `baseline_source` raises at construction: an uncited
+published number cannot be checked, so it cannot be built. On the experiments page a published
+baseline is drawn with a dashed marker and a *published* label, so it can never be mistaken for a
+number this repository measured.
+
 Beyond the self-supervised objective, [`src/mulbio/eval/clinical.py`](src/mulbio/eval/clinical.py)
 scores the frozen representations the way a clinical reviewer would ask, always on held-out
 subjects:

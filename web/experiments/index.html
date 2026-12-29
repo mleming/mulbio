@@ -1679,6 +1679,9 @@
             `value ${vizEsc(vizFmt(b.value, b.unit))} ${vizEsc(b.unit || '')}`,
             b.baseline !== null && b.baseline !== undefined
               ? `baseline ${vizEsc(vizFmt(b.baseline, b.unit))} (${vizEsc(b.baseline_label || '')})` : '',
+            b.baseline_tier_label
+              ? `baseline provenance: <strong>${vizEsc(b.baseline_tier_label)}</strong>`
+                + (b.baseline_source ? ` &mdash; ${vizEsc(b.baseline_source)}` : '') : '',
             b.higher_is_better === false ? 'lower is better' : 'higher is better',
             b.n ? `n = ${b.n}` : '',
             b.interpretation ? `<em>${vizEsc(b.interpretation)}</em>` : '',
@@ -1690,7 +1693,10 @@
               <rect x="${VIZ_PAD.l}" y="${cy - 7}" width="${innerW}" height="14" rx="4" fill="var(--viz-grid)" opacity=".5"></rect>
               <rect class="viz-bar" x="${VIZ_PAD.l}" y="${cy - 7}" width="${vW.toFixed(1)}" height="14" rx="4" fill="${v.tone}"></rect>
               ${bX !== null ? `<line x1="${bX.toFixed(1)}" x2="${bX.toFixed(1)}" y1="${cy - 11}" y2="${cy + 11}"
-                     stroke="var(--viz-ink)" stroke-width="2" stroke-linecap="round" opacity=".55"></line>` : ''}
+                     stroke="var(--viz-ink)" stroke-width="2" stroke-linecap="round" opacity=".55"
+                     ${b.baseline_tier === 3 ? 'stroke-dasharray="3 2"' : ''}></line>` : ''}
+              ${b.baseline_tier === 3 ? `<text class="viz-tick" x="${(bX + 5).toFixed(1)}" y="${cy - 13}"
+                     fill="var(--viz-ink)" opacity=".75" font-size="9">published</text>` : ''}
               <text class="viz-value" x="${w - VIZ_PAD.r + 10}" y="${cy + 4}">${vizEsc(vizFmt(b.value, b.unit))}</text>
               <text class="viz-tick" x="${w - 12}" y="${cy + 4}" text-anchor="end" fill="${v.tone}">${v.mark}</text>
             </g>`;
@@ -2062,6 +2068,42 @@
         const datasets = c.datasets || [];
         const modalities = c.modalities || [];
 
+        // Which split each cohort is partitioned by. A number computed on a locally
+        // derived split cannot be set beside a published baseline, so the claim is
+        // stated next to the counts rather than left implied.
+        const sp = c.split_provenance;
+        let splitPanel = '';
+        if (sp && sp.cohorts && Object.keys(sp.cohorts).length) {
+          const rows = Object.keys(sp.cohorts).sort().map((name) => {
+            const e = sp.cohorts[name] || {};
+            const ok = !!e.comparable;
+            const badge = ok
+              ? '<span class="rounded px-1.5 py-0.5 text-[10px] font-semibold"'
+                + ' style="background:color-mix(in srgb, var(--viz-good) 18%, transparent);'
+                + ' color:var(--viz-good)">published split</span>'
+              : '<span class="rounded px-1.5 py-0.5 text-[10px] font-semibold"'
+                + (e.publishes_a_split
+                    ? ' style="background:color-mix(in srgb, var(--viz-critical) 18%, transparent);'
+                      + ' color:var(--viz-critical)">local split</span>'
+                    : ' style="background:var(--viz-grid);color:inherit">local split</span>');
+            return `<tr class="border-b border-slate-100 dark:border-slate-800">
+              <td class="px-3 py-1.5 font-medium text-slate-800 dark:text-slate-100">${escapeHtml(name)}</td>
+              <td class="px-3 py-1.5">${badge}</td>
+              <td class="px-3 py-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">${escapeHtml(e.split_source || '--')}</td>
+              <td class="px-3 py-1.5 text-[11px] text-slate-600 dark:text-slate-400">${escapeHtml(e.note || '')}</td>
+            </tr>`;
+          }).join('');
+          splitPanel = `
+            <div class="mt-4">
+              <h4 class="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Split provenance</h4>
+              <p class="mb-2 text-[11px] text-slate-600 dark:text-slate-400">
+                Results are directly comparable to published baselines only for cohorts
+                evaluated on a published split.
+              </p>
+              <table class="w-full text-xs"><tbody>${rows}</tbody></table>
+            </div>`;
+        }
+
         const headCell = (t, extra = '') =>
           `<th class="px-3 py-2 text-left font-semibold text-slate-600 dark:text-slate-300 ${extra}">${escapeHtml(t)}</th>`;
         const numCell = (v, strong = false) =>
@@ -2148,6 +2190,7 @@
                 <tbody>${rows.join('')}</tbody>
               </table>
             </div>
+            ${splitPanel}
             ${tabular ? `<div class="mt-4 border-t border-slate-200 pt-3 dark:border-slate-700">
               <h3 class="text-xs font-semibold text-slate-800 dark:text-slate-100">Tabular features (<code class="font-mono">ehr_tab</code>)</h3>
               <p class="mt-1 max-w-3xl text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
