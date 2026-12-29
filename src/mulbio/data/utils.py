@@ -28,6 +28,8 @@ from pathlib import Path
 from pathlib import Path as _u_Path
 from typing import IO, Any, Literal
 
+from mulbio._env import install_hint
+
 
 def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
     if not root_dir.is_dir():
@@ -941,5 +943,5 @@ def verify_text_tokenizer_consistency(
         "These id spaces are not comparable, and the trunk cannot detect the difference. "
         "Re-run `3_tensorize.py --overwrite` for the affected cohort with one tokenizer. "
         f"({BYTE_TOKENIZER_ID!r} means `transformers` was missing: "
-        'install it with `pip install "mulbio[text]"` before re-running.)'
+        "install the text extra before re-running.)\n" + install_hint("mulbio[text]")
     )

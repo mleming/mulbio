@@ -39,12 +39,21 @@ No data or GPU required — this trains every stage end to end on a simulated co
 
 ```bash
 git clone https://github.com/mleming/mulbio && cd mulbio
+
+python3 -m venv .venv && source .venv/bin/activate   # see the note below
 pip install -e ".[dev,api,pages]"
 
-pytest                                           # 66 tests, ~2 min on CPU
-python3 scripts/build_pages_assets.py            # all 4 stages + held-out metrics -> web/data/
+pytest                                           # ~2 min on CPU
+python3 scripts/build_pages_assets.py            # all 5 stages + held-out metrics -> web/data/
 python3 trainer.py configs/smoke_gen_1000g.json  # a single JEPA trunk on synthetic input
 ```
+
+> **Use a virtual environment.** Python installed by Homebrew, or by a Linux package
+> manager, is marked externally managed under [PEP 668](https://peps.python.org/pep-0668/):
+> `pip install` into it fails with `externally-managed-environment`. The `venv` line
+> above avoids that. If you hit it anyway, that is what it means — prefer a venv over
+> `--break-system-packages`, which can damage the system Python.
+
 
 Then open [`web/index.html`](web/index.html) locally, or browse the published build at
 [mleming.github.io/mulbio/experiments](https://mleming.github.io/mulbio/experiments/).
@@ -386,7 +395,7 @@ content. Live MLflow runs are layered on at deploy time by
 unreachable the dashboard reports that rather than substituting placeholder numbers.
 
 ```bash
-pip install -e ".[pages]"                        # once: adds matplotlib for rendering
+pip install -e ".[pages]"                        # once: adds matplotlib for rendering (inside a venv)
 python3 scripts/build_pages_assets.py            # regenerate web/data/ metrics and figures
 git add web/data && git commit -m "Refresh Pages stage artifacts"
 git push origin main                             # the push triggers the deploy

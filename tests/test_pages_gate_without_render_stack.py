@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -93,3 +94,70 @@ def test_rendering_without_the_stack_fails_cleanly(blocked_stack: Path, tmp_path
     assert result.returncode == 2, f"stdout={result.stdout}\nstderr={result.stderr}"
     assert "pages" in result.stderr.lower()
     assert "Traceback" not in result.stderr
+
+
+def test_install_hint_is_usable_when_the_render_stack_is_absent(blocked_stack: Path, tmp_path: Path) -> None:
+    """
+    The hint is produced on the failure path, so it must not depend on anything the
+    failure means is missing. Importing it inside the lazy block bound the name only
+    when the block SUCCEEDED, so the error branch raised NameError instead of
+    printing advice - caught by the no-traceback assertion above, pinned here by name.
+    """
+    result = _run(["--out", str(tmp_path / "out")], blocked_stack)
+    assert result.returncode == 2
+    assert "NameError" not in result.stderr
+    assert "pip install" in result.stderr
+
+
+def test_importing_mulbio_does_not_drag_in_torch() -> None:
+    """
+    `--validate-only` must run on the standard library alone, and it reaches
+    `mulbio._env` for the install hint. If the package's __init__ imports its
+    torch-backed exports eagerly, that gate stops working and `mulbio --help` pays
+    for a torch import before printing anything.
+    """
+    script = (
+        "import sys\n"
+        "import mulbio\n"
+        "assert 'torch' not in sys.modules, 'importing mulbio pulled in torch'\n"
+        "from mulbio._env import install_hint\n"
+        "assert install_hint('mulbio[imaging]')\n"
+        "assert mulbio.EHRJEPA is not None\n"   # lazy export still resolves
+        "print('OK')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True
+    )
+    assert "OK" in result.stdout, f"stdout={result.stdout}\nstderr={result.stderr[-1500:]}"
+
+
+def test_install_hint_routes_around_pep_668() -> None:
+    """On an externally managed interpreter a bare `pip install` cannot succeed."""
+    import sysconfig
+
+    from mulbio._env import install_hint
+
+    real_prefix, real_base, real_get = sys.prefix, sys.base_prefix, sysconfig.get_path
+    marked = Path(tempfile.mkdtemp())
+    (marked / "EXTERNALLY-MANAGED").write_text("")
+    try:
+        sys.prefix = sys.base_prefix = "/usr"
+        sysconfig.get_path = lambda n, *a, **k: (          # type: ignore[assignment]
+            str(marked) if n == "stdlib" else real_get(n, *a, **k)
+        )
+        managed = install_hint("mulbio[imaging]")
+        assert "python3 -m venv" in managed
+        assert "externally managed" in managed
+
+        sys.prefix = "/tmp/venv"  # now inside a venv
+        assert install_hint("mulbio[imaging]").strip() == 'pip install "mulbio[imaging]"'
+    finally:
+        sys.prefix, sys.base_prefix, sysconfig.get_path = real_prefix, real_base, real_get
+
+
+def test_extras_spec_is_quoted_for_the_shell() -> None:
+    """Unquoted brackets are glob characters in zsh, which is macOS's default shell."""
+    from mulbio._env import install_hint
+
+    assert '"mulbio[imaging]"' in install_hint("mulbio[imaging]")
+    assert install_hint('-e ".[pages]"').strip() == 'pip install -e ".[pages]"'

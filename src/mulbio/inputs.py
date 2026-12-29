@@ -11,6 +11,8 @@ from typing import Any
 
 import torch
 
+from mulbio._env import install_hint
+
 GENOMIC_SUFFIXES = (".vcf", ".vcf.gz", ".npz", ".pt", ".tsv", ".csv", ".txt", ".zarr")
 IMAGING_SUFFIXES = (".nii", ".nii.gz", ".pt", ".npy")
 
@@ -33,7 +35,7 @@ def require_nibabel(action: str) -> Any:
     except ImportError as exc:  # pragma: no cover - exercised via the simulated test
         raise MissingImagingDependency(
             f"{action} needs nibabel, which ships in the optional imaging extra.\n"
-            '  pip install "mulbio[imaging]"\n'
+            f"{install_hint('mulbio[imaging]')}\n"
             "Or choose a .npy output path, which needs only numpy."
         ) from exc
     return nib

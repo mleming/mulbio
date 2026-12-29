@@ -22,6 +22,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from mulbio._env import install_hint
+
 
 class MissingTextDependency(RuntimeError):
     """Raised when a pretrained text trunk is requested but `transformers` is absent."""
@@ -40,7 +42,7 @@ def load_hf_backbone(model_name: str) -> tuple[nn.Module, int]:
         raise MissingTextDependency(
             f"A pretrained ehr_txt trunk ({model_name!r}) needs `transformers`, which ships "
             "in the optional text extra.\n"
-            '  pip install "mulbio[text]"\n'
+            f"{install_hint('mulbio[text]')}\n"
             "Or remove `model.text_encoder` from the config to use the from-scratch trunk."
         ) from exc
     cfg = AutoConfig.from_pretrained(model_name)

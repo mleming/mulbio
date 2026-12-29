@@ -40,6 +40,9 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+# Needed on the failure path below, so it must not live inside the try: stdlib only.
+from mulbio._env import install_hint  # noqa: E402
+
 # The render stack is optional at import time. `--validate-only` needs nothing but the
 # standard library, so the Pages deploy job can gate on it without installing
 # matplotlib; rendering checks for these and reports what is missing.
@@ -1533,6 +1536,9 @@ def validate_manifest(out_root: Path) -> list[str]:
 
 # ---------------------------------------------------------------------------
 
+PAGES_EXTRA = '-e ".[pages]"'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="build_pages_assets.py",
@@ -1562,7 +1568,7 @@ def main(argv: list[str] | None = None) -> int:
     if _RENDER_IMPORT_ERROR is not None:
         print(
             f"[ERROR] Rendering needs the full model and plotting stack: {_RENDER_IMPORT_ERROR}\n"
-            '        Install it with:  pip install -e ".[pages]"',
+            f"{install_hint(PAGES_EXTRA)}",
             file=sys.stderr,
         )
         return 2

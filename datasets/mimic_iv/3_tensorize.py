@@ -35,6 +35,7 @@ if __package__ in (None, ""):
         if p_entry.is_dir() and str(p_entry) not in sys.path:
             sys.path.insert(0, str(p_entry))
 
+from mulbio._env import install_hint
 from mulbio.data.utils import (  # noqa: E402
     DiskSpaceError,
     TEMPORAL_PREFIX_RE,
@@ -107,7 +108,7 @@ def build_text_tokenizer(
             raise RuntimeError(
                 f"Tokenizer {tokenizer_name!r} needs `transformers`, which is not installed "
                 f"({err}).\n"
-                '  pip install "mulbio[text]"\n'
+                f"{install_hint('mulbio[text]')}\n"
                 "Or pass `--tokenizer byte` to use the UTF-8 byte tokenizer deliberately. "
                 "Do not mix the two within a cohort: the id spaces are unrelated."
             ) from err
