@@ -217,6 +217,8 @@
           Rendered by <code class="font-mono">scripts/build_pages_assets.py</code>; readout metrics are scored on held-out subjects
         </span>
       </div>
+      <!-- Model tabs; stays hidden unless web/data/models.json lists models. -->
+      <div id="modelTabs" class="hidden border-b border-slate-200/80 px-4 py-2 dark:border-slate-800"></div>
       <div id="stagesBody" class="divide-y divide-slate-200/70 dark:divide-slate-800/80">
         <!-- Populated from ../data/manifest.json -->
       </div>
@@ -1816,6 +1818,190 @@
         });
       }
 
+
+      /* ------------------------------------------------------------------
+         Model switcher.
+
+         web/data/ holds either one model (manifest.json at the root, the
+         original layout) or several under models/<id>/ with a models.json
+         index. The index is the only signal: absent, everything below is
+         skipped and the page behaves exactly as it did before.
+
+         Figure and metrics URLs are resolved against `stageBase` rather than a
+         hardcoded ../data/, because each model's manifest stores paths relative
+         to its OWN root.
+      ------------------------------------------------------------------ */
+
+      const MODEL_STORAGE_KEY = 'mulbio_exp_model';
+      const COMPARE_TAB = '__compare__';
+      let modelsIndex = null;
+      let stageBase = '../data/';
+
+      async function fetchJSON(url) {
+        try {
+          const resp = await fetch(url, { cache: 'no-store' });
+          if (!resp.ok) return null;
+          return await resp.json();
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function modelIds() {
+        return (modelsIndex?.models || []).map((m) => m.id);
+      }
+
+      function pickInitialModel() {
+        const ids = modelIds();
+        const saved = localStorage.getItem(MODEL_STORAGE_KEY);
+        if (saved === COMPARE_TAB && ids.length > 1) return saved;
+        if (saved && ids.includes(saved)) return saved;
+        if (modelsIndex?.default && ids.includes(modelsIndex.default)) return modelsIndex.default;
+        return ids[0];
+      }
+
+      function renderModelTabs(activeId) {
+        const host = document.getElementById('modelTabs');
+        if (!host) return;
+        const models = modelsIndex?.models || [];
+        if (!models.length) {
+          host.innerHTML = '';
+          host.classList.add('hidden');
+          return;
+        }
+        host.classList.remove('hidden');
+
+        const tab = (id, label, title) => {
+          const on = id === activeId;
+          const cls = on
+            ? 'border-brand-500 bg-brand-50 text-brand-700 dark:border-brand-400 dark:bg-brand-950/50 dark:text-brand-200'
+            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800';
+          return `<button type="button" role="tab" aria-selected="${on}" data-model-tab="${escapeHtml(id)}"
+                    title="${escapeHtml(title || '')}"
+                    class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${cls}">${escapeHtml(label)}</button>`;
+        };
+
+        const buttons = models.map((m) => {
+          const p = m.provenance || {};
+          const title = [m.label, p.git_commit ? `@${p.git_commit}` : '', m.generated_at]
+            .filter(Boolean).join(' · ');
+          return tab(m.id, m.label || m.id, title);
+        });
+        // Only worth offering once there is something to compare against.
+        if (models.length > 1) {
+          buttons.push(tab(COMPARE_TAB, 'Compare', `All ${models.length} models side by side`));
+        }
+        host.innerHTML = `<div class="flex flex-wrap items-center gap-1.5" role="tablist">${buttons.join('')}</div>`;
+
+        host.querySelectorAll('[data-model-tab]').forEach((btn) => {
+          btn.addEventListener('click', () => selectModel(btn.dataset.modelTab));
+        });
+      }
+
+      function renderCompare() {
+        const body = document.getElementById('stagesBody');
+        const badge = document.getElementById('stageProvenanceBadge');
+        const models = modelsIndex?.models || [];
+        if (badge) {
+          badge.textContent = `comparing ${models.length} models`;
+          badge.title = '';
+        }
+
+        // Union of benchmark names, in the order the first model reports them, so a
+        // model missing a benchmark leaves a gap rather than shifting every row.
+        const order = [];
+        const seen = new Set();
+        models.forEach((m) => (m.benchmarks || []).forEach((b) => {
+          if (!seen.has(b.name)) { seen.add(b.name); order.push(b); }
+        }));
+
+        if (!order.length) {
+          body.innerHTML = `
+            <div class="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p class="font-medium text-slate-700 dark:text-slate-300">No benchmark numbers to compare.</p>
+              <p class="mt-1.5">Rebuild each model with <code class="font-mono">--model-id</code> so Stage 5 is published.</p>
+            </div>`;
+          return;
+        }
+
+        const lookup = models.map((m) => Object.fromEntries((m.benchmarks || []).map((b) => [b.name, b])));
+        const rows = order.map((spec) => {
+          const cells = lookup.map((byName) => byName[spec.name]);
+          const vals = cells.map((c) => (c && typeof c.value === 'number' ? c.value : null));
+          const present = vals.filter((v) => v !== null);
+          // Mixed units never share an axis; "best" is per row, and direction comes
+          // from that benchmark's own higher_is_better.
+          const best = present.length
+            ? (spec.higher_is_better === false ? Math.min(...present) : Math.max(...present))
+            : null;
+
+          const tds = cells.map((c) => {
+            if (!c || typeof c.value !== 'number') {
+              return '<td class="px-3 py-1.5 text-center text-slate-400 dark:text-slate-600">—</td>';
+            }
+            const isBest = best !== null && Math.abs(c.value - best) < 1e-12 && present.length > 1;
+            const mark = isBest
+              ? ' <span class="text-[9px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">best</span>'
+              : '';
+            const weight = isBest ? 'font-semibold text-slate-900 dark:text-slate-50' : 'text-slate-700 dark:text-slate-300';
+            return `<td class="px-3 py-1.5 text-right font-mono tabular-nums ${weight}">${escapeHtml(vizFmt(c.value, c.unit))}${mark}</td>`;
+          });
+
+          const dir = spec.higher_is_better === false ? 'lower is better' : 'higher is better';
+          return `
+            <tr class="border-b border-slate-100 dark:border-slate-800">
+              <td class="px-3 py-1.5 text-slate-700 dark:text-slate-300">${escapeHtml(spec.name.replace(/_/g, ' '))}</td>
+              <td class="px-3 py-1.5 text-[10px] text-slate-500 dark:text-slate-400">${escapeHtml(spec.unit || '')} · ${dir}</td>
+              ${tds.join('')}
+            </tr>`;
+        });
+
+        const heads = models.map((m) => {
+          const p = m.provenance || {};
+          return `<th class="px-3 py-2 text-right font-semibold text-slate-700 dark:text-slate-200"
+                      title="${escapeHtml([p.git_commit ? `@${p.git_commit}` : '', m.generated_at].filter(Boolean).join(' · '))}">${escapeHtml(m.label || m.id)}</th>`;
+        });
+
+        body.innerHTML = `
+          <div class="px-4 py-4">
+            <p class="mb-3 max-w-3xl text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+              Each row is scored on its own scale and in its own direction, so "best" is per row.
+              These are not commensurable measures and are deliberately not plotted on one axis.
+            </p>
+            <div class="overflow-x-auto">
+              <table class="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr class="border-b border-slate-200 dark:border-slate-700">
+                    <th class="px-3 py-2 text-left font-semibold text-slate-700 dark:text-slate-200">benchmark</th>
+                    <th class="px-3 py-2 text-left font-semibold text-slate-500 dark:text-slate-400">unit</th>
+                    ${heads.join('')}
+                  </tr>
+                </thead>
+                <tbody>${rows.join('')}</tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+
+      async function selectModel(id) {
+        try {
+          localStorage.setItem(MODEL_STORAGE_KEY, id);
+        } catch (_err) { /* private browsing; selection just will not persist */ }
+        renderModelTabs(id);
+
+        if (id === COMPARE_TAB) {
+          renderCompare();
+          return;
+        }
+        const model = (modelsIndex?.models || []).find((m) => m.id === id);
+        if (!model) {
+          renderStages(null);
+          return;
+        }
+        stageBase = `../data/${model.path}/`;
+        renderStages(await fetchJSON(`${stageBase}manifest.json`));
+      }
+
       function renderStages(manifest) {
         const body = document.getElementById('stagesBody');
         renderStageProvenance(manifest);
@@ -1840,8 +2026,8 @@
 
           const figures = (stage.figures || []).map((f) => `
             <figure class="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950/40">
-              <a href="../data/${encodeURI(f.path)}" target="_blank" rel="noopener" title="Open full size">
-                <img src="../data/${encodeURI(f.path)}" alt="${escapeHtml(f.title || '')}" loading="lazy"
+              <a href="${stageBase}${encodeURI(f.path)}" target="_blank" rel="noopener" title="Open full size">
+                <img src="${stageBase}${encodeURI(f.path)}" alt="${escapeHtml(f.title || '')}" loading="lazy"
                      width="${Number(f.width) || ''}" height="${Number(f.height) || ''}"
                      class="block w-full bg-white transition hover:opacity-95" />
               </a>
@@ -1857,7 +2043,7 @@
                 <div class="min-w-[260px] flex-1">
                   <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100">${escapeHtml(stage.title || stage.id)}</h3>
                   <p class="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">${escapeHtml(stage.summary || '')}</p>
-                  <a href="../data/${encodeURI(stage.metrics_path || '')}" target="_blank" rel="noopener"
+                  <a href="${stageBase}${encodeURI(stage.metrics_path || '')}" target="_blank" rel="noopener"
                      class="mt-1.5 inline-block font-mono text-[10px] text-brand-600 hover:underline dark:text-brand-300">${escapeHtml(stage.metrics_path || '')}</a>
                 </div>
                 <div class="flex max-w-full flex-wrap gap-2">${chips}</div>
@@ -1871,13 +2057,16 @@
       }
 
       async function fetchStages() {
-        try {
-          const resp = await fetch('../data/manifest.json', { cache: 'no-store' });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          renderStages(await resp.json());
-        } catch (_err) {
-          renderStages(null);
+        modelsIndex = await fetchJSON('../data/models.json');
+        if (modelsIndex && Array.isArray(modelsIndex.models) && modelsIndex.models.length) {
+          await selectModel(pickInitialModel());
+          return;
         }
+        // No index: the original single-model layout, unchanged.
+        modelsIndex = null;
+        stageBase = '../data/';
+        renderModelTabs(null);
+        renderStages(await fetchJSON('../data/manifest.json'));
       }
 
       // Boot Dashboard on Window Load

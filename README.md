@@ -405,6 +405,36 @@ gh api repos/mleming/mulbio/dispatches \
   -f event_type=mlflow-run-completed             # or trigger from a training box after a run
 ```
 
+#### Publishing several models
+
+Pass `--model-id` to publish into `web/data/models/<id>/` and register the run in
+`web/data/models.json`. The experiments page then shows a tab per model at the top of
+**Pipeline Stages**, plus a **Compare** tab once there is more than one.
+
+```bash
+python3 scripts/build_pages_assets.py \
+    --model-id baseline --model-label "Baseline (d=128)" --make-default
+
+python3 scripts/build_pages_assets.py --latent-dim 64 \
+    --model-id narrow-d64 --model-label "Narrow (d=64)"
+
+python3 scripts/build_pages_assets.py --validate-only   # checks every registered model
+```
+
+The index is read-modify-write, so publishing one model never drops another — models are
+usually built by separate invocations, sometimes on separate machines, and `models.json` is
+the only record that the others exist. Rebuilding an id replaces just that entry.
+
+The Compare tab reads the benchmark numbers denormalised into `models.json`, so it draws
+without fetching every manifest. "Best" is marked per row using that benchmark's own
+direction: for the adversarial site probe, the **lower** value wins. Mixed units are shown
+as a table rather than plotted on one axis, deliberately.
+
+Omitting `--model-id` keeps the original single-model layout (`web/data/manifest.json`), and
+the page falls back to it whenever `models.json` is absent — so nothing changes until you
+opt in.
+
+
 ### Inference backend on Cloud Run
 
 ```bash

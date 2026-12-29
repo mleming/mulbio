@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "id": "baseline",
+      "label": "Baseline (d=128)",
+      "path": "models/baseline",
+      "generated_at": "2026-12-29T12:53:07Z",
+      "provenance": {
+        "source": "synthetic_smoke",
+        "source_label": "Simulated cohort, known ground-truth factors",
+        "git_commit": "0a2a30b",
+        "git_dirty": true,
+        "generated_at": "2026-12-29T12:53:07Z",
+        "seed": 42,
+        "device": "cpu",
+        "torch_version": "2.16.0",
+        "mulbio_version": "0.1.5",
+        "tier3_cohorts": {}
+      },
+      "n_stages": 5,
+      "headline": [
+        {
+          "label": "sex auroc",
+          "value": 0.9360916860916861
+        },
+        {
+          "label": "site accuracy",
+          "value": 0.6875
+        },
+        {
+          "label": "brain age mae",
+          "value": 4.558867895453763
+        }
+      ],
+      "benchmarks": [
+        {
+          "name": "sex_auroc",
+          "value": 0.9360916860916861,
+          "unit": "AUROC",
+          "baseline": 0.5,
+          "higher_is_better": true,
+          "skill": 0.43609168609168614
+        },
+        {
+          "name": "site_accuracy",
+          "value": 0.6875,
+          "unit": "accuracy",
+          "baseline": 0.2708333432674408,
+          "higher_is_better": false,
+          "skill": -0.4166666567325592
+        },
+        {
+          "name": "brain_age_mae",
+          "value": 4.558867895453763,
+          "unit": "years",
+          "baseline": 10.086370468139648,
+          "higher_is_better": false,
+          "skill": 5.5275025726858855
+        },
+        {
+          "name": "loco_mae::adni_like",
+          "value": 5.286512964072468,
+          "unit": "years",
+          "baseline": 11.188703536987305,
+          "higher_is_better": false,
+          "skill": 5.9021905729148365
+        },
+        {
+          "name": "loco_mae::eicu_like",
+          "value": 4.882293887730003,
+          "unit": "years",
+          "baseline": 9.894485473632812,
+          "higher_is_better": false,
+          "skill": 5.012191585902809
+        },
+        {
+          "name": "loco_mae::mimic_like",
+          "value": 4.752241895079394,
+          "unit": "years",
+          "baseline": 9.590359687805176,
+          "higher_is_better": false,
+          "skill": 4.8381177927257815
+        },
+        {
+          "name": "loco_mae::oasis_like",
+          "value": 4.7832914177542945,
+          "unit": "years",
+          "baseline": 8.915630340576172,
+          "higher_is_better": false,
+          "skill": 4.132338922821877
+        },
+        {
+          "name": "identity_at_zero",
+          "value": 0.08288194239139557,
+          "unit": "relative residual",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.08288194239139557
+        },
+        {
+          "name": "multistep_additivity",
+          "value": 0.13711874186992645,
+          "unit": "relative gap",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.13711874186992645
+        },
+        {
+          "name": "time_reversal_error",
+          "value": 0.1520589143037796,
+          "unit": "relative error",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.1520589143037796
+        },
+        {
+          "name": "persistence_skill",
+          "value": 0.7581180538221296,
+          "unit": "fraction of error removed",
+          "baseline": 0.0,
+          "higher_is_better": true,
+          "skill": 0.7581180538221296
+        },
+        {
+          "name": "survival_c_index",
+          "value": 0.2858627166282586,
+          "unit": "C-index",
+          "baseline": 0.5,
+          "higher_is_better": true,
+          "skill": -0.21413728337174143
+        }
+      ]
+    },
+    {
+      "id": "narrow-d64",
+      "label": "Narrow (d=64)",
+      "path": "models/narrow-d64",
+      "generated_at": "2026-12-29T12:54:10Z",
+      "provenance": {
+        "source": "synthetic_smoke",
+        "source_label": "Simulated cohort, known ground-truth factors",
+        "git_commit": "0a2a30b",
+        "git_dirty": true,
+        "generated_at": "2026-12-29T12:54:10Z",
+        "seed": 42,
+        "device": "cpu",
+        "torch_version": "2.16.0",
+        "mulbio_version": "0.1.5",
+        "tier3_cohorts": {}
+      },
+      "n_stages": 5,
+      "headline": [
+        {
+          "label": "sex auroc",
+          "value": 0.9360916860916861
+        },
+        {
+          "label": "site accuracy",
+          "value": 0.6875
+        },
+        {
+          "label": "brain age mae",
+          "value": 4.558867895453763
+        }
+      ],
+      "benchmarks": [
+        {
+          "name": "sex_auroc",
+          "value": 0.9360916860916861,
+          "unit": "AUROC",
+          "baseline": 0.5,
+          "higher_is_better": true,
+          "skill": 0.43609168609168614
+        },
+        {
+          "name": "site_accuracy",
+          "value": 0.6875,
+          "unit": "accuracy",
+          "baseline": 0.2708333432674408,
+          "higher_is_better": false,
+          "skill": -0.4166666567325592
+        },
+        {
+          "name": "brain_age_mae",
+          "value": 4.558867895453763,
+          "unit": "years",
+          "baseline": 10.086370468139648,
+          "higher_is_better": false,
+          "skill": 5.5275025726858855
+        },
+        {
+          "name": "loco_mae::adni_like",
+          "value": 5.286512964072468,
+          "unit": "years",
+          "baseline": 11.188703536987305,
+          "higher_is_better": false,
+          "skill": 5.9021905729148365
+        },
+        {
+          "name": "loco_mae::eicu_like",
+          "value": 4.882293887730003,
+          "unit": "years",
+          "baseline": 9.894485473632812,
+          "higher_is_better": false,
+          "skill": 5.012191585902809
+        },
+        {
+          "name": "loco_mae::mimic_like",
+          "value": 4.752241895079394,
+          "unit": "years",
+          "baseline": 9.590359687805176,
+          "higher_is_better": false,
+          "skill": 4.8381177927257815
+        },
+        {
+          "name": "loco_mae::oasis_like",
+          "value": 4.7832914177542945,
+          "unit": "years",
+          "baseline": 8.915630340576172,
+          "higher_is_better": false,
+          "skill": 4.132338922821877
+        },
+        {
+          "name": "identity_at_zero",
+          "value": 0.08288194239139557,
+          "unit": "relative residual",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.08288194239139557
+        },
+        {
+          "name": "multistep_additivity",
+          "value": 0.13711874186992645,
+          "unit": "relative gap",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.13711874186992645
+        },
+        {
+          "name": "time_reversal_error",
+          "value": 0.1520589143037796,
+          "unit": "relative error",
+          "baseline": 0.0,
+          "higher_is_better": false,
+          "skill": -0.1520589143037796
+        },
+        {
+          "name": "persistence_skill",
+          "value": 0.7581180538221296,
+          "unit": "fraction of error removed",
+          "baseline": 0.0,
+          "higher_is_better": true,
+          "skill": 0.7581180538221296
+        },
+        {
+          "name": "survival_c_index",
+          "value": 0.2858627166282586,
+          "unit": "C-index",
+          "baseline": 0.5,
+          "higher_is_better": true,
+          "skill": -0.21413728337174143
+        }
+      ]
+    }
+  ],
+  "default": "baseline",
+  "updated_at": "2026-12-29T12:54:10Z"
+}

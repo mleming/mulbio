@@ -8,6 +8,7 @@ itself is lazy. These tests cover both the structural rule and the actual behavi
 from __future__ import annotations
 
 import ast
+import os
 import subprocess
 import sys
 import tempfile
@@ -116,8 +117,12 @@ def test_importing_mulbio_does_not_drag_in_torch() -> None:
     torch-backed exports eagerly, that gate stops working and `mulbio --help` pays
     for a torch import before printing anything.
     """
+    # Force the repo under test onto the path. Without this the subprocess imports
+    # whichever mulbio happens to be pip-installed in the environment, so the test
+    # silently reports on a different checkout than the one being tested.
     script = (
         "import sys\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
         "import mulbio\n"
         "assert 'torch' not in sys.modules, 'importing mulbio pulled in torch'\n"
         "from mulbio._env import install_hint\n"
@@ -125,8 +130,9 @@ def test_importing_mulbio_does_not_drag_in_torch() -> None:
         "assert mulbio.EHRJEPA is not None\n"   # lazy export still resolves
         "print('OK')\n"
     )
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
     result = subprocess.run(
-        [sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True
+        [sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True, env=env
     )
     assert "OK" in result.stdout, f"stdout={result.stdout}\nstderr={result.stderr[-1500:]}"
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -1515,6 +1516,128 @@ def write_stage(out_root: Path, stage_id: str, built: dict[str, Any]) -> dict[st
     }
 
 
+# ---------------------------------------------------------------------------
+# Multi-model index
+# ---------------------------------------------------------------------------
+MODELS_INDEX_NAME = "models.json"
+MODELS_DIR_NAME = "models"
+MODELS_SCHEMA_VERSION = 1
+
+_SLUG_OK = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def validate_model_id(model_id: str) -> str:
+    """A model id becomes a directory name and a URL segment, so keep it boring."""
+    slug = model_id.strip().lower()
+    if not _SLUG_OK.match(slug):
+        raise ValueError(
+            f"--model-id {model_id!r} is not usable as a directory and URL segment. "
+            "Use lowercase letters, digits, dot, underscore or hyphen; 1-64 characters; "
+            "starting with a letter or digit (e.g. 'baseline', 'clinicalbert-trunk')."
+        )
+    return slug
+
+
+def _compare_rows(stages: list[dict[str, Any]], out_root: Path) -> list[dict[str, Any]]:
+    """
+    A compact copy of the benchmark numbers, for the compare view.
+
+    Denormalised into the index on purpose: comparing N models otherwise means N
+    manifest fetches before anything can be drawn, and these are a few dozen numbers.
+    """
+    for stage in stages:
+        if stage.get("id") != "stage5_benchmarks":
+            continue
+        try:
+            metrics = json.loads((out_root / stage["metrics_path"]).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, KeyError):
+            return []
+        return [
+            {
+                "name": b["name"],
+                "value": b["value"],
+                "unit": b.get("unit", ""),
+                "baseline": b.get("baseline"),
+                "higher_is_better": b.get("higher_is_better", True),
+                "skill": b.get("skill"),
+            }
+            for b in metrics.get("benchmarks", [])
+        ]
+    return []
+
+
+def update_models_index(
+    data_root: Path,
+    model_id: str,
+    label: str,
+    manifest: dict[str, Any],
+    stages: list[dict[str, Any]],
+    model_root: Path,
+    make_default: bool = False,
+) -> Path:
+    """
+    Upsert one model into `models.json`, preserving every other entry.
+
+    Read-modify-write rather than overwrite: building one model must not drop the
+    others, since they are built by separate invocations (often on separate machines)
+    and nothing else holds the list.
+    """
+    index_path = data_root / MODELS_INDEX_NAME
+    index: dict[str, Any] = {
+        "schema_version": MODELS_SCHEMA_VERSION,
+        "models": [],
+        "default": model_id,
+    }
+    if index_path.is_file():
+        try:
+            existing = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and isinstance(existing.get("models"), list):
+                index = existing
+                index.setdefault("schema_version", MODELS_SCHEMA_VERSION)
+        except json.JSONDecodeError:
+            print(
+                f"[WARN] {_shown(index_path)} is not valid JSON; rewriting it with this "
+                "model only. Other models will need rebuilding to reappear.",
+                file=sys.stderr,
+            )
+
+    entry = {
+        "id": model_id,
+        "label": label or model_id,
+        "path": f"{MODELS_DIR_NAME}/{model_id}",
+        "generated_at": manifest.get("generated_at"),
+        "provenance": manifest.get("provenance", {}),
+        "n_stages": len(stages),
+        "headline": next(
+            (s.get("headline", []) for s in stages if s.get("id") == "stage5_benchmarks"), []
+        ),
+        "benchmarks": _compare_rows(stages, model_root),
+    }
+
+    models = [m for m in index["models"] if isinstance(m, dict) and m.get("id") != model_id]
+    models.append(entry)
+    models.sort(key=lambda m: str(m.get("label") or m.get("id") or ""))
+    index["models"] = models
+    index["updated_at"] = manifest.get("generated_at")
+    if make_default or index.get("default") not in {m.get("id") for m in models}:
+        index["default"] = model_id
+
+    data_root.mkdir(parents=True, exist_ok=True)
+    index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    return index_path
+
+
+def read_models_index(data_root: Path) -> dict[str, Any] | None:
+    path = data_root / MODELS_INDEX_NAME
+    if not path.is_file():
+        return None
+    try:
+        index = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return index if isinstance(index, dict) and isinstance(index.get("models"), list) else None
+
+
 def validate_manifest(out_root: Path) -> list[str]:
     """Return a list of problems; empty means the manifest and its assets agree."""
     problems: list[str] = []
@@ -1554,12 +1677,63 @@ def main(argv: list[str] | None = None) -> int:
                         help="Simulated subjects; the held-out quarter backs every Stage 4 metric.")
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--validate-only", action="store_true", help="Check an existing manifest and exit.")
+    parser.add_argument(
+        "--model-id",
+        help=(
+            "Publish under web/data/models/<id>/ and register it in models.json, so the "
+            "page shows a tab per model. Omit to write the single-model layout as before."
+        ),
+    )
+    parser.add_argument(
+        "--model-label",
+        help="Human-readable name for the tab. Defaults to --model-id.",
+    )
+    parser.add_argument(
+        "--make-default",
+        action="store_true",
+        help="Open the page on this model when no other selection is remembered.",
+    )
     args = parser.parse_args(argv)
 
-    out_root = args.out if args.out.is_absolute() else (REPO_ROOT / args.out)
+    data_root = args.out if args.out.is_absolute() else (REPO_ROOT / args.out)
+    model_id = None
+    if args.model_id:
+        try:
+            model_id = validate_model_id(args.model_id)
+        except ValueError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 2
+        if model_id != args.model_id:
+            # It becomes a directory name, a URL segment and the remembered tab key,
+            # so say so rather than letting the typed name and the published one differ.
+            print(
+                f"[BUILD] --model-id {args.model_id!r} normalised to {model_id!r} "
+                "(lowercase); that is the id used in the URL and in models.json."
+            )
+    # Single-model mode keeps writing straight into web/data/, so an existing
+    # deployment and the Pages gate are unaffected until a --model-id is used.
+    out_root = data_root / MODELS_DIR_NAME / model_id if model_id else data_root
 
     if args.validate_only:
-        problems = validate_manifest(out_root)
+        problems = []
+        index = read_models_index(data_root)
+        roots: list[tuple[str, Path]] = []
+        if (data_root / "manifest.json").is_file():
+            roots.append(("<root>", data_root))
+        for entry in (index or {}).get("models", []):
+            rel = entry.get("path")
+            if rel:
+                roots.append((str(entry.get("id") or rel), data_root / rel))
+        if not roots:
+            roots = [("<root>", out_root)]
+        for name, root in roots:
+            problems += [f"[{name}] {p}" for p in validate_manifest(root)]
+        if index is not None:
+            known = {m.get("id") for m in index.get("models", [])}
+            if index.get("default") not in known:
+                problems.append(
+                    f"models.json default {index.get('default')!r} is not one of {sorted(known)}"
+                )
         for p in problems:
             print(f"[INVALID] {p}", file=sys.stderr)
         print("[VALID] manifest and assets agree." if not problems else f"[INVALID] {len(problems)} problem(s).")
@@ -1628,6 +1802,15 @@ def main(argv: list[str] | None = None) -> int:
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"[BUILD] Wrote {_shown(out_root / 'manifest.json')}")
+
+    if model_id:
+        index_path = update_models_index(
+            data_root, model_id, args.model_label or model_id,
+            manifest, stages, out_root, make_default=args.make_default,
+        )
+        index = read_models_index(data_root) or {}
+        names = ", ".join(str(m.get("id")) for m in index.get("models", []))
+        print(f"[BUILD] Registered '{model_id}' in {_shown(index_path)} (models: {names})")
 
     problems = validate_manifest(out_root)
     for p in problems:
