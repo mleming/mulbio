@@ -465,7 +465,10 @@ class TextEmbeddingLatentCVAE(BaseLatentCVAE):
         dec_layer = nn.TransformerEncoderLayer(
             d_model=hidden_dim, nhead=4, dim_feedforward=hidden_dim * 2, batch_first=True, norm_first=True
         )
-        self.decoder_tf = nn.TransformerEncoder(dec_layer, num_layers=2)
+        # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
+        # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
+        # keeps the behaviour identical and the output clean.
+        self.decoder_tf = nn.TransformerEncoder(dec_layer, num_layers=2, enable_nested_tensor=False)
         self.out_proj = nn.Linear(hidden_dim, txt_embed_dim)
 
     def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:

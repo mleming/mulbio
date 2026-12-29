@@ -41,7 +41,10 @@ class _ViTPatchEncoder(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.encoder = nn.TransformerEncoder(layer, num_layers=depth)
+        # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
+        # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
+        # keeps the behaviour identical and the output clean.
+        self.encoder = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(embed_dim)
 
     def forward(self, patches: torch.Tensor, patch_indices: torch.Tensor | None = None) -> torch.Tensor:

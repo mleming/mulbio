@@ -307,7 +307,10 @@ class _GenomicSetEncoder(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.trunk = nn.TransformerEncoder(layer, num_layers=depth)
+        # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
+        # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
+        # keeps the behaviour identical and the output clean.
+        self.trunk = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(embed_dim)
         self.global_pool_proj = nn.Sequential(
             nn.LayerNorm(num_global_set_tokens * embed_dim),
@@ -398,7 +401,10 @@ class _GenomicSetPredictor(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.blocks = nn.TransformerEncoder(layer, num_layers=max(1, depth))
+        # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
+        # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
+        # keeps the behaviour identical and the output clean.
+        self.blocks = nn.TransformerEncoder(layer, num_layers=max(1, depth), enable_nested_tensor=False)
         self.norm = nn.LayerNorm(pred_dim)
         self.out_proj = nn.Linear(pred_dim, embed_dim)
 
