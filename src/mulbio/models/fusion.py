@@ -114,11 +114,31 @@ class ModalityFusionBlock(nn.Module):
         pooled, _ = self.attn(q, kv, kv, key_padding_mask=key_padding_mask, need_weights=False)
         pooled = pooled.squeeze(1)
 
-        # Fallback mean over available latents in case MHA outputs NaN on edge masks.
+        # Mean over available latents, used ONLY to repair rows where MHA emitted NaN
+        # on edge masks. It is not the residual base: see below.
         w = torch.stack(fallback_weights, dim=1).unsqueeze(-1)  # (B, M, 1, 1) -> broadcast with (B, M, D)
         w_sum = w.sum(dim=1).clamp_min(1.0)                     # (B, 1, 1)
         mean_fallback = (kv * w.squeeze(-1)).sum(dim=1) / w_sum.squeeze(-1)
         pooled = torch.where(torch.isfinite(pooled), pooled, mean_fallback)
 
-        # Residual stay-in-space projection.
-        return mean_fallback + self.proj_out(pooled)
+        # Residual stay-in-space projection, carried on the ATTENTION output.
+        #
+        # This used to read `mean_fallback + self.proj_out(pooled)`, which made the
+        # unweighted mean of the modality latents the permanent residual base. Two
+        # consequences, both measured:
+        #   * `proj_out`'s final Linear is zero-init, so at step 1 d(out)/d(pooled)
+        #     was exactly 0 -- the attention received NO gradient and could not begin
+        #     to learn until `proj_out` had moved off zero, while the mean path needed
+        #     no learning at all.
+        #   * the output was bit-identical to the plain mean at initialisation, so
+        #     fusion averaged a high-SNR modality together with low-SNR ones. On a
+        #     planted probe where imaging alone scored R^2 1.000, the mean scored
+        #     0.780 while concatenation kept 1.000. To beat its own best modality,
+        #     `proj_out` had to learn to cancel most of its own residual base.
+        # Carrying the residual on `pooled` puts the attention on the identity path,
+        # so it is load-bearing from the first step. `pooled` already carries the NaN
+        # repair above, so the guard is unaffected.
+        #
+        # NOTE: this changes what a trained ModalityFusionBlock's weights mean.
+        # Stage-2 checkpoints trained before this change must be retrained.
+        return pooled + self.proj_out(pooled)
