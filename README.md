@@ -106,11 +106,8 @@ flowchart LR
    encoder, plus a VICReg variance floor to prevent collapse. `ehr_tab` and `ehr_txt` share the
    [`EHRJEPA`](src/mulbio/models/ehr_jepa.py) implementation with separate weights and vocabularies.
 
-   By default the `ehr_txt` trunk is trained from scratch: a learned embedding table over the
-   tokenizer's vocabulary feeding the temporal transformer. Since Tier-3 notes are already
-   tokenized with a named HF tokenizer, the matching pretrained weights can be loaded instead
-   with no re-tensorization, by setting `model.text_encoder` — see
-   [Pretrained text trunk](#pretrained-text-trunk-for-ehr_txt).
+   Tokenisation, value handling, positional encoding and the self-supervised objective differ
+   per modality — see [Modality encoders](#modality-encoders) for the comparison.
 
 2. **Graceful missing modalities.** Projection adapters in
    [`SharedLatentSpace`](src/mulbio/models/latent_space.py) align every trunk onto $Z$, so a patient
@@ -148,7 +145,7 @@ anchored to that subject's baseline $t_0$ (recorded in `subject_timeline.json`):
   so HIPAA date-shifted cohorts (MIMIC-IV) align with real-date cohorts (ADNI).
 - **Dense tabular streams** (`ehr_tab/`) — `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.pt`, packing
   irregular event sequences with per-event `days_from_t0` vectors.
-- **Time-invariant germline priors** (`gen/`) — `static_wgs-grch38.pt`, conditioning both baseline
+- **Time-invariant germline priors** (`gen/`) — `static_gen.pt`, conditioning both baseline
   synthesis and longitudinal transitions at every $t$.
 
 Splits are **subject-level and stratified**, so no patient's visits can straddle train and test.
@@ -163,17 +160,47 @@ Multi-cohort pooling works across all loaders and [`trainer.py`](trainer.py) via
 "dataset": ["adni", "oasis", "abide", "openneuro"]
 ```
 
-## Pretrained text trunk for `ehr_txt`
+## Modality encoders
 
-By default, `ehr_txt` is modelled by a randomly initialized embedding table feeding a 3-layer
-transformer. With `embed_dim=256` and `vocab_size=32768`, roughly 77% of that encoder's
-parameters are the embedding table, leaving about 2.4M parameters of actual transformer to
-learn clinical language from the cohort's own notes.
+Each modality has its own trunk, its own tokenisation and its own self-supervised objective.
+They meet only in the shared latent space `Z` — nothing is concatenated upstream of it.
 
-Tier-3 note tensors are produced by a named HF tokenizer (MIMIC-IV defaults to
-`emilyalsentzer/Bio_ClinicalBERT`) and every payload records which one under `tokenizer`. The
-ids on disk are therefore exactly what the matching pretrained model expects, so its weights
-can be adopted without re-running `3_tensorize.py`:
+| | `im` | `gen` | `ehr_tab` | `ehr_txt` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tier-3 input** | `volume [1, D, H, W]`, 128³ grid | `static_gen.pt` — common variants tokenised against the fitted Set-BPE grammar, rare variants kept positionally | `values [T_bins, F]` + `obs_mask` | `input_ids` + `attention_mask`, pre-tokenised at Tier 3 |
+| **Tokenisation** | Cubic patches (`patch_size=8`), flattened to `C·p³` vectors | `nn.Embedding` over grammar tokens, plus set-type and zygosity embeddings; learned prototypes for rare and reference windows; optional NTv3 projection | Flattened to events: `nn.Embedding` on the feature index | Default: `nn.Embedding(32768)` learned from scratch. Opt-in: a frozen pretrained trunk |
+| **Value channel** | — (intensity is in the patch) | Dosage and zygosity carried as typed set elements | `nn.Linear(1, D)` on the **raw scalar** — no binning or one-hot | `attention_mask` (padding indicator only) |
+| **Position / time** | Learned `pos_embed`, `max_patches=1024` | Fourier features over genomic coordinates, log-spaced from ~50 kb to ~250 Mb | `time_mlp(log1p(days_from_t0))` | `time_mlp(log1p(sequence position))` |
+| **Trunk** | 4-layer transformer | Hierarchical set encoder: intra-window sets → window tokens → genome-wide summary registers | 3-layer transformer (`EHRJEPA`) | 3-layer transformer (`EHRJEPA`, separate weights) |
+| **Objective** | Spatial masked-patch, 30% masked; or two co-occurring views with 3D crops (40–90%) and 15% masking | Masked window sets, 25% masked | Temporal forecasting: predict the final 25% of the horizon from earlier history | Same forecasting objective |
+
+Four things in that table are worth reading twice, because they are easy to assume otherwise:
+
+- **`ehr_tab` values are not binned.** A continuous lab value goes through a single
+  `nn.Linear(1, D)` and is *added* to its feature embedding. Histogram or one-hot encoding of
+  continuous values is a common alternative and was measured against this on a task built to
+  favour it (feature-specific reference ranges, which is where binning should win): the scalar
+  projection scored 0.771 AUROC against 0.741 at 16 bins and 0.693 at 64, with more bins
+  monotonically worse. At these cohort sizes each bin embedding simply sees too little data.
+- **`ehr_tab` and `ehr_txt` share the `EHRJEPA` class but not its weights**, and they are
+  trained with separate vocabularies.
+- **`ehr_txt` has no value channel.** The `attention_mask` occupies that slot, so the value
+  pathway carries only a padding indicator for text.
+- **The objectives differ in kind.** `im` and `gen` mask and reconstruct in latent space;
+  `ehr_tab` and `ehr_txt` forecast forward in time. A number from one is not comparable to a
+  number from another.
+
+### Pretrained trunk for `ehr_txt`
+
+By default `ehr_txt` is modelled by a randomly initialised embedding table feeding a 3-layer
+transformer. At `embed_dim=256` and `vocab_size=32768` roughly 77% of that encoder's parameters
+are the embedding table, leaving about 2.4M parameters of actual transformer to learn clinical
+language from the cohort's own notes.
+
+Tier-3 notes are already tokenised by a named HF tokenizer (MIMIC-IV defaults to
+`emilyalsentzer/Bio_ClinicalBERT`) and every payload records which one under `tokenizer`. The ids
+on disk are therefore exactly what the matching pretrained model expects, so its weights can be
+adopted without re-running `3_tensorize.py`:
 
 ```jsonc
 "model": {
@@ -186,8 +213,6 @@ can be adopted without re-running `3_tensorize.py`:
 
 A ready-made config is at [`configs/mimic_ehr_txt_pretrained.json`](configs/mimic_ehr_txt_pretrained.json).
 Requires the `text` extra: `pip install "mulbio[text]"`.
-
-Notes on the implementation:
 
 - **Opt-in.** Omitting `model.text_encoder` leaves the from-scratch path exactly as it was, so
   existing `ehr_txt` checkpoints keep loading and `transformers` stays out of the training path.
