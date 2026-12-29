@@ -153,6 +153,42 @@ Subjects used to fit vocabularies, Set-BPE grammars and feature scalers during E
 `preprocessing_fit_manifest.json` and pinned to the training split, keeping those artifacts out of
 the evaluation set.
 
+### Published splits
+
+A locally derived split is reproducible but private: no published baseline ever used it, so a
+number computed on it is not directly comparable to a paper. Where a cohort publishes its own
+split, MulBio honours it **by default**.
+
+| | |
+| --- | --- |
+| Cohorts with a published split | `mimic_iv` — MIMIC-CXR-JPG `mimic-cxr-2.0.0-split.csv.gz`, already fetched by [`1_download.py`](datasets/mimic_iv/1_download.py) |
+| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `eicu`, `1000_genomes` — unchanged stratified hash split |
+| Turn it off | `"data": {"use_official_split": false}` |
+
+The published fold (`validate` is renamed `val`) is applied verbatim to every subject it names;
+`data.ratios` then applies **only to the remainder**. This matters because coverage is partial —
+MIMIC-IV holds far more EHR subjects than there are radiographs — so the subjects the published
+split does not mention stay balanced among themselves:
+
+```text
+200 MIMIC subjects, 60 of them with radiographs, ratios 0.8/0.1/0.1
+  published : 48 train / 6 val / 6 test   (placed verbatim)
+  remaining : 112 train / 14 val / 14 test  (0.8/0.1/0.1 of the other 140)
+```
+
+Which split produced a file is recorded in it as `split_source`, and **verified on load**. A split
+file written under one source is refused under another rather than silently reused, so switching
+this setting cannot leave a stale partition in place:
+
+```text
+ValueError: Split file datasets/mimic_iv/3_tensor/splits_seed42.json does not match the
+requested configuration (split_source: file='hash' requested='mimic_cxr_2.0.0').
+```
+
+Two further cases fail loudly rather than degrading to a local split, because a run that merely
+*looks* comparable is worse than one that admits it is not: a cohort that publishes a split whose
+file is absent, and a published file whose subject identifiers do not join the cohort's.
+
 Multi-cohort pooling works across all loaders and [`trainer.py`](trainer.py) via a list:
 
 ```jsonc

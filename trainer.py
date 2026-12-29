@@ -395,6 +395,9 @@ def build_dataloaders(
         ratios = (float(raw_ratios[0]), float(raw_ratios[1]), float(raw_ratios[2]))
         split_file = Path(data_cfg["split_file"]) if data_cfg.get("split_file") else None
         weights_only = bool(data_cfg.get("weights_only", True))
+        # Default on: honour a cohort's published split so results stay comparable to
+        # baselines evaluated on it. Cohorts publishing no split are unaffected.
+        use_official_split = bool(data_cfg.get("use_official_split", True))
 
         if mode == "subject":
             splits_ds, assignment = build_subject_dataset_splits(
@@ -404,6 +407,7 @@ def build_dataloaders(
                 ratios=ratios,
                 seed=seed,
                 split_file=split_file,
+                use_official_split=use_official_split,
                 modalities=data_cfg.get("modalities") or ([f"im/{data_cfg['body_part']}"] if modality == "im" and data_cfg.get("body_part") else tier_mods),
                 min_dynamic_events=int(data_cfg.get("min_dynamic_events", 0 if modality == "gen" else 1)),
                 max_events_per_subject=data_cfg.get("max_events_per_subject"),
@@ -443,6 +447,7 @@ def build_dataloaders(
                 ratios=ratios,
                 seed=seed,
                 split_file=split_file,
+                use_official_split=use_official_split,
                 context_modalities=ctx_mods,
                 target_modalities=tgt_mods,
                 min_delta_days=float(data_cfg.get("min_delta_days", 0.0)),
@@ -462,6 +467,7 @@ def build_dataloaders(
                 ratios=ratios,
                 seed=seed,
                 split_file=split_file,
+                use_official_split=use_official_split,
                 modalities=data_cfg.get("modalities") or ([f"im/{data_cfg['body_part']}"] if modality == "im" and data_cfg.get("body_part") else tier_mods),
                 min_dynamic_events=1,
                 max_events_per_subject=None,

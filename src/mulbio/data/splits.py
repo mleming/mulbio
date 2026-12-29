@@ -21,8 +21,8 @@ import hashlib
 import json
 import math
 import warnings
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,12 @@ from mulbio.data.dataset import (
     LongitudinalSubjectDataset,
     TensorEventRecord,
     resolve_tensor_records,
+)
+from mulbio.data.official_splits import (
+    find_official_split_file,
+    has_official_split,
+    load_official_assignment,
+    official_split_source,
 )
 
 
@@ -46,6 +52,12 @@ class SubjectSplitAssignment:
     val: tuple[str, ...]
     test: tuple[str, ...]
     stratum_counts: dict[str, dict[str, int]]
+    #: `"hash"` for the stratified SHA-256 split, else the cohort's published-split tag
+    #: (see `mulbio.data.official_splits.OFFICIAL_SPLIT_SOURCES`). Persisted and verified
+    #: on load: a frozen file written under one source must never be silently reused
+    #: under another, or a run reports comparable numbers from a private split.
+    split_source: str = "hash"
+    split_provenance: dict[str, Any] = field(default_factory=dict)
 
     def verify_disjoint(self) -> None:
         """Raise RuntimeError if any subject_id appears in more than one split."""
@@ -66,6 +78,8 @@ class SubjectSplitAssignment:
                 "total": len(self.train) + len(self.val) + len(self.test),
             },
             "stratum_counts": self.stratum_counts,
+            "split_source": self.split_source,
+            "split_provenance": self.split_provenance,
             "splits": {
                 "train": list(self.train),
                 "val": list(self.val),
@@ -98,6 +112,7 @@ class SubjectSplitAssignment:
         expect_dataset: str | None = None,
         expect_seed: int | None = None,
         expect_ratios: tuple[float, float, float] | None = None,
+        expect_source: str | None = None,
     ) -> SubjectSplitAssignment:
         """Load a frozen split, verifying it was produced for the requested configuration.
 
@@ -116,6 +131,9 @@ class SubjectSplitAssignment:
             val=tuple(str(s) for s in splits["val"]),
             test=tuple(str(s) for s in splits["test"]),
             stratum_counts=dict(raw.get("stratum_counts", {})),
+            # Files written before split sourcing existed are hash splits by definition.
+            split_source=str(raw.get("split_source", "hash")),
+            split_provenance=dict(raw.get("split_provenance", {})),
         )
         inst.verify_disjoint()
 
@@ -134,6 +152,10 @@ class SubjectSplitAssignment:
             abs(a - b) < 1e-6 for a, b in zip(inst.ratios, expect_ratios, strict=True)
         ):
             mismatches.append(f"ratios: file={inst.ratios} requested={tuple(expect_ratios)}")
+        if expect_source is not None and inst.split_source != expect_source:
+            mismatches.append(
+                f"split_source: file={inst.split_source!r} requested={expect_source!r}"
+            )
         if mismatches:
             raise ValueError(
                 f"Split file {path} does not match the requested configuration "
@@ -219,11 +241,20 @@ def build_stratified_subject_splits(
     min_dynamic_events: int = 1,
     stratify_by_multivisit: bool = True,
     records: Sequence[TensorEventRecord] | None = None,
+    external_assignment: Mapping[str, str] | None = None,
+    split_source: str = "hash",
+    split_provenance: Mapping[str, Any] | None = None,
 ) -> SubjectSplitAssignment:
     """
     Partition subjects into disjoint `(train, val, test)` ID tuples stratified by
     observed modality combination (e.g. `ehr_txt+im`) and optionally longitudinal
     multi-visit depth (`1_visit` vs. `2+_visits`).
+
+    `external_assignment` maps `subject_id -> "train"|"val"|"test"` for subjects whose
+    fold is dictated from outside (a cohort's published split). Those subjects are
+    placed verbatim; `ratios` then applies to the remainder only, so cohorts that are
+    partly covered -- MIMIC-IV has far more EHR subjects than MIMIC-CXR radiographs --
+    stay balanced in the part that is still free to assign.
     """
     if len(ratios) != 3 or any(r < 0.0 for r in ratios):
         raise ValueError(f"ratios must be 3 non-negative floats, got {ratios!r}")
@@ -279,9 +310,23 @@ def build_stratified_subject_splits(
     fit_subjects = load_fit_manifest(tier_root, dataset)
     pinned_total = 0
 
+    external = {str(k): str(v) for k, v in (external_assignment or {}).items()}
+    bad_folds = sorted(set(external.values()) - {"train", "val", "test"})
+    if bad_folds:
+        raise ValueError(
+            f"external_assignment for {dataset!r} contains unknown fold(s) {bad_folds}; "
+            'expected "train", "val" or "test".'
+        )
+    external_used = 0
+
     for stratum_key in sorted(strata):
+        # Subjects carrying a published fold are placed verbatim; only the remainder
+        # is cut by `ratios`, so a partly-covered cohort keeps its balance locally.
+        members = strata[stratum_key]
+        ext_here: dict[str, str] = {s: external[s] for s in members if s in external}
+        external_used += len(ext_here)
         ordered = sorted(
-            strata[stratum_key],
+            (s for s in members if s not in ext_here),
             key=lambda sid: _subject_hash_key(seed, dataset, sid),
         )
         # Subjects that already shaped the preprocessing artifacts are pinned to the front
@@ -303,9 +348,9 @@ def build_stratified_subject_splits(
                 n_te -= take_from_test
                 n_va -= deficit - take_from_test
 
-        tr_slice = ordered[:n_tr]
-        va_slice = ordered[n_tr : n_tr + n_va]
-        te_slice = ordered[n_tr + n_va :]
+        tr_slice = ordered[:n_tr] + [s for s, f in ext_here.items() if f == "train"]
+        va_slice = ordered[n_tr : n_tr + n_va] + [s for s, f in ext_here.items() if f == "val"]
+        te_slice = ordered[n_tr + n_va :] + [s for s, f in ext_here.items() if f == "test"]
 
         train_ids.extend(tr_slice)
         val_ids.extend(va_slice)
@@ -317,6 +362,18 @@ def build_stratified_subject_splits(
             "val": len(va_slice),
             "test": len(te_slice),
         }
+
+    if external and external_used == 0:
+        sample_cohort = sorted({s for members in strata.values() for s in members})[:3]
+        sample_published = sorted(external)[:3]
+        raise ValueError(
+            f"The published split for {dataset!r} lists {len(external)} subject(s), but none "
+            f"of them match this cohort's {sum(len(m) for m in strata.values())} tensorized "
+            f"subject(s). The two sides key on different identifier formats "
+            f"(cohort e.g. {sample_cohort}; published e.g. {sample_published}), so honouring "
+            "the published split is impossible. Without this check every subject would fall "
+            "back to the local split and the run would look comparable but would not be."
+        )
 
     if fit_subjects:
         requested_train = norm_ratios[0]
@@ -332,6 +389,15 @@ def build_stratified_subject_splits(
             )
         leaked = (set(val_ids) | set(test_ids)) & fit_subjects
         if leaked:
+            if external:
+                raise ValueError(
+                    f"{len(leaked)} subject(s) used to fit preprocessing artifacts for "
+                    f"{dataset!r} are placed in val/test by the published split "
+                    f"(e.g. {sorted(leaked)[:3]}). The published folds cannot be moved "
+                    "without breaking comparability, so the preprocessing artifacts must "
+                    "be refit on published-train subjects only: delete the fit manifest "
+                    "and re-run the ETL, or pass use_official_split=False."
+                )
             raise ValueError(
                 f"{len(leaked)} subject(s) used to fit preprocessing artifacts for {dataset!r} "
                 f"landed in val/test (e.g. {sorted(leaked)[:3]}). Re-run the ETL with the same "
@@ -346,6 +412,12 @@ def build_stratified_subject_splits(
         val=tuple(sorted(val_ids)),
         test=tuple(sorted(test_ids)),
         stratum_counts=stratum_counts,
+        split_source=split_source,
+        split_provenance={
+            **dict(split_provenance or {}),
+            "external_subjects": external_used,
+            "local_subjects": len(train_ids) + len(val_ids) + len(test_ids) - external_used,
+        },
     )
     assignment.verify_disjoint()
     return assignment
@@ -354,6 +426,33 @@ def build_stratified_subject_splits(
 # ---------------------------------------------------------------------------
 # Factory Builders for LongitudinalSubjectDataset & LongitudinalPairDataset
 # ---------------------------------------------------------------------------
+
+def resolve_official_split(
+    dataset: str,
+    use_official_split: bool = True,
+    raw_dir: Path | None = None,
+) -> tuple[str, dict[str, str] | None, dict[str, Any]]:
+    """`(split_source, external_assignment, provenance)` for a cohort.
+
+    Returns the hash split unchanged for cohorts that publish none. For a cohort that
+    does publish one, a missing file raises rather than falling back: a silent fallback
+    is the failure mode this whole path exists to prevent.
+    """
+    if not use_official_split or not has_official_split(dataset):
+        return "hash", None, {}
+    path = find_official_split_file(dataset, raw_dir)
+    assignment = load_official_assignment(dataset, raw_dir=raw_dir, split_path=path)
+    folds: dict[str, int] = {}
+    for fold in assignment.values():
+        folds[fold] = folds.get(fold, 0) + 1
+    provenance: dict[str, Any] = {
+        "published_subjects": len(assignment),
+        "published_folds": folds,
+    }
+    if path is not None:
+        provenance["source_file"] = path.name
+    return official_split_source(dataset) or "hash", assignment, provenance
+
 
 def build_subject_dataset_splits(
     dataset: str,
@@ -364,6 +463,7 @@ def build_subject_dataset_splits(
     split_file: Path | None = None,
     modalities: Iterable[str] | None = None,
     min_dynamic_events: int = 1,
+    use_official_split: bool = True,
     **dataset_kwargs: Any,
 ) -> tuple[dict[str, LongitudinalSubjectDataset], SubjectSplitAssignment]:
     """
@@ -372,11 +472,17 @@ def build_subject_dataset_splits(
 
     If `split_file` exists, loads frozen subject IDs from disk; if `split_file`
     does not exist yet, computes the stratified split and writes it atomically.
+
+    `use_official_split` (default True) honours a cohort's published split where one
+    exists, so results are directly comparable to baselines evaluated on it. Cohorts
+    that publish no split are unaffected. A frozen file written under a different
+    source is rejected rather than reused.
     """
     mod_list = list(modalities) if modalities is not None else None
+    source, external, provenance = resolve_official_split(dataset, use_official_split)
 
     if split_file is not None and split_file.is_file():
-        assignment = SubjectSplitAssignment.load_json(split_file)
+        assignment = SubjectSplitAssignment.load_json(split_file, expect_source=source)
     else:
         assignment = build_stratified_subject_splits(
             dataset=dataset,
@@ -386,6 +492,9 @@ def build_subject_dataset_splits(
             seed=seed,
             modalities=mod_list,
             min_dynamic_events=min_dynamic_events,
+            external_assignment=external,
+            split_source=source,
+            split_provenance=provenance,
         )
         if split_file is not None:
             assignment.save_json(split_file)
@@ -419,6 +528,7 @@ def build_pair_dataset_splits(
     split_file: Path | None = None,
     context_modalities: Sequence[str] = ("im", "ehr_txt", "ehr_tab"),
     target_modalities: Sequence[str] = ("im", "ehr_txt", "ehr_tab"),
+    use_official_split: bool = True,
     **pair_kwargs: Any,
 ) -> tuple[dict[str, LongitudinalPairDataset], SubjectSplitAssignment]:
     """
@@ -427,9 +537,12 @@ def build_pair_dataset_splits(
     from a single patient cannot cross train/val/test boundaries.
     """
     active_mods = sorted(set(context_modalities) | set(target_modalities))
+    # Must match build_subject_dataset_splits, or pair-based and subject-based stages
+    # would train against different partitions of the same cohort.
+    source, external, provenance = resolve_official_split(dataset, use_official_split)
 
     if split_file is not None and split_file.is_file():
-        assignment = SubjectSplitAssignment.load_json(split_file)
+        assignment = SubjectSplitAssignment.load_json(split_file, expect_source=source)
     else:
         assignment = build_stratified_subject_splits(
             dataset=dataset,
@@ -439,6 +552,9 @@ def build_pair_dataset_splits(
             seed=seed,
             modalities=active_mods,
             min_dynamic_events=1,
+            external_assignment=external,
+            split_source=source,
+            split_provenance=provenance,
         )
         if split_file is not None:
             assignment.save_json(split_file)
