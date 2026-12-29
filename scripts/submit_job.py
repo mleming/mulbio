@@ -203,6 +203,7 @@ def run_smoke_e2e(argv: list[str]) -> int:
     from mulbio.models.cvae_decoders import ImagingLatentCVAE
     from mulbio.models.ehr_jepa import EHRJEPA
     from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.fusion_objective import FusionObjective
     from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
@@ -343,20 +344,50 @@ def run_smoke_e2e(argv: list[str]) -> int:
         for p in latent_space.world_dynamics.parameters():
             nn.init.zeros_(p)
 
-        opt_f = torch.optim.AdamW(list(fusion.parameters()) + list(latent_space.parameters()), lr=5e-4)
+        # The two temporal terms below constrain only the OPERATOR, and with
+        # `world_dynamics` zero-initialised above, rollout(z, 12) == rollout(z, 0)
+        # exactly, so the second is identically zero and contributes no gradient ever.
+        # What remained reduced to MSE(z, normalize(z)) -- "make the fused latent
+        # unit-norm" -- for which any constant unit-norm vector is a global optimum.
+        # Nothing referenced the modality inputs, so the fusion block was never asked
+        # to carry information, and measurably lost it. `fusion_objective` supplies the
+        # missing half: reconstruct each modality latent back out of z_fused through
+        # that modality's own head, with a VICReg floor against collapse.
+        fusion_objective = FusionObjective(fusion_mods, latent_dim=latent_dim).to(device)
+        opt_f = torch.optim.AdamW(
+            list(fusion.parameters())
+            + list(latent_space.parameters())
+            + list(fusion_objective.parameters()),
+            lr=5e-4,
+        )
         for _ in range(epochs):
             opt_f.zero_grad()
             z_fused = fusion(latents_bank)
             z_same = latent_space.rollout_trajectory(z_fused, horizon_months=0.0)
             z_fut = latent_space.rollout_trajectory(z_fused, horizon_months=12.0)
-            loss_f = F.mse_loss(z_same, F.normalize(z_fused, p=2, dim=-1)) + 0.1 * F.mse_loss(z_fut, z_same)
+            obj_out = fusion_objective(z_fused, latents_bank)
+            loss_f = (
+                F.mse_loss(z_same, F.normalize(z_fused, p=2, dim=-1))
+                + 0.1 * F.mse_loss(z_fut, z_same)
+                + obj_out.loss
+            )
             loss_f.backward()
             opt_f.step()
 
         f_loss = float(loss_f.detach().cpu().item())
-        metrics["stages"]["stage2_fusion_predictor"] = {"loss": f_loss, "modalities": list(fusion_mods)}
+        metrics["stages"]["stage2_fusion_predictor"] = {
+            "loss": f_loss,
+            "modalities": list(fusion_mods),
+            **obj_out.as_metrics(),
+        }
         torch.save(
-            {"fusion": fusion.state_dict(), "latent_space": latent_space.state_dict()},
+            {
+                "fusion": fusion.state_dict(),
+                "latent_space": latent_space.state_dict(),
+                # Kept so a stage-2 run can be resumed or audited; the heads are not
+                # needed at inference, only to train the fusion block.
+                "fusion_objective": fusion_objective.state_dict(),
+            },
             out_dir / "fusion_predictor.pt",
         )
         if use_mlflow and mlflow is not None:

@@ -89,7 +89,8 @@ try:
     )
     from mulbio.models.cvae_decoders import ImagingLatentCVAE  # noqa: E402
     from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
-    from mulbio.models.fusion import ModalityFusionBlock  # noqa: E402
+    from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.fusion_objective import FusionObjective  # noqa: E402
     from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
     from mulbio.models.heads import CensoredSurvivalHead  # noqa: E402
     from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
@@ -676,9 +677,21 @@ def build_stage2(
     torch.nn.init.zeros_(final_linear.weight)
     torch.nn.init.zeros_(final_linear.bias)
 
+    # The temporal terms above constrain only the OPERATOR: with `z` on both sides,
+    # nothing in them references the modality inputs, so they are satisfied by any
+    # representation at all (a constant included) and gave the fusion block no reason
+    # to carry information. `objective` supplies the missing half: reconstruct each
+    # modality latent back out of `z_fused` through that modality's own head, with a
+    # VICReg floor so the solution cannot collapse.
+    objective = FusionObjective(mods, latent_dim=latent_dim).to(device)
+
     steps = max(300, epochs * 12)
-    opt = torch.optim.AdamW(list(fusion.parameters()) + list(space.parameters()), lr=2e-3)
+    opt = torch.optim.AdamW(
+        list(fusion.parameters()) + list(space.parameters()) + list(objective.parameters()),
+        lr=2e-3,
+    )
     history: list[float] = []
+    obj_history: list[dict[str, float]] = []
     for _ in range(steps):
         opt.zero_grad()
         z = fusion(pooled)
@@ -688,9 +701,16 @@ def build_stage2(
             z_h = space.rollout_trajectory(z, horizon_months=h)
             target_cos = float(np.exp(-h / drift_timescale))
             loss = loss + (F.cosine_similarity(z_h, z_n, dim=-1).mean() - target_cos) ** 2
+        obj_out = objective(z, pooled)
+        loss = loss + obj_out.loss
         loss.backward()
         opt.step()
         history.append(float(loss.detach().cpu()))
+        obj_history.append(obj_out.as_metrics())
+    print(
+        f"  [STAGE 2] recon={obj_history[-1]['fusion_recon']:.4f} "
+        f"var={obj_history[-1]['fusion_var']:.4f} cov={obj_history[-1]['fusion_cov']:.4f}"
+    )
 
     # Modality subsets: all, drop-one-out, singletons.
     subsets: list[tuple[str, tuple[str, ...]]] = [("all", mods)]
@@ -1411,17 +1431,23 @@ def build_stage5(
 
     results.append(random_encoder_control(z, z_rand, age_years, name="random_encoder_age"))
     results.append(random_encoder_control(z, z_rand, sex, name="random_encoder_sex"))
-    # Ablated on severity, not age or sex: those are planted in the imaging signal
-    # alone, so no fusion could beat imaging on them and the control would read red
-    # for a structural reason rather than a real one. Severity is driven by `genetic`
-    # (r~0.47, carried by `gen`) and also written into the imaging basis, so beating
-    # every single modality on it genuinely requires combining two of them.
+    # Ablated on `inflammation`, chosen from how the cohort is CONSTRUCTED rather than
+    # from which target fusion happens to win on:
+    #   * age and sex are written into the imaging basis alone,
+    #   * severity is written into the imaging basis AND the ventricle geometry,
+    # so on all three imaging necessarily dominates and fusion can at best tie -- the
+    # control would read red for a structural reason rather than a real one, and a
+    # permanently red control gets ignored.
+    #   * `inflammation` is an independent factor (`inflammation = rnd(n)`) written
+    #     into `ehr_tab` (weight 0.8) and `ehr_txt` (0.2) and into NO imaging channel.
+    # It is the one planted factor that cannot be read off a single modality, which is
+    # exactly what a fusion block has to be good for.
     # Per-modality latents are L2-normalised to match `z`, which is. Comparing a
     # normalised fused latent against un-normalised unimodal ones would charge
     # fusion for the normalisation rather than for the fusion.
     per_mod_n = {k: F.normalize(v.cpu(), p=2, dim=-1) for k, v in per_mod.items()}
-    results.append(unimodal_ablation(z, per_mod_n, cohort.factors["severity"],
-                                     name="unimodal_ablation_severity"))
+    results.append(unimodal_ablation(z, per_mod_n, cohort.factors["inflammation"],
+                                     name="unimodal_ablation_inflammation"))
 
     # --- world-model invariants ------------------------------------------------
     def rollout(zz: torch.Tensor, months: float) -> torch.Tensor:
