@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-data/adni/3_tensorize.py
+datasets/adni/3_tensorize.py
 
 Step 3 (2_preprocessed -> 3_tensor) strictly for `adni`:
 Automatically tensorizes all preprocessed ADNI modalities (`im` + `gen`) and
-refreshes `data/adni/3_tensor/manifest.parquet` in a single run.
+refreshes `datasets/adni/3_tensor/manifest.parquet` in a single run.
 
 Run from repo root:
-    python3 -m data.adni.3_tensorize --dry-run
-    python3 -m data.adni.3_tensorize --target-shape 128 128 128 --dtype float16
+    python3 -m datasets.adni.3_tensorize --dry-run
+    python3 -m datasets.adni.3_tensorize --target-shape 128 128 128 --dtype float16
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mulbio.data.genomics_utils import run_genomics_tensorize
+from mulbio.data.ehr_tab_utils import run_adni_ehr_tab_tensorize
 from mulbio.data.utils import (
     DiskSpaceError,
     ModalityName,
@@ -76,7 +77,7 @@ def resolve_volume_timing(
         else:
             raise ValueError(
                 f"{nii_path} lacks both a YYYY-MM-DD_d+NNNNN filename prefix and mulbio_acq_date_iso metadata. "
-                "Re-run `python3 -m data.adni.2_preprocess --overwrite`."
+                "Re-run `python3 -m datasets.adni.2_preprocess --overwrite`."
             )
 
     if not isinstance(t0_iso, str) or not t0_iso:
@@ -286,8 +287,6 @@ def main() -> int:
             dry_run=args.dry_run,
         )
         # 3. Tabular EHR (`ehr_tab`, automatically included whenever Tier-2 `visits.npz` exist)
-        from data.adni.ehr_tab_utils import run_adni_ehr_tab_tensorize
-
         ehr_tensors_written = run_adni_ehr_tab_tensorize(
             subjects=args.subjects,
             max_subjects=args.max_subjects,

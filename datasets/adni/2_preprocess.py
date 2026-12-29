@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-data/adni/2_preprocess.py
+datasets/adni/2_preprocess.py
 
 Step 2 (1_raw -> 2_preprocessed) strictly for `adni`:
-Automatically preprocesses all available ADNI raw modalities under `data/adni/1_raw/`:
+Automatically preprocesses all available ADNI raw modalities under `datasets/adni/1_raw/`:
   1. Imaging (`im`): Unzipped DICOM/NIfTI subject folders and imaging `.zip`
-     archives -> `data/adni/2_preprocessed/<sid>/im/brain/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz`
+     archives -> `datasets/adni/2_preprocessed/<sid>/im/brain/YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.nii.gz`
   2. Genomics (`gen`): Joint-called WGS `.vcf.tar` archives + fallback per-subject
      `*_snps.zip` archives (in `1_raw/gen` or `1_raw/`) ->
-     `data/adni/2_preprocessed/<sid>/gen/static_variants.npz`
+     `datasets/adni/2_preprocessed/<sid>/gen/static_variants.npz`
 
 Run from repo root:
-    python3 -m data.adni.2_preprocess --dry-run
-    python3 -m data.adni.2_preprocess --max-subjects 0
+    python3 -m datasets.adni.2_preprocess --dry-run
+    python3 -m datasets.adni.2_preprocess --max-subjects 0
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mulbio.data.genomics_utils import run_genomics_preprocess
+from mulbio.data.ehr_tab_utils import run_adni_ehr_tab_preprocess
 from mulbio.data.utils import (
     DiskSpaceError,
     ModalityName,
@@ -562,8 +563,6 @@ def main() -> int:
         # 3. Tabular EHR (`ehr_tab`, whenever `ADNIMERGE2_*.csv` files are staged)
         tabular_dir = source / "tabular"
         if tabular_dir.is_dir():
-            from data.adni.ehr_tab_utils import run_adni_ehr_tab_preprocess
-
             run_adni_ehr_tab_preprocess(
                 tabular_dir=tabular_dir,
                 subjects=args.subjects,
