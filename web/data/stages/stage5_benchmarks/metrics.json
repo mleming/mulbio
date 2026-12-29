@@ -1,0 +1,495 @@
+{
+  "provenance": {
+    "source": "synthetic_smoke",
+    "source_label": "Simulated cohort, known ground-truth factors",
+    "git_commit": "bff3b3c",
+    "git_dirty": false,
+    "generated_at": "2026-12-29T12:31:42Z",
+    "seed": 42,
+    "device": "cpu",
+    "torch_version": "2.16.0",
+    "mulbio_version": "0.1.5",
+    "tier3_cohorts": {}
+  },
+  "benchmarks": [
+    {
+      "name": "sex_auroc",
+      "value": 0.9360916860916861,
+      "unit": "AUROC",
+      "baseline": 0.5,
+      "baseline_label": "chance",
+      "higher_is_better": true,
+      "skill": 0.43609168609168614,
+      "n": 480,
+      "interpretation": "passes the floor check",
+      "detail": {
+        "floor": 0.9,
+        "n_train": 336,
+        "n_test": 144
+      }
+    },
+    {
+      "name": "site_accuracy",
+      "value": 0.6875,
+      "unit": "accuracy",
+      "baseline": 0.2708333432674408,
+      "baseline_label": "majority class",
+      "higher_is_better": false,
+      "skill": -0.4166666567325592,
+      "n": 480,
+      "interpretation": "site is strongly linearly decodable: Z encodes scanner, so cross-cohort results are confounded",
+      "detail": {
+        "n_sites": 4,
+        "sites": [
+          "adni_like",
+          "eicu_like",
+          "mimic_like",
+          "oasis_like"
+        ],
+        "excess_over_majority": 0.4167
+      }
+    },
+    {
+      "name": "brain_age_mae",
+      "value": 4.558867895453763,
+      "unit": "years",
+      "baseline": 10.086370468139648,
+      "baseline_label": "predict train mean",
+      "higher_is_better": false,
+      "skill": 5.5275025726858855,
+      "n": 480,
+      "interpretation": "beats the mean baseline",
+      "detail": {
+        "r2": 0.7957,
+        "age_range": [
+          24.8,
+          98.3
+        ]
+      }
+    },
+    {
+      "name": "loco_mae::adni_like",
+      "value": 5.286512964072468,
+      "unit": "years",
+      "baseline": 11.188703536987305,
+      "baseline_label": "train mean",
+      "higher_is_better": false,
+      "skill": 5.9021905729148365,
+      "n": 117,
+      "interpretation": "trained on 3 cohorts, tested zero-shot on adni_like",
+      "detail": {
+        "held_out": "adni_like",
+        "n_train": 363,
+        "r2": 0.7539
+      }
+    },
+    {
+      "name": "loco_mae::eicu_like",
+      "value": 4.882293887730003,
+      "unit": "years",
+      "baseline": 9.894485473632812,
+      "baseline_label": "train mean",
+      "higher_is_better": false,
+      "skill": 5.012191585902809,
+      "n": 125,
+      "interpretation": "trained on 3 cohorts, tested zero-shot on eicu_like",
+      "detail": {
+        "held_out": "eicu_like",
+        "n_train": 355,
+        "r2": 0.7711
+      }
+    },
+    {
+      "name": "loco_mae::mimic_like",
+      "value": 4.752241895079394,
+      "unit": "years",
+      "baseline": 9.590359687805176,
+      "baseline_label": "train mean",
+      "higher_is_better": false,
+      "skill": 4.8381177927257815,
+      "n": 115,
+      "interpretation": "trained on 3 cohorts, tested zero-shot on mimic_like",
+      "detail": {
+        "held_out": "mimic_like",
+        "n_train": 365,
+        "r2": 0.7729
+      }
+    },
+    {
+      "name": "loco_mae::oasis_like",
+      "value": 4.7832914177542945,
+      "unit": "years",
+      "baseline": 8.915630340576172,
+      "baseline_label": "train mean",
+      "higher_is_better": false,
+      "skill": 4.132338922821877,
+      "n": 123,
+      "interpretation": "trained on 3 cohorts, tested zero-shot on oasis_like",
+      "detail": {
+        "held_out": "oasis_like",
+        "n_train": 357,
+        "r2": 0.7173
+      }
+    },
+    {
+      "name": "identity_at_zero",
+      "value": 0.08288194239139557,
+      "unit": "relative residual",
+      "baseline": 0.0,
+      "baseline_label": "exact identity",
+      "higher_is_better": false,
+      "skill": -0.08288194239139557,
+      "n": 128,
+      "interpretation": "IDENTITY VIOLATED: rollout(z, 0) moves the latent by 8.3% of its norm. The predictor adds world_dynamics([z, dt]) to z, and nothing forces that term to vanish at dt=0, so the identity holds only if the network happens to output zero. Scaling the dynamics output by dt would make it structural.",
+      "detail": {
+        "relative_movement_at_probe_horizon": 1.0358757972717285,
+        "probe_horizon_months": 12.0,
+        "degenerate": false,
+        "identity_violated": true,
+        "identity_tol": 0.001
+      }
+    },
+    {
+      "name": "multistep_additivity",
+      "value": 0.13711874186992645,
+      "unit": "relative gap",
+      "baseline": 0.0,
+      "baseline_label": "exact semigroup",
+      "higher_is_better": false,
+      "skill": -0.13711874186992645,
+      "n": 128,
+      "interpretation": "two half-steps diverge from one full step: dynamics are not composable",
+      "detail": {
+        "step_months": 12.0
+      }
+    },
+    {
+      "name": "time_reversal_error",
+      "value": 0.1520589143037796,
+      "unit": "relative error",
+      "baseline": 0.0,
+      "baseline_label": "perfect cycle",
+      "higher_is_better": false,
+      "skill": -0.1520589143037796,
+      "n": 128,
+      "interpretation": "the cycle does not close: forward and reverse dynamics disagree",
+      "detail": {
+        "step_months": 12.0
+      }
+    },
+    {
+      "name": "persistence_skill",
+      "value": 0.7581180538221296,
+      "unit": "fraction of error removed",
+      "baseline": 0.0,
+      "baseline_label": "persistence (no change)",
+      "higher_is_better": true,
+      "skill": 0.7581180538221296,
+      "n": 240,
+      "interpretation": "the rollout beats assuming no change",
+      "detail": {
+        "model_error": 0.2603752315044403,
+        "persistence_error": 1.07645583152771
+      }
+    },
+    {
+      "name": "survival_c_index",
+      "value": 0.2858627166282586,
+      "unit": "C-index",
+      "baseline": 0.5,
+      "baseline_label": "chance",
+      "higher_is_better": true,
+      "skill": -0.21413728337174143,
+      "n": 480,
+      "interpretation": "no better than chance at ranking risk",
+      "detail": {
+        "n_subjects": 480,
+        "n_events": 305,
+        "n_censored": 175,
+        "n_dropped": 0,
+        "event_rate": 0.635417,
+        "num_bins": 8,
+        "horizon_days": [
+          1.0,
+          3.0,
+          7.0,
+          14.0,
+          30.0,
+          90.0,
+          180.0,
+          365.0
+        ],
+        "schemas": {
+          "mimic_iv": 480
+        }
+      }
+    }
+  ],
+  "survival": {
+    "n_subjects": 480,
+    "n_events": 305,
+    "n_censored": 175,
+    "n_dropped": 0,
+    "event_rate": 0.635417,
+    "num_bins": 8,
+    "horizon_days": [
+      1.0,
+      3.0,
+      7.0,
+      14.0,
+      30.0,
+      90.0,
+      180.0,
+      365.0
+    ],
+    "schemas": {
+      "mimic_iv": 480
+    }
+  },
+  "cohort": {
+    "n_subjects": 480,
+    "cohorts": [
+      "adni_like",
+      "eicu_like",
+      "mimic_like",
+      "oasis_like"
+    ]
+  },
+  "charts": [
+    {
+      "id": "diagnostics",
+      "kind": "verdict_bars",
+      "title": "Cheap diagnostics",
+      "caption": "Each bar is scored against its own baseline, not against zero. For the site probe a HIGH bar is the bad outcome: it means the latent encodes scanner rather than anatomy.",
+      "series": [
+        {
+          "name": "sex_auroc",
+          "value": 0.9360916860916861,
+          "unit": "AUROC",
+          "baseline": 0.5,
+          "baseline_label": "chance",
+          "higher_is_better": true,
+          "skill": 0.43609168609168614,
+          "n": 480,
+          "interpretation": "passes the floor check",
+          "detail": {
+            "floor": 0.9,
+            "n_train": 336,
+            "n_test": 144
+          }
+        },
+        {
+          "name": "site_accuracy",
+          "value": 0.6875,
+          "unit": "accuracy",
+          "baseline": 0.2708333432674408,
+          "baseline_label": "majority class",
+          "higher_is_better": false,
+          "skill": -0.4166666567325592,
+          "n": 480,
+          "interpretation": "site is strongly linearly decodable: Z encodes scanner, so cross-cohort results are confounded",
+          "detail": {
+            "n_sites": 4,
+            "sites": [
+              "adni_like",
+              "eicu_like",
+              "mimic_like",
+              "oasis_like"
+            ],
+            "excess_over_majority": 0.4167
+          }
+        },
+        {
+          "name": "brain_age_mae",
+          "value": 4.558867895453763,
+          "unit": "years",
+          "baseline": 10.086370468139648,
+          "baseline_label": "predict train mean",
+          "higher_is_better": false,
+          "skill": 5.5275025726858855,
+          "n": 480,
+          "interpretation": "beats the mean baseline",
+          "detail": {
+            "r2": 0.7957,
+            "age_range": [
+              24.8,
+              98.3
+            ]
+          }
+        },
+        {
+          "name": "survival_c_index",
+          "value": 0.2858627166282586,
+          "unit": "C-index",
+          "baseline": 0.5,
+          "baseline_label": "chance",
+          "higher_is_better": true,
+          "skill": -0.21413728337174143,
+          "n": 480,
+          "interpretation": "no better than chance at ranking risk",
+          "detail": {
+            "n_subjects": 480,
+            "n_events": 305,
+            "n_censored": 175,
+            "n_dropped": 0,
+            "event_rate": 0.635417,
+            "num_bins": 8,
+            "horizon_days": [
+              1.0,
+              3.0,
+              7.0,
+              14.0,
+              30.0,
+              90.0,
+              180.0,
+              365.0
+            ],
+            "schemas": {
+              "mimic_iv": 480
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "loco",
+      "kind": "grouped_bars",
+      "title": "Leave-one-cohort-out brain age",
+      "caption": "Trained on every cohort but one, tested zero-shot on the held-out cohort. Site effects are left in, which is the only version worth believing.",
+      "groups": [
+        {
+          "label": "adni_like",
+          "value": 5.286512964072468,
+          "baseline": 11.188703536987305,
+          "n": 117
+        },
+        {
+          "label": "eicu_like",
+          "value": 4.882293887730003,
+          "baseline": 9.894485473632812,
+          "n": 125
+        },
+        {
+          "label": "mimic_like",
+          "value": 4.752241895079394,
+          "baseline": 9.590359687805176,
+          "n": 115
+        },
+        {
+          "label": "oasis_like",
+          "value": 4.7832914177542945,
+          "baseline": 8.915630340576172,
+          "n": 123
+        }
+      ],
+      "value_label": "MAE (years)",
+      "baseline_label": "predict train mean",
+      "lower_is_better": true
+    },
+    {
+      "id": "invariants",
+      "kind": "verdict_bars",
+      "title": "World-model invariants",
+      "caption": "Identity, composability and reversibility of the latent dynamics. A zero identity residual is only meaningful alongside real movement at a non-zero horizon, which is reported with it.",
+      "series": [
+        {
+          "name": "identity_at_zero",
+          "value": 0.08288194239139557,
+          "unit": "relative residual",
+          "baseline": 0.0,
+          "baseline_label": "exact identity",
+          "higher_is_better": false,
+          "skill": -0.08288194239139557,
+          "n": 128,
+          "interpretation": "IDENTITY VIOLATED: rollout(z, 0) moves the latent by 8.3% of its norm. The predictor adds world_dynamics([z, dt]) to z, and nothing forces that term to vanish at dt=0, so the identity holds only if the network happens to output zero. Scaling the dynamics output by dt would make it structural.",
+          "detail": {
+            "relative_movement_at_probe_horizon": 1.0358757972717285,
+            "probe_horizon_months": 12.0,
+            "degenerate": false,
+            "identity_violated": true,
+            "identity_tol": 0.001
+          }
+        },
+        {
+          "name": "multistep_additivity",
+          "value": 0.13711874186992645,
+          "unit": "relative gap",
+          "baseline": 0.0,
+          "baseline_label": "exact semigroup",
+          "higher_is_better": false,
+          "skill": -0.13711874186992645,
+          "n": 128,
+          "interpretation": "two half-steps diverge from one full step: dynamics are not composable",
+          "detail": {
+            "step_months": 12.0
+          }
+        },
+        {
+          "name": "time_reversal_error",
+          "value": 0.1520589143037796,
+          "unit": "relative error",
+          "baseline": 0.0,
+          "baseline_label": "perfect cycle",
+          "higher_is_better": false,
+          "skill": -0.1520589143037796,
+          "n": 128,
+          "interpretation": "the cycle does not close: forward and reverse dynamics disagree",
+          "detail": {
+            "step_months": 12.0
+          }
+        },
+        {
+          "name": "persistence_skill",
+          "value": 0.7581180538221296,
+          "unit": "fraction of error removed",
+          "baseline": 0.0,
+          "baseline_label": "persistence (no change)",
+          "higher_is_better": true,
+          "skill": 0.7581180538221296,
+          "n": 240,
+          "interpretation": "the rollout beats assuming no change",
+          "detail": {
+            "model_error": 0.2603752315044403,
+            "persistence_error": 1.07645583152771
+          }
+        }
+      ]
+    },
+    {
+      "id": "survival_horizons",
+      "kind": "step_line",
+      "title": "Survival label coverage by horizon",
+      "caption": "How many subjects remain at risk and how many events have occurred at each clinical horizon, straight out of the survival bridge.",
+      "x": [
+        "1d",
+        "3d",
+        "7d",
+        "14d",
+        "30d",
+        "90d",
+        "180d",
+        "365d"
+      ],
+      "at_risk": [
+        480,
+        477,
+        467,
+        456,
+        428,
+        385,
+        269,
+        145
+      ],
+      "events": [
+        3,
+        10,
+        11,
+        28,
+        43,
+        95,
+        68,
+        47
+      ]
+    }
+  ]
+}
