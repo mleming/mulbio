@@ -918,6 +918,51 @@ def collect_text_tokenizer_ids(
     return counts
 
 
+def verify_age_prefix_consistency(
+    roots: Sequence[Path] | Path,
+    max_files: int = 256,
+) -> bool | None:
+    """
+    Refuse to train on `ehr_txt` tensors built with and without the age prefix.
+
+    The prefix changes the token stream, so a cohort that mixes the two is training
+    on two different input conventions. The literal prefix is empty both when the
+    flag was off and when a subject's age was unknown, so the flag itself is what
+    gets compared - an empty prefix on a subject with no recorded age is legitimate.
+
+    Returns the single mode in use, or None when no payload records one (tensors
+    built before this field existed).
+    """
+    import torch
+
+    root_list = [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    modes: dict[bool, int] = {}
+    seen = 0
+    for root in root_list:
+        if not root.is_dir():
+            continue
+        for subject_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+            for path in sorted((subject_dir / "ehr_txt").glob("*.pt")):
+                if seen >= max_files:
+                    break
+                try:
+                    payload = torch.load(path, map_location="cpu", weights_only=True)
+                except Exception:
+                    continue
+                seen += 1
+                if isinstance(payload, dict) and "age_prefix_enabled" in payload:
+                    mode = bool(payload["age_prefix_enabled"])
+                    modes[mode] = modes.get(mode, 0) + 1
+    if len(modes) <= 1:
+        return next(iter(modes), None)
+    raise ValueError(
+        "`ehr_txt` tensors were built both with and without the age prefix "
+        f"({modes.get(True, 0)} with, {modes.get(False, 0)} without). The prefix changes "
+        "the token stream, so these are two different input conventions. Re-run "
+        "`3_tensorize.py --overwrite` for the affected cohort with one setting."
+    )
+
+
 def verify_text_tokenizer_consistency(
     roots: Sequence[Path] | Path,
     max_files: int = 256,

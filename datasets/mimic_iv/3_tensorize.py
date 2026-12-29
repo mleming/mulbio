@@ -147,11 +147,50 @@ def load_tab_feature_spec(tier2_root: Path) -> tuple[dict[str, int], torch.Tenso
     return feat_to_idx, torch.tensor(means, dtype=torch.float32), torch.tensor(stds, dtype=torch.float32)
 
 
+# MIMIC top-codes anchor_age at 91 for HIPAA, so any computed age at or above it is
+# a de-identification artifact rather than a real age. Writing "91" into the note
+# text would state a fact the data does not contain.
+AGE_TOP_CODE_YEARS: float = 90.0
+DAYS_PER_YEAR: float = 365.25
+
+
+def format_age_prefix(age_years: float | None) -> str:
+    """
+    A short age preamble to prepend to a note before tokenization.
+
+    Clinical notes routinely open with the patient's age ("72 y/o M presenting
+    with..."), so a pretrained clinical encoder has seen age-in-text extensively.
+    Writing it in that idiom lets the trunk reuse that representation rather than
+    having to learn a new convention, which is the advantage of putting age in the
+    text over adding another numeric channel.
+
+    Returns "" when age is unknown, so a missing value produces no prefix rather
+    than a fabricated one.
+    """
+    if age_years is None or not (0.0 <= age_years < 130.0):
+        return ""
+    if age_years >= AGE_TOP_CODE_YEARS:
+        # Bucketed rather than exact: the underlying value is censored.
+        return f"[age {int(AGE_TOP_CODE_YEARS)}+ y] "
+    # Floor, not round: age is years completed, and rounding 89.9 up to 90 would
+    # also collide with the top-code bucket's own label.
+    return f"[age {int(age_years)} y] "
+
+
+def age_at_note(baseline_age_years: float | None, days_from_t0: float) -> float | None:
+    """The subject's age when a note was written, from their baseline age at t0."""
+    if baseline_age_years is None:
+        return None
+    return float(baseline_age_years) + float(days_from_t0) / DAYS_PER_YEAR
+
+
 def note_json_to_tensor_dict(
     json_path: Path,
     encode_fn: Callable[[str], tuple[torch.Tensor, torch.Tensor]],
     tokenizer_id: str,
     tier2_t0_iso: str | None,
+    baseline_age_years: float | None = None,
+    age_prefix: bool = True,
 ) -> dict[str, Any]:
     raw = json.loads(json_path.read_text(encoding="utf-8"))
     text = str(raw.get("text", "")).strip()
@@ -159,11 +198,27 @@ def note_json_to_tensor_dict(
     t0_iso = tier2_t0_iso or str(raw.get("t0_iso") or acq_iso)
     days_val = compute_days_from_t0(acq_iso, t0_iso)
 
-    input_ids, attention_mask = encode_fn(text)
+    # The text trunk's time channel carries token position, not clinical time, so a
+    # note's age never reaches its own encoding. Putting it in the text does, and
+    # survives the pretrained trunk unchanged.
+    note_age = age_at_note(baseline_age_years, days_val) if age_prefix else None
+    prefix = format_age_prefix(note_age) if age_prefix else ""
+    input_ids, attention_mask = encode_fn(prefix + text)
+
     cat_str = str(raw.get("note_category", "discharge")).lower()
     return {
         "input_ids": input_ids,
         "attention_mask": attention_mask,
+        # Two fields, not one. The literal prefix is "" both when the flag is off and
+        # when the subject's age is unknown, so the flag is recorded separately -
+        # otherwise a cohort could silently mix prefixed and unprefixed notes the way
+        # it could once mix tokenizers.
+        "age_prefix": prefix or "",
+        "age_prefix_enabled": bool(age_prefix),
+        "age_years_at_note": (
+            torch.tensor(float(note_age), dtype=torch.float32)
+            if note_age is not None else torch.tensor(float("nan"))
+        ),
         "note_category_id": torch.tensor(NOTE_CATEGORY_TO_ID.get(cat_str, 0), dtype=torch.long),
         "days_from_t0": torch.tensor(days_val, dtype=torch.float32),
         "acq_date_iso": acq_iso,
@@ -358,6 +413,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max subjects to tensorize (default: 0 = ALL preprocessed subjects).",
     )
     parser.add_argument("--modalities", nargs="+", choices=MIMIC_MODALITIES, default=list(MIMIC_MODALITIES))
+    parser.add_argument(
+        "--no-age-prefix",
+        dest="age_prefix",
+        action="store_false",
+        help=(
+            "Do not prepend the patient's age at the note to its text. The age is "
+            "otherwise absent from the text encoder, whose time channel carries token "
+            "position rather than clinical time."
+        ),
+    )
+    parser.set_defaults(age_prefix=True)
     parser.add_argument("--tokenizer", type=str, default="emilyalsentzer/Bio_ClinicalBERT")
     parser.add_argument("--max-seq-len", type=int, default=512)
     parser.add_argument("--bin-hours", type=float, default=1.0)
@@ -411,6 +477,12 @@ def main() -> int:
 
             t2_tl = read_subject_timeline(args.dataset, "2_preprocessed", sid)
             tier2_t0_iso = str(t2_tl["t0_iso"]) if (t2_tl and t2_tl.get("t0_iso")) else None
+            # anchor_age is the subject's age at t0; each note's age is that plus its offset.
+            _raw_age = (t2_tl or {}).get("static_covariates", {}).get("anchor_age")
+            try:
+                baseline_age = float(_raw_age) if _raw_age is not None else None
+            except (TypeError, ValueError):
+                baseline_age = None
             if not args.dry_run and tier2_t0_iso:
                 tier2_t0_iso = rebase_subject_t0_if_earlier(args.dataset, "3_tensor", sid, tier2_t0_iso)
 
@@ -427,7 +499,10 @@ def main() -> int:
                         print(f"  [DRY-RUN] {j_path} -> {pt_path}")
                     else:
                         assert encode_fn is not None
-                        payload = note_json_to_tensor_dict(j_path, encode_fn, tokenizer_id, tier2_t0_iso)
+                        payload = note_json_to_tensor_dict(
+                            j_path, encode_fn, tokenizer_id, tier2_t0_iso,
+                            baseline_age_years=baseline_age, age_prefix=args.age_prefix,
+                        )
                         save_tensor_atomic(payload, pt_path, min_free_gb=args.min_free_gb)
                     counts["ehr_txt"] += 1
                     wrote_mods.add("ehr_txt")

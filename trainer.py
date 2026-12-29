@@ -70,7 +70,11 @@ for _p in (SRC_DIR, REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.data.utils import get_tier_dir, verify_text_tokenizer_consistency  # noqa: E402
+from mulbio.data.utils import (  # noqa: E402
+    get_tier_dir,
+    verify_age_prefix_consistency,
+    verify_text_tokenizer_consistency,
+)
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
@@ -366,7 +370,11 @@ def build_dataloaders(
                 if is_pooled
                 else [check_root]
             )
-            _tok_id = verify_text_tokenizer_consistency([r for r in _txt_roots if r is not None])
+            _roots = [r for r in _txt_roots if r is not None]
+            _age_mode = verify_age_prefix_consistency(_roots)
+            if _age_mode is not None:
+                logger.info("ehr_txt age prefix: %s", "on" if _age_mode else "off")
+            _tok_id = verify_text_tokenizer_consistency(_roots)
             if _tok_id:
                 logger.info("ehr_txt tokenizer: %s", _tok_id)
             _text_enc = model_cfg.get("text_encoder")

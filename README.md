@@ -170,7 +170,7 @@ They meet only in the shared latent space `Z` — nothing is concatenated upstre
 | **Tier-3 input** | `volume [1, D, H, W]`, 128³ grid | `static_gen.pt` — common variants tokenised against the fitted Set-BPE grammar, rare variants kept positionally | `values [T_bins, F]` + `obs_mask` | `input_ids` + `attention_mask`, pre-tokenised at Tier 3 |
 | **Tokenisation** | Cubic patches (`patch_size=8`), flattened to `C·p³` vectors | `nn.Embedding` over grammar tokens, plus set-type and zygosity embeddings; learned prototypes for rare and reference windows; optional NTv3 projection | Flattened to events: `nn.Embedding` on the feature index | Default: `nn.Embedding(32768)` learned from scratch. Opt-in: a frozen pretrained trunk |
 | **Value channel** | — (intensity is in the patch) | Dosage and zygosity carried as typed set elements | `nn.Linear(1, D)` on the **raw scalar** — no binning or one-hot | `attention_mask` (padding indicator only) |
-| **Position / time** | Learned `pos_embed`, `max_patches=1024` | Fourier features over genomic coordinates, log-spaced from ~50 kb to ~250 Mb | `time_mlp(log1p(days_from_t0))` | `time_mlp(log1p(sequence position))` |
+| **Position / time** | Learned `pos_embed`, `max_patches=1024` | Fourier features over genomic coordinates, log-spaced from ~50 kb to ~250 Mb | `time_mlp(log1p(days_from_t0))` | `time_mlp(log1p(sequence position))`; clinical time enters as an `[age N y]` prefix in the text |
 | **Trunk** | 4-layer transformer | Hierarchical set encoder: intra-window sets → window tokens → genome-wide summary registers | 3-layer transformer (`EHRJEPA`) | 3-layer transformer (`EHRJEPA`, separate weights) |
 | **Objective** | Spatial masked-patch, 30% masked; or two co-occurring views with 3D crops (40–90%) and 15% masking | Masked window sets, 25% masked | Temporal forecasting: predict the final 25% of the horizon from earlier history | Same forecasting objective |
 
@@ -186,6 +186,12 @@ Four things in that table are worth reading twice, because they are easy to assu
   trained with separate vocabularies.
 - **`ehr_txt` has no value channel.** The `attention_mask` occupies that slot, so the value
   pathway carries only a padding indicator for text.
+- **A note's age is carried in its text, not its time channel.** `3_tensorize.py` prepends
+  `[age N y] ` before tokenization, so the age reaches the encoder through the one channel it
+  actually reads — and in the idiom clinical notes already use, which a pretrained clinical
+  trunk has seen. Top-coded ages become `[age 90+ y]` rather than a literal 91, an unknown age
+  yields no prefix rather than a fabricated one, and the mode is recorded per payload so a
+  cohort cannot silently mix prefixed and unprefixed notes. Disable with `--no-age-prefix`.
 - **The objectives differ in kind.** `im` and `gen` mask and reconstruct in latent space;
   `ehr_tab` and `ehr_txt` forecast forward in time. A number from one is not comparable to a
   number from another.
