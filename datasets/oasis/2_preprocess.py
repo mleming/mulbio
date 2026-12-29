@@ -30,6 +30,8 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from mulbio.data.imaging import CANONICAL_BODY_PARTS, normalize_body_part  # noqa: E402
+from mulbio.data.demographics import covariates_for_subject, scan_demographics
+from mulbio.data.utils import write_subject_timeline
 
 COHORT_DIR = Path(__file__).resolve().parent
 RAW_DIR = COHORT_DIR / "1_raw"
@@ -237,6 +239,17 @@ def main() -> None:
 
     maybe_convert_dicom_dirs(RAW_DIR)
     by_subject = discover_raw_scans(RAW_DIR, oasis1_variant=args.oasis1_variant, mr_delays=load_optional_mr_delays(RAW_DIR))
+    # Age / sex / CDR from whichever OASIS clinical sheets were staged. Scanned once
+    # here rather than per subject, and empty when only MRIs were downloaded.
+    demographics = scan_demographics(RAW_DIR)
+    if demographics:
+        print(f"[2_preprocess] demographics for {len(demographics)} subject(s) from 1_raw CSVs")
+    else:
+        print(
+            "[2_preprocess] no clinical CSVs found in 1_raw: static_covariates will be "
+            "empty, so brain-age, sex and diagnosis probes cannot run on this cohort.",
+            file=sys.stderr,
+        )
     if not by_subject:
         raise FileNotFoundError(f"No anatomical NIfTI or Analyze (.hdr/.img) scans found in {RAW_DIR}.")
 
@@ -291,16 +304,31 @@ def main() -> None:
                 }
             )
 
-        tl_payload = {
-            "dataset": "oasis",
-            "subject_id": sid,
-            "t0_iso": ANCHOR_EPOCH.isoformat(),
-            "num_events": len(timeline_events),
-            "events": timeline_events,
-        }
+        # Write through the canonical writer rather than hand-rolling the payload:
+        # the hand-rolled version omitted t0_source, date_shift_note,
+        # modalities_present, static_covariates and censoring, so OASIS timelines
+        # did not match the schema every downstream consumer expects.
+        write_subject_timeline(
+            dataset="oasis",
+            tier="2_preprocessed",
+            subject_id=sid,
+            t0_iso=ANCHOR_EPOCH.isoformat(),
+            t0_source="oasis_fixed_anchor_epoch",
+            date_shift_note=(
+                "OASIS releases scan delays rather than calendar dates; all subjects "
+                "are anchored to a shared synthetic epoch and offset by MR Delay."
+            ),
+            static_covariates=covariates_for_subject(demographics, sid),
+            modalities_present=["im"],
+        )
+        # `events` is OASIS-specific provenance the canonical schema has no slot for.
+        tl_path = subj_dir / "subject_timeline.json"
+        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
+        tl_doc["num_events"] = len(timeline_events)
+        tl_doc["events"] = timeline_events
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_payload, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(subj_dir / "subject_timeline.json")
+        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
+        tmp_tl.replace(tl_path)
         print(f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {im_bp_dir}")
 
     print(f"[DONE] OASIS 2_preprocessed ready in {PREPROC_DIR} | subjects={len(subject_ids)} | written={written}, skipped={skipped}")

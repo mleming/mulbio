@@ -30,6 +30,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mulbio.data.genomics_utils import run_genomics_preprocess
+from mulbio.data.demographics import covariates_for_subject, scan_demographics
 from mulbio.data.ehr_tab_utils import run_adni_ehr_tab_preprocess
 from mulbio.data.utils import (
     DiskSpaceError,
@@ -233,6 +234,29 @@ def copy_existing_niftis(src_dir: Path, out_dir: Path) -> int:
     return copied
 
 
+_DEMOGRAPHICS_CACHE: dict[str, dict[str, object]] | None = None
+
+
+def adni_demographics() -> dict[str, dict[str, object]]:
+    """Age / sex / DX / APOE from the ADNIMERGE-style CSVs staged under 1_raw.
+
+    ADNI wrote no `static_covariates` at all, which blocked brain-age, the sex
+    floor check and AD/MCI/CN stratification on the cohort where they matter most.
+    Scanned once and cached: both conversion paths call the same upsert.
+    """
+    global _DEMOGRAPHICS_CACHE
+    if _DEMOGRAPHICS_CACHE is None:
+        raw_root = get_tier_dir(DATASET_NAME, "1_raw")
+        _DEMOGRAPHICS_CACHE = scan_demographics(raw_root)
+        if not _DEMOGRAPHICS_CACHE:
+            print(
+                "[2_preprocess] no ADNIMERGE-style CSVs under 1_raw: static_covariates "
+                "will be empty, so age/sex/diagnosis probes cannot run on this cohort.",
+                file=sys.stderr,
+            )
+    return _DEMOGRAPHICS_CACHE
+
+
 def convert_and_anchor_subject(
     sid: str,
     dicom_root: Path,
@@ -337,6 +361,7 @@ def convert_and_anchor_subject(
         candidate_t0_iso=t0_iso,
         t0_source="earliest_adni_mri_acquisition",
         date_shift_note="ADNI calendar acquisition dates (study-specific de-identification).",
+        static_covariates=covariates_for_subject(adni_demographics(), sid),
     )
     return len(used_names), t0_iso
 

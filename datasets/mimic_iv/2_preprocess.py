@@ -140,7 +140,7 @@ class RunningMoments:
 
 @dataclass(slots=True)
 class SubjectMeta:
-    """Compact slots dataclass (~88 bytes/subject -> ~32 MB for 365k subjects)."""
+    """Compact slots dataclass (~96 bytes/subject -> ~35 MB for 365k subjects)."""
 
     gender: str = "U"
     anchor_age: int | None = None
@@ -149,6 +149,7 @@ class SubjectMeta:
     dod_iso: str | None = None
     deathtime_iso: str | None = None
     earliest_iso: str | None = None
+    latest_iso: str | None = None
     mod_mask: int = 0
 
     def observe_time(self, iso_str: str | None) -> None:
@@ -156,6 +157,11 @@ class SubjectMeta:
             return
         if self.earliest_iso is None or iso_str < self.earliest_iso:
             self.earliest_iso = iso_str
+        # The last time we saw this subject is the end of their follow-up. Without
+        # it, a survivor has no censoring time at all and survival code has to fall
+        # back to their last tensorized event, which understates follow-up.
+        if self.latest_iso is None or iso_str > self.latest_iso:
+            self.latest_iso = iso_str
 
     def modalities_set(self) -> set[str]:
         out: set[str] = set()
@@ -976,6 +982,11 @@ def persist_subject_tier2(
         censoring["deceased"] = death_iso is not None
     if death_iso is not None:
         censoring["death_days_from_t0"] = round(compute_days_from_t0(death_iso, t0_iso), 6)
+    # Follow-up end for everyone, so a survivor is right-censored at a real time
+    # rather than at whatever their last tensorized event happened to be.
+    followup_iso = meta.latest_iso or death_iso
+    if followup_iso is not None:
+        censoring["censor_days_from_t0"] = round(compute_days_from_t0(followup_iso, t0_iso), 6)
 
     prev_cov = existing_tl.get("static_covariates", {})
     static_cov = {

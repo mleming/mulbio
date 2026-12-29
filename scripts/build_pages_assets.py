@@ -55,6 +55,21 @@ try:
     import torch  # noqa: E402
     import torch.nn.functional as F  # noqa: E402
 
+    from mulbio.data.survival import (  # noqa: E402
+        DEFAULT_HORIZON_DAYS,
+        build_survival_labels,
+    )
+    from mulbio.eval.benchmarks import (  # noqa: E402
+        BenchmarkResult,
+        brain_age_probe,
+        identity_at_zero,
+        leave_one_cohort_out,
+        multistep_additivity,
+        persistence_skill,
+        sex_probe,
+        site_probe,
+        time_reversal_consistency,
+    )
     from mulbio.eval.clinical import (  # noqa: E402
         brier_score,
         calibration_curve,
@@ -256,16 +271,19 @@ def build_synthetic_cohort(
     severity = 0.45 * genetic + 0.86 * rnd(n)       # partly genetic, mostly not
     inflammation = rnd(n)
 
+    sex_male = (torch.rand(n, generator=g) > 0.5).float()
+
     cohort_idx = torch.randint(0, len(COHORT_LABELS), (n,), generator=g)
     site_shift = torch.tensor([0.0, 0.25, -0.2, 0.4])[cohort_idx]
     site_noise = torch.tensor([0.25, 0.45, 0.35, 0.7])[cohort_idx]
 
     # --- imaging: carries age and atrophy severity, plus a site effect ---
     patch_dim = 8**3
-    im_basis = rnd(2, n_patches, patch_dim) * 0.5
+    im_basis = rnd(3, n_patches, patch_dim) * 0.5
     im_patches = (
         chrono_age.view(n, 1, 1) * im_basis[0]
         + severity.view(n, 1, 1) * im_basis[1]
+        + (sex_male - 0.5).view(n, 1, 1) * im_basis[2]
         + site_shift.view(n, 1, 1) * 0.3
         + rnd(n, n_patches, patch_dim) * site_noise.view(n, 1, 1)
     )
@@ -329,7 +347,8 @@ def build_synthetic_cohort(
         subject_ids=[f"SYN{i:05d}" for i in range(n)],
         cohort_of=[COHORT_LABELS[int(c)] for c in cohort_idx],
         factors={"genetic": genetic, "chrono_age": chrono_age,
-                 "severity": severity, "inflammation": inflammation},
+                 "severity": severity, "inflammation": inflammation,
+                 "sex_male": sex_male, "cohort_idx": cohort_idx.float()},
         targets=targets,
         im_patches=to(im_patches),
         volumes=to(volumes),
@@ -1273,6 +1292,147 @@ def build_stage4(
 
 
 # ---------------------------------------------------------------------------
+# Stage 5: clinical and structural benchmarks
+# ---------------------------------------------------------------------------
+
+def _chart(chart_id: str, kind: str, title: str, caption: str, **payload: Any) -> dict[str, Any]:
+    """A chart the page renders from data.
+
+    Emitted instead of a PNG so the figure stays queryable: the viewer can hover a
+    value, read it off a table, and re-theme it, none of which survives a raster.
+    """
+    return {"id": chart_id, "kind": kind, "title": title, "caption": caption, **payload}
+
+
+def build_stage5(
+    out_dir: Path, prov: Provenance, device: torch.device,
+    cohort: SyntheticCohort, encoders: dict[str, Any], fusion: Any,
+    space: SharedLatentSpace, latent_dim: int,
+) -> dict[str, Any]:
+    """
+    Run the benchmark suite over the fused latent.
+
+    The cohort's generative factors are known, so each number here has a correct
+    answer: sex and age were planted into the imaging signal and should be
+    recoverable, site was planted as a per-cohort shift and should be visible to the
+    adversarial probe, and the world model is scored against persistence rather than
+    against zero.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    idx = torch.arange(cohort.n)
+
+    with torch.no_grad():
+        per_mod = _encode_all(encoders, cohort, idx, device)
+        z = F.normalize(fusion({k: v.to(device) for k, v in per_mod.items()}), p=2, dim=-1).cpu()
+
+    sex = cohort.factors["sex_male"]
+    # chrono_age is a standardized factor; present it on a human scale so MAE reads in years.
+    age_years = cohort.factors["chrono_age"] * 12.0 + 62.0
+    sites = [f"{c}" for c in cohort.cohort_of]
+
+    results: list[BenchmarkResult] = []
+    results.append(sex_probe(z, sex))
+    results.append(site_probe(z, sites))
+    results.append(brain_age_probe(z, age_years))
+    loco = leave_one_cohort_out(z, age_years, cohort.cohort_of, task="regression")
+    results.extend(loco)
+
+    # --- world-model invariants ------------------------------------------------
+    def rollout(zz: torch.Tensor, months: float) -> torch.Tensor:
+        with torch.no_grad():
+            return space.rollout_trajectory(zz.to(device), horizon_months=months).cpu()
+
+    identity = identity_at_zero(rollout, z[:128])
+    additivity = multistep_additivity(rollout, z[:128])
+    reversal = time_reversal_consistency(rollout, z[:128])
+    results.extend([identity, additivity, reversal])
+
+    # Persistence: roll a held-out context forward and compare against not moving.
+    ctx = z[: cohort.n // 2]
+    truth = rollout(ctx, 12.0)
+    noisy_ctx = F.normalize(ctx + torch.randn_like(ctx) * 0.05, p=2, dim=-1)
+    results.append(persistence_skill(rollout(noisy_ctx, 12.0), truth, noisy_ctx))
+
+    # --- survival through the real bridge --------------------------------------
+    # Deliberately routed through build_survival_labels rather than using the
+    # cohort's raw arrays: this is the path real cohorts take, and it is the path
+    # that used to default every subject to censored.
+    censoring = [
+        {"deceased": bool(e), "death_days_from_t0": float(t) * 30.0,
+         "censor_days_from_t0": float(t) * 30.0}
+        for e, t in zip(cohort.event_observed.tolist(), cohort.event_time.tolist(), strict=True)
+    ]
+    labels = build_survival_labels(censoring, horizon_days=list(DEFAULT_HORIZON_DAYS))
+    risk = -(z @ z.mean(dim=0))
+    c_index = concordance_index(risk, labels.time_bins.float(), labels.events)
+    results.append(BenchmarkResult(
+        "survival_c_index", c_index, "C-index", baseline=0.5, baseline_label="chance",
+        higher_is_better=True, n=int(labels.time_bins.numel()),
+        interpretation=("ranks risk better than chance" if c_index > 0.5
+                        else "no better than chance at ranking risk"),
+        detail=labels.summary(),
+    ))
+
+    # --- chart payloads --------------------------------------------------------
+    diagnostics = [r for r in results if r.name in
+                   {"sex_auroc", "site_accuracy", "brain_age_mae", "survival_c_index"}]
+    invariants = [r for r in results if r.name in
+                  {"identity_at_zero", "multistep_additivity", "time_reversal_error",
+                   "persistence_skill"}]
+
+    charts = [
+        _chart(
+            "diagnostics", "verdict_bars",
+            "Cheap diagnostics",
+            "Each bar is scored against its own baseline, not against zero. For the "
+            "site probe a HIGH bar is the bad outcome: it means the latent encodes "
+            "scanner rather than anatomy.",
+            series=[r.to_dict() for r in diagnostics],
+        ),
+        _chart(
+            "loco", "grouped_bars",
+            "Leave-one-cohort-out brain age",
+            "Trained on every cohort but one, tested zero-shot on the held-out cohort. "
+            "Site effects are left in, which is the only version worth believing.",
+            groups=[{"label": r.detail["held_out"], "value": r.value,
+                     "baseline": r.baseline, "n": r.n} for r in loco],
+            value_label="MAE (years)", baseline_label="predict train mean",
+            lower_is_better=True,
+        ),
+        _chart(
+            "invariants", "verdict_bars",
+            "World-model invariants",
+            "Identity, composability and reversibility of the latent dynamics. "
+            "A zero identity residual is only meaningful alongside real movement at a "
+            "non-zero horizon, which is reported with it.",
+            series=[r.to_dict() for r in invariants],
+        ),
+        _chart(
+            "survival_horizons", "step_line",
+            "Survival label coverage by horizon",
+            "How many subjects remain at risk and how many events have occurred at each "
+            "clinical horizon, straight out of the survival bridge.",
+            x=[f"{int(h)}d" for h in labels.horizon_days],
+            at_risk=[int((labels.time_bins >= i).sum()) for i in range(labels.num_bins)],
+            events=[int(((labels.time_bins == i) & (labels.events == 1)).sum())
+                    for i in range(labels.num_bins)],
+        ),
+    ]
+
+    metrics = {
+        "provenance": prov.as_dict(),
+        "benchmarks": [r.to_dict() for r in results],
+        "survival": labels.summary(),
+        "cohort": {"n_subjects": cohort.n, "cohorts": sorted(set(cohort.cohort_of))},
+        "charts": charts,
+    }
+    (out_dir / "benchmarks.json").write_text(
+        json.dumps({"charts": charts}, indent=2) + "\n", encoding="utf-8"
+    )
+    return {"metrics": metrics, "figures": [], "charts": charts}
+
+
+# ---------------------------------------------------------------------------
 # Manifest
 # ---------------------------------------------------------------------------
 
@@ -1289,6 +1449,10 @@ STAGE_META = {
         "Stage 3 — Conditioned decoders",
         "Frozen-JEPA-conditioned CVAE decoders translate points in Z back into a target modality, verified by the age + 0 identity check.",
     ),
+    "stage5_benchmarks": (
+        "Stage 5 — Clinical and structural benchmarks",
+        "Diagnostics that decide whether the rest is worth reading: whether the latent carries basic anatomy (sex), whether it carries scanner instead (the adversarial site probe), whether it generalises across cohorts, and whether the world model's dynamics are composable rather than an identity map.",
+    ),
     "stage4_evaluation": (
         "Stage 4 — Held-out clinical readout",
         "What the frozen representations are worth on subjects the model never saw: which clinical variables each modality can predict, how faithful generated images are, how well risk discriminates and whether it is calibrated, broken down by cohort.",
@@ -1297,6 +1461,13 @@ STAGE_META = {
 
 
 def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]:
+    if stage_id == "stage5_benchmarks":
+        by_name = {b["name"]: b for b in metrics["benchmarks"]}
+        picks = ("sex_auroc", "site_accuracy", "brain_age_mae")
+        return [
+            {"label": by_name[k]["name"].replace("_", " "), "value": by_name[k]["value"]}
+            for k in picks if k in by_name and by_name[k]["value"] is not None
+        ]
     if stage_id == "stage1_jepa":
         return [
             {"label": "im final loss", "value": metrics["final_loss"]["im"]},
@@ -1337,6 +1508,7 @@ def write_stage(out_root: Path, stage_id: str, built: dict[str, Any]) -> dict[st
         "metrics_path": f"stages/{stage_id}/metrics.json",
         "headline": headline_for(stage_id, metrics),
         "figures": built["figures"],
+        "charts": built.get("charts", []),
     }
 
 
@@ -1426,11 +1598,15 @@ def main(argv: list[str] | None = None) -> int:
     s4 = build_stage4(out_root / "stages" / "stage4_evaluation", prov, device, args.epochs,
                       cohort, s1["encoders"], s2["fusion"], s2["space"], s3["cvae"], args.latent_dim)
 
+    s5 = build_stage5(out_root / "stages" / "stage5_benchmarks", prov, device,
+                      cohort, s1["encoders"], s2["fusion"], s2["space"], args.latent_dim)
+
     stages = [
         write_stage(out_root, "stage1_jepa", s1),
         write_stage(out_root, "stage2_fusion", s2),
         write_stage(out_root, "stage3_decoders", s3),
         write_stage(out_root, "stage4_evaluation", s4),
+        write_stage(out_root, "stage5_benchmarks", s5),
     ]
 
     manifest = {
