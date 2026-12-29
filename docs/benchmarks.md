@@ -38,7 +38,7 @@ In addition to external baselines, every trained `mulbio` checkpoint should be s
 1. **`age + 0` Identity:** $\|f(z_t, \Delta t = 0) - z_t\|_\infty$ and decoded voxel/feature MSE with fixed nuisance $u$.
 2. **Semigroup Additivity:** Distance between two sequential +12-month rollouts ($t \to t+12\text{m} \to t+24\text{m}$) vs. a single +24-month rollout ($t \to t+24\text{m}$).
 3. **Time-Reversal Cycle Consistency:** Distance between $z_t$ and rolling forward $+\Delta t$ then backward $-\Delta t$, paired with Mahalanobis distance $D_M(z)$.
-4. **Persistence Skill Score:** `skill_vs_persistence` ($1 - \text{MSE}_{\text{model}} / \text{MSE}_{\text{stay-put}}$) and `future_recall_at_5` from `src/mulbio/eval/leaderboard.py` across horizon bins ($\le 7\text{d}$, $7\text{--}90\text{d}$, $90\text{--}365\text{d}$, $> 1\text{yr}$).
+4. **Persistence Skill Score:** `skill_vs_persistence` ($`1 - \text{MSE}_{\text{model}} / \text{MSE}_{\text{stay-put}}`$) and `future_recall_at_5` from `src/mulbio/eval/leaderboard.py` across horizon bins ($\le 7\text{d}$, $7\text{--}90\text{d}$, $90\text{--}365\text{d}$, $> 1\text{yr}$).
 
 ## Notes on Mortality & Censoring Across Cohorts
 
