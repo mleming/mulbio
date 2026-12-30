@@ -99,24 +99,75 @@ def test_forward_returns_one_position_more_than_there_are_tokens() -> None:
     assert decoder(torch.randn(2, 16), tokens).shape == (2, 12, 260)
 
 
-def test_generation_does_not_double_every_character() -> None:
-    """The regression that a loss curve cannot see.
+def test_generation_agrees_with_teacher_forced_argmax() -> None:
+    """The alignment invariant, and the real guard against the off-by-one.
 
-    Seeding generation with BOS while the training target also began with BOS put the
-    loop one position behind, and the decoder emitted `SSttaabbllee` at a loss of 0.059.
+    Greedy generation picks the argmax at each step, so teacher-forcing its own output
+    back through `forward` must reproduce exactly those tokens. Seeding generation with
+    BOS while the training target also began with BOS put the loop one position behind,
+    and the decoder emitted `SSttaabbllee` for `Stable` at a loss of 0.059 -- a healthy
+    loss curve cannot see it.
+
+    Asserted on an untrained model, because the property holds for any weights. The
+    earlier version of this test asserted the exact note instead, which tested how far
+    a 400-step fit converges; that depends on the torch build, so it passed on 3.11 and
+    failed on 3.10 and 3.12.
     """
-    decoder, latents = _trained_decoder()
-    note = make_note_decoder(decoder, "utf8-byte-v1", temperature=0.0)(latents[0], 70.0)
-    assert note.strip() == NOTES[0], f"got {note!r}"
-    assert "SS" not in note and "tt" not in note
+    torch.manual_seed(0)
+    decoder = LatentTextDecoder(
+        latent_dim=16, vocab_size=260, embed_dim=64, num_heads=4, depth=2, max_len=64
+    )
+    decoder.eval()
+    latent = torch.randn(1, 16)
 
+    generated = decoder.generate(latent, 70.0, max_new_tokens=20, temperature=0.0)
+    with torch.no_grad():
+        logits = decoder(latent, generated, torch.tensor([70.0]))
+    assert logits.shape[1] == generated.shape[1] + 1, "forward lost its next-token slot"
+    assert torch.equal(generated, logits[:, :-1].argmax(dim=-1)), (
+        "greedy generation disagrees with teacher-forcing its own output, so the two "
+        "paths are reading different positions"
+    )
+
+
+def test_generation_is_not_character_doubled() -> None:
+    """The visible signature of the same bug, without needing full convergence.
+
+    Under the off-by-one every character came out twice, so the first two were
+    identical. Getting the first character right is all the training this needs, which
+    happens on every platform.
+    """
+    decoder, latents = _trained_decoder(steps=200)
+    note = make_note_decoder(decoder, "utf8-byte-v1", temperature=0.0)(latents[0], 70.0)
+    assert len(note) >= 2, f"nothing was generated: {note!r}"
+    assert note[:2] != NOTES[0][0] * 2, f"output is character-doubled: {note!r}"
 
 def test_each_latent_writes_its_own_note() -> None:
+    """The mapping is learned: each output matches its own note better than the others.
+
+    Deliberately relative rather than an exact-string match. How far a 400-step fit on
+    three examples converges depends on the torch build, so asserting the exact note
+    tested the platform; asserting that the right note is the closest tests that the
+    latent is being read.
+    """
+
+    def shared_prefix(a: str, b: str) -> int:
+        n = 0
+        for x, y in zip(a, b, strict=False):
+            if x != y:
+                break
+            n += 1
+        return n
+
     decoder, latents = _trained_decoder()
     decode = make_note_decoder(decoder, "utf8-byte-v1", temperature=0.0)
-    produced = [decode(latents[i], age).strip() for i, age in enumerate((70.0, 74.0, 81.0))]
-    assert produced == NOTES
-
+    for i, age in enumerate((70.0, 74.0, 81.0)):
+        produced = decode(latents[i], age).strip()
+        scores = [shared_prefix(produced, note) for note in NOTES]
+        assert scores[i] == max(scores), (
+            f"latent {i} produced {produced!r}, which matches another note at least as well"
+        )
+        assert scores[i] >= 8, f"latent {i} learned almost nothing: {produced!r}"
 
 def test_generate_is_deterministic_at_zero_temperature() -> None:
     decoder, latents = _trained_decoder(steps=120)

@@ -32,7 +32,7 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema_version": RESULTS_SCHEMA_VERSION,
         "model_id": args.model_id,
         "model_label": args.model_label or args.model_id,
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "source": "tier3_real",
         "git_commit": _git("rev-parse", "--short", "HEAD"),
         "git_branch": _git("rev-parse", "--abbrev-ref", "HEAD"),

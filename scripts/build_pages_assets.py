@@ -31,7 +31,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -193,7 +193,7 @@ def build_provenance(source: str, seed: int, device: str) -> Provenance:
         source=source,
         git_commit=_git("rev-parse", "--short", "HEAD") or "unknown",
         git_dirty=bool(_git("status", "--porcelain")),
-        generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         seed=seed,
         device=str(device),
         torch_version=torch_version,
