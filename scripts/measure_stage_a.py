@@ -35,7 +35,10 @@ from mulbio.eval.reconstruction import (  # noqa: E402
     evaluate_reconstruction,
 )
 from mulbio.models.cvae_decoders import ImagingLatentCVAE  # noqa: E402
-from mulbio.models.spatial_autoencoder import ImagingSpatialAutoencoder  # noqa: E402
+from mulbio.models.spatial_autoencoder import (  # noqa: E402
+    ImagingSpatialAutoencoder,
+    SpatialSharpnessLoss,
+)
 
 FOV_MM = 192.0
 SCALES_MM = (24.0, 12.0, 6.0, 3.0)
@@ -98,8 +101,24 @@ def measurable_scales(grid: int) -> tuple[list[float], list[float]]:
             [mm for mm in SCALES_MM if mm < nyquist_mm])
 
 
+def _sharpness_step(sharp: SpatialSharpnessLoss):
+    """Train the AE under the stage-3A composite instead of a bare pixel MSE.
+
+    `SpatialSharpnessLoss` carries its own L1 and MSE terms, so the AE's own
+    reconstruction loss is NOT added on top -- that would double-count the pixel
+    term and quietly dilute the perceptual one. The KL is kept, at the model's own
+    weight, because it is the only part of `forward()` the composite does not cover.
+    """
+
+    def step(model, vols):
+        out = model(vols)
+        return sharp(out.reconstruction, vols).loss + model.kl_weight * out.kl_loss
+
+    return step
+
+
 def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
-        base_ch: int = 32) -> list[ReconstructionReport]:
+        base_ch: int = 32, sharpness: bool = False) -> list[ReconstructionReport]:
     train = phantom_cohort(n_train, grid, seed=seed)
     test = phantom_cohort(n_test, grid, seed=seed + 7919)
     jepa_dim, nuisance_dim = 256, 32
@@ -128,11 +147,27 @@ def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
             build=lambda: ImagingSpatialAutoencoder(spatial_dims=3, base_ch=base_ch),
             step=lambda m, v: m(v).loss,
             reconstruct=lambda m, v: m(v).reconstruction,
-            train_vols=train, test_vols=test, label="spatial latent (ImagingSpatialAutoencoder)",
+            train_vols=train, test_vols=test, label="spatial latent, pixel MSE + KL",
             steps=steps, feature_scales_mm=scales, fov_mm=FOV_MM, seed=seed,
             compression=ae.compression_ratio((grid,) * 3),
         )
     )
+    if sharpness:
+        # A pixel loss returns the conditional mean and blurs at any capacity, so the
+        # capacity change alone was never expected to be sufficient. This row is the
+        # one that decides whether stage B is worth building.
+        sharp = SpatialSharpnessLoss()
+        reports.append(
+            evaluate_reconstruction(
+                build=lambda: ImagingSpatialAutoencoder(spatial_dims=3, base_ch=base_ch),
+                step=_sharpness_step(sharp),
+                reconstruct=lambda m, v: m(v).reconstruction,
+                train_vols=train, test_vols=test,
+                label="spatial latent + sharpness losses",
+                steps=steps, feature_scales_mm=scales, fov_mm=FOV_MM, seed=seed,
+                compression=ae.compression_ratio((grid,) * 3),
+            )
+        )
     return reports
 
 
@@ -142,6 +177,9 @@ def main() -> int:
     p.add_argument("--n-train", type=int, default=24)
     p.add_argument("--n-test", type=int, default=8)
     p.add_argument("--steps", type=int, default=400)
+    p.add_argument("--sharpness", action="store_true",
+                   help="Also train a row under SpatialSharpnessLoss (2.5D perceptual, "
+                        "3D edge, multi-scale band) instead of a bare pixel MSE.")
     p.add_argument("--base-ch", type=int, default=32,
                    help="Channel width. Lower it to fit a CPU; raise it on a GPU.")
     p.add_argument("--seed", type=int, default=0)
@@ -150,7 +188,8 @@ def main() -> int:
     p.add_argument("--gate-mm", type=float, default=6.0)
     args = p.parse_args()
 
-    reports = run(args.grid, args.n_train, args.n_test, args.steps, args.seed, args.base_ch)
+    reports = run(args.grid, args.n_train, args.n_test, args.steps, args.seed,
+                  args.base_ch, sharpness=args.sharpness)
     scales, unmeasurable = measurable_scales(args.grid)
     head = f"{'architecture':<44}{'compress':>10}{'PSNR':>9}" + "".join(
         f"{str(int(mm)) + 'mm':>8}" for mm in scales
@@ -185,6 +224,17 @@ def main() -> int:
               f"({cvae_native / 16:,.0f}x at 128^3) is")
         print(f"        only {cvae_here / 16:,.0f}x here. Re-run with --grid 128 on a GPU to decide.")
         print()
+    # The sharpness terms exist to hold 3-6 mm cortical structure. If the grid cannot
+    # resolve that, their row is measuring something else entirely and must not be read
+    # as a verdict on them.
+    if args.sharpness and min(SCALES_MM) < 2.0 * FOV_MM / args.grid:
+        finest = min(scales) if scales else float("nan")
+        print(f"  WARNING: --sharpness was requested, but at {args.grid}^3 the finest "
+              f"measurable scale is {finest:.0f} mm.")
+        print("        Those terms target 3-6 mm cortical detail, which is past Nyquist")
+        print("        here, so this run cannot evaluate what they are for. The numbers")
+        print("        below say nothing about whether they help.")
+        print()
     gate = f">= {args.min_psnr:.0f} dB and >= {args.min_retention:.0%} at {args.gate_mm:.0f} mm"
     print(f"  gate: {gate}")
     for r in reports:
@@ -197,11 +247,16 @@ def main() -> int:
     spatial = reports[-1]
     print()
     if spatial.meets(args.min_psnr, args.min_retention, args.gate_mm):
-        print("  -> a spatial latent clears the gate; stage B (diffusion) is worth building.")
+        print("  -> the best spatial-latent row clears the gate; stage B is worth building.")
+    elif args.sharpness:
+        print("  -> the best spatial-latent row does NOT clear the gate, with the")
+        print("     sharpness terms already applied. Either the grid is too coarse to")
+        print("     measure them (see any warning above) or stage A needs more than a")
+        print("     perceptual loss before stage B can help.")
     else:
-        print("  -> a spatial latent does NOT clear the gate on its own. Before stage B,")
-        print("     add the perceptual/adversarial term: a pixel loss returns the")
-        print("     conditional mean and blurs at any capacity.")
+        print("  -> a spatial latent does NOT clear the gate on its own. Re-run with")
+        print("     --sharpness before concluding anything: a bare pixel loss returns")
+        print("     the conditional mean and blurs at any capacity.")
     return 0
 
 

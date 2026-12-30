@@ -27,7 +27,14 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  # Queue Pages deployments; do NOT cancel one that is in flight. Cancelling a run
+  # between `upload-pages-artifact` and `deploy-pages` leaves the run with no artifact,
+  # and the deploy then fails with "No artifacts named github-pages were found" --
+  # which reads like a GitHub outage but is self-inflicted. The trigger paths include
+  # `src/**`, so a few commits in quick succession is enough to cause it. This matches
+  # GitHub's own Pages starter workflow, which cancels queued runs but never a running
+  # deployment.
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
@@ -75,6 +82,20 @@ jobs:
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+
+      - name: Verify the site is complete before publishing it
+        # Nothing else checks that what is about to be uploaded is a working site. A
+        # step that silently produced less than expected would otherwise deploy a
+        # half-built page over a good one.
+        run: |
+          set -euo pipefail
+          for f in web/index.html web/experiments/index.html web/data/manifest.json; do
+            test -s "$f" || { echo "::error::missing or empty: $f"; exit 1; }
+          done
+          python3 -c "import json,sys; json.load(open('web/data/manifest.json'))" \
+            || { echo "::error::web/data/manifest.json is not valid JSON"; exit 1; }
+          test -f web/api/index.html || { echo "::error::mkdocs produced no web/api/index.html"; exit 1; }
+          echo "site OK: $(find web -type f | wc -l) files"
 
       - name: Upload unified site artifact (landing + stages + experiments + api)
         uses: actions/upload-pages-artifact@v3
