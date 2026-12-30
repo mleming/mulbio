@@ -1,6 +1,14 @@
 {
-  "experiment_name": "mulbio_stage2_fusion_all_sites",
-  "stage": "stage2_fusion_predictor",
+  "_note": "Stage 2 fusion. Every key below is an argument `submit_job.py --stage2-only` actually parses; keys prefixed with `_` are notes. Run it with:  python scripts/submit_job.py --stage2-only --config configs/pipeline/stage2_fusion_all_sites.json",
+  "_note_previous_version": "The version of this file before it was rewritten declared head_checkpoints, world_dynamics and a six-weight fusion_objective block. None of those were read: stage 2 took its inputs only from the command line, so the file was inert and a run against it used defaults throughout. The `--config` reader added alongside this rewrite now rejects any key the stage does not have.",
+  "_experiment_name": "mulbio_stage2_fusion_all_sites",
+  "head_ckpts": {
+    "im": "checkpoints/stage1_im_brain_auto/jepa_im.safetensors",
+    "gen": "checkpoints/stage1_gen_auto/jepa_gen.safetensors",
+    "ehr_tab": "checkpoints/stage1_ehr_tab_auto/jepa_ehr_tab.safetensors",
+    "ehr_txt": "checkpoints/stage1_ehr_txt_auto/jepa_ehr_txt.safetensors"
+  },
+  "_note_head_ckpts": "A mapping here becomes the `head=path` strings the flag expects. These four paths are the outputs of the four stage-1 configs; the stage fails loudly if one is missing rather than fusing a subset in silence.",
   "cohorts": [
     "1000_genomes",
     "abide",
@@ -10,50 +18,18 @@
     "oasis",
     "openneuro"
   ],
-  "head_checkpoints": {
-    "im": "checkpoints/stage1_im_brain_all/jepa_im.safetensors",
-    "im_chest": "checkpoints/stage1_im_chest_mimic/jepa_im.safetensors",
-    "gen": "checkpoints/stage1_gen_all/jepa_gen.safetensors",
-    "ehr_tab": "checkpoints/stage1_ehr_tab_icu/jepa_ehr_tab.safetensors",
-    "ehr_tab_neuro": "checkpoints/stage1_ehr_tab_adni/jepa_ehr_tab.safetensors",
-    "ehr_txt": "checkpoints/stage1_ehr_txt_mimic/jepa_ehr_txt.safetensors"
-  },
-  "model": {
-    "latent_dim": 256,
-    "num_heads": 8,
-    "im_grid": 128,
-    "gen_seq_len": 1024,
-    "ehr_max_events": 256,
-    "world_dynamics": {
-      "solver": "rk2_midpoint",
-      "dt_identity_eps": 1e-08,
-      "fit_mahalanobis": true
-    },
-    "fusion_objective": {
-      "enabled": true,
-      "recon_weight": 1.0,
-      "infonce_weight": 1.0,
-      "modality_dropout_weight": 0.5,
-      "vicreg_var_weight": 1.0,
-      "vicreg_cov_weight": 0.04,
-      "site_adversarial_weight": 0.1
-    }
-  },
-  "training": {
-    "seed": 42,
-    "epochs": 30,
-    "batch_size": 32,
-    "num_workers": 4,
-    "lr": 0.0005,
-    "weight_decay": 0.01,
-    "grad_clip_norm": 1.0,
-    "max_subjects_per_cohort": 0,
-    "device": "auto",
-    "output_dir": "checkpoints/stage2_fusion_all_sites"
-  },
-  "mlflow": {
-    "enabled": true,
-    "tracking_uri": "mlruns",
-    "pages_out": "docs/mlflow_metrics.json"
-  }
+  "_note_cohorts": "Named explicitly, not \"auto\". Discovery resolves the *intersection* of the requested modalities, which is the right rule for a stage-1 trunk but the wrong one here: fusion wants subjects holding at least one modality, and no cohort holds all four, so \"auto\" would correctly raise. Listing cohorts is therefore the honest mechanism for this stage.",
+  "max_subjects_per_cohort": 0,
+  "im_grid": 128,
+  "_note_im_grid": "128, against the flag's default of 64. At 64 the stage discards 87.5% of every stored 128-cubed volume before the trunk sees it.",
+  "gen_seq_len": 1024,
+  "latent_dim": 256,
+  "_note_latent_dim": "256, against the flag's default of 64, matching the stage-1 trunks' embed_dim. Measurement from earlier in this work: widening the latent alone does not improve reconstruction through a vector bottleneck, so treat this as matching the trunks rather than as a capacity fix.",
+  "epochs": 30,
+  "batch_size": 32,
+  "num_workers": 4,
+  "lr": 0.0005,
+  "device": "auto",
+  "out_dir": "checkpoints/stage2_fusion_all_sites",
+  "pages_out": "docs/mlflow_metrics.json"
 }

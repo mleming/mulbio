@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from mulbio.data.discovery import DiscoveryError, discover_cohorts, is_auto
 from mulbio.data.splits import SubjectSplitAssignment, build_stratified_subject_splits
 from mulbio.data.utils import deterministic_train_subset
 
@@ -31,6 +32,22 @@ def _load_trainer():
     return mod
 
 
+def _modality_absent_from_checkout(data_cfg: dict) -> bool:
+    """True when nothing under datasets/ holds any modality this config asks for.
+
+    Deliberately per-modality rather than "is there any Tier-3 data at all": a checkout
+    holding brain volumes but no genomes must still exercise the imaging configs, and a
+    global check would wave all four through the moment one cohort was tensorized.
+    """
+    mods = [str(m) for m in data_cfg.get("modalities", []) if str(m).strip()]
+    if not mods:
+        return False
+    try:
+        return not any(discover_cohorts(m, REPO_ROOT / "datasets") for m in mods)
+    except DiscoveryError:
+        return False
+
+
 def test_configs_exist() -> None:
     assert CONFIG_PATHS, "no configs found"
 
@@ -40,7 +57,16 @@ def test_config_resolves_a_cohort(config_path: Path) -> None:
     """Every config must name a Tier-3 cohort the trainer can actually resolve."""
     trainer = _load_trainer()
     data_cfg = json.loads(config_path.read_text(encoding="utf-8")).get("data", {})
-    resolved = trainer._resolve_tier3_dataset_name(data_cfg)
+    try:
+        resolved = trainer._resolve_tier3_dataset_name(data_cfg)
+    except DiscoveryError:
+        # A `dataset: "auto"` config resolves against whatever has been tensorized, so a
+        # checkout with no Tier-3 data has nothing to find. Raising there is the intended
+        # behaviour -- the alternative is training on an empty set and still reporting a
+        # loss -- so it is a failure only when data is actually present to discover.
+        if is_auto(data_cfg.get("dataset")) and _modality_absent_from_checkout(data_cfg):
+            pytest.skip("this modality is not tensorized here; discovery raised, as designed")
+        raise
     assert resolved, (
         f"{config_path.name} resolves no cohort, so the trainer skips Tier-3 entirely "
         "and silently falls back to synthetic data"

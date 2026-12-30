@@ -1,0 +1,63 @@
+{
+  "experiment_name": "mulbio_stage1_im_brain_auto",
+  "_note": "Stage 1 imaging trunk over every tensorized cohort holding im/brain. `data.dataset` is \"auto\", so the cohort list is discovered from datasets/<cohort>/3_tensor/<subject>/im/brain and recorded in the run's metrics -- the config does not name cohorts, so adding one is a 3_tensorize.py run, not a config edit.",
+  "_note_body_part": "Brain only, and deliberately. Chest radiographs are 2D and brain MRI is 3D, so they cannot share one patch embedding; chest keeps its own config, stage1_im_chest_mimic.json.",
+  "model": {
+    "modality": "im",
+    "in_channels": 1,
+    "patch_size": 16,
+    "embed_dim": 256,
+    "num_heads": 8,
+    "depth": 6,
+    "predictor_depth": 2
+  },
+  "data": {
+    "dataset": "auto",
+    "modalities": [
+      "im/brain"
+    ],
+    "body_part": "brain",
+    "mode": "view",
+    "visit_window_days": 7.0,
+    "sample_unit": "subject",
+    "grid_size": 128,
+    "_note_grid_size": "128, not the trainer default of 64. num_patches is (grid_size // patch_size)^3, so this is 512 patches against the default's 64, and the trunk sees the full stored volume rather than a 64^3 downsample. It is the first knob to lower if the run will not fit in memory -- drop to 96 (216 patches) before touching batch_size.",
+    "crop_scale": [
+      0.4,
+      0.9
+    ],
+    "view_mask_ratio": 0.15,
+    "index_source": "auto",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "use_official_split": true,
+    "split_file": "datasets/pooled_im_brain_splits_seed42.json",
+    "max_patches": 512,
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 4,
+    "_note_batch_size": "4, down from 8, because grid_size 128 raises the token count 8x. Raise it back toward 8 on an 80GB card.",
+    "num_workers": 4,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 50,
+    "mask_ratio": 0.3,
+    "ema_momentum": 0.996,
+    "grad_clip_norm": 1.0,
+    "amp": true,
+    "device": "auto",
+    "log_every_steps": 20,
+    "save_every_epochs": 5,
+    "output_dir": "checkpoints/stage1_im_brain_auto"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns",
+    "log_checkpoints": false
+  }
+}

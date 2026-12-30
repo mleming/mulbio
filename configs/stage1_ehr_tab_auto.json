@@ -1,0 +1,55 @@
+{
+  "experiment_name": "mulbio_stage1_ehr_tab_auto",
+  "_note": "Stage 1 tabular-EHR trunk over every tensorized cohort holding ehr_tab. `data.dataset` is \"auto\", so this replaces the pair of hand-named configs (stage1_ehr_tab_adni.json, stage1_ehr_tab_icu.json) with one run over the union.",
+  "_note_official_split": "`use_official_split` is true and discovery will include mimic_iv, which publishes a split. Until datasets/mimic_iv/1_download.py has fetched mimic-cxr-2.0.0-split.csv.gz this run raises OfficialSplitUnavailable rather than falling back to the hash split -- that is the intended behaviour, not a bug. Cohorts that publish no split (adni, eicu) keep the hash split regardless.",
+  "model": {
+    "modality": "ehr_tab",
+    "vocab_size": 4096,
+    "embed_dim": 256,
+    "num_heads": 8,
+    "depth": 6,
+    "predictor_depth": 2
+  },
+  "data": {
+    "dataset": "auto",
+    "modalities": [
+      "ehr_tab"
+    ],
+    "mode": "subject",
+    "index_source": "auto",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "use_official_split": true,
+    "split_file": "datasets/pooled_ehr_tab_splits_seed42.json",
+    "ehr_max_events": 128,
+    "max_events_per_subject": 512,
+    "min_dynamic_events": 2,
+    "forecast_horizon_ratio": 0.25,
+    "_note_forecast_horizon_ratio": "Read for real as of the trainer fix; before it the key was accepted and ignored, and every shipped config happened to set it equal to training.mask_ratio, which is why nothing looked wrong. Set it away from mask_ratio only on purpose.",
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 32,
+    "num_workers": 4,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 40,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996,
+    "grad_clip_norm": 1.0,
+    "amp": true,
+    "device": "auto",
+    "log_every_steps": 20,
+    "save_every_epochs": 5,
+    "output_dir": "checkpoints/stage1_ehr_tab_auto"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns",
+    "log_checkpoints": false
+  }
+}

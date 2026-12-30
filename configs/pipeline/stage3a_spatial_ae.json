@@ -1,4 +1,5 @@
 {
+  "_note_unread_keys": "Keys renamed with a leading `_` are notes, not settings: train_spatial_flow.py does not read them. `gate` is the important one -- it declares a PSNR and detail-retention bar that nothing enforces, so a run that misses it still reports success. Use scripts/measure_stage_a.py to gate stage 3a.",
   "experiment_name": "mulbio_stage3a_spatial_ae",
   "stage": "stage3a_spatial_autoencoder",
   "branches": {
@@ -28,7 +29,7 @@
         "patch_gan_3d_weight": 0.05,
         "disc_start_epoch": 5
       },
-      "gate": {
+      "_gate": {
         "min_psnr_db": 35.0,
         "min_retention_6mm": 0.9
       },
@@ -64,12 +65,12 @@
     "seed": 42,
     "epochs": 40,
     "batch_size": 4,
-    "num_workers": 4,
+    "_num_workers": 4,
     "lr": 0.0002,
-    "amp": true,
-    "device": "auto"
+    "_amp": true,
+    "_device": "auto"
   },
-  "mlflow": {
+  "_mlflow": {
     "enabled": true,
     "tracking_uri": "mlruns"
   }
