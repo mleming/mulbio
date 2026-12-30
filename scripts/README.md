@@ -98,7 +98,45 @@ view_genomics.py data/1000_genomes/3_tensor/HG00096 --summary
 
 ---
 
-## 4. `score_variants_ntv3.py` *(Planned Phase-2 Offline Enricher)*
+## 4. `upload_hf.py` — Hugging Face Hub Model Publisher & Pre-Flight Auditor
+
+Split-pane `curses` TUI and CLI publisher for packaging and uploading trained MulBio Stage 1–3 checkpoints to Hugging Face Hub (`mulbio/*` or your personal/org namespace).
+
+### Basic Usage
+
+```bash
+# Launch interactive split-pane Curses TUI over SSH
+python3 scripts/upload_hf.py
+
+# Print discovered checkpoints, inferred architectures, RMS sparklines & audit verdicts
+python3 scripts/upload_hf.py --list
+
+# Stage zero-pickle `.safetensors` + sanitized `config.json` + Model Card locally
+python3 scripts/upload_hf.py --stage-only --namespace mleming
+
+# Non-interactive private upload to Hugging Face Hub
+python3 scripts/upload_hf.py --push --private --namespace mulbio
+```
+
+### Controls
+
+| Key | Action |
+| :--- | :--- |
+| `Up` / `Down` (or `k` / `j`) | Move cursor across discovered checkpoints |
+| `Space` / `a` / `n` | Toggle selection `[x]` / Select all publishable / Clear selection |
+| `Tab` (or `1` / `2` / `3`) | Switch Inspector pane (`1:Tensor X-Ray`, `2:DUA/UKB Audit`, `3:Model Card`) |
+| `[` / `]` | Scroll right-hand inspector pane up / down |
+| `o` / `r` | Change Hugging Face namespace/org (`mulbio`, username) / Custom repo slug |
+| `v` / `p` / `b` / `m` | Toggle `PRIVATE` vs `PUBLIC` / Toggle Pull Request mode / Edit branch / Commit msg |
+| `e` / `R` | Show/hide intermediate `model_epoch_*` snapshots / Rescan `checkpoints/` |
+| `t` | Enter masked Hugging Face write token (optionally save to `~/.config/mulbio/secrets.env` at `0600`) |
+| `d` | Dry-run stage upload-ready bundles under `dist/hf_staging/` |
+| `u` (or `Enter`) | Confirm & upload selected models to Hugging Face Hub (logged to `logs/hf_uploads.jsonl`) |
+| `q` / `Esc` | Quit publisher |
+
+---
+
+## 5. `score_variants_ntv3.py` *(Planned Phase-2 Offline Enricher)*
 
 Offline GPU batch scorer that reads `data/<dataset>/2_preprocessed/unique_variants.tsv.gz`, computes *in silico* functional track deltas ($\Delta f(v) = \text{NTv3}(S_{\text{alt}}) - \text{NTv3}(S_{\text{ref}})$), and writes `data/<dataset>/2_preprocessed/ntv3_deltas.pt` for automatic attachment during `3_tensorize.py`.
 
