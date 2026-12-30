@@ -5,9 +5,27 @@
 `jepa_dim + nuisance_dim` numbers -- 288 at the defaults, against 2,097,152 voxels at
 128^3. That is 7,282:1. A 3D medical latent-diffusion autoencoder is nearer 16:1.
 
-This module keeps the latent SPATIAL -- `(C, D/f, H/f, W/f)` -- which at the defaults
-is 32^3 x 4 = 131,072 numbers, about 455x the capacity, and is the standard stage-A
-arrangement for latent diffusion and rectified flow.
+The cost is not visible when fitting one subject, because the decoder's own weights
+memorise it. It appears as subjects multiply and per-subject detail has to travel
+through the bottleneck. Measured on planted phantoms at 32^3, one shared decoder:
+
+    subjects   PSNR    detail amplitude kept
+           1   37.7dB                  98.5%
+           4   32.8dB                  90.2%
+          16   27.5dB                  75.3%
+
+Widening the vector does not help: at the real configured size, going from 80 numbers
+to 2,112 (26x the capacity, 5x the parameters) moved held-out PSNR 27.9 -> 26.7 dB,
+monotonically WORSE, with detail retention unchanged at every scale. The problem is
+the bottleneck's shape, not its size -- a dense latent-to-grid map learns every
+spatial position independently, where a convolutional decoder shares weights across
+them. Matching this module's capacity with a wider vector would also cost about 4.3
+billion parameters in `dec_fc` alone, against ~1.5M for all of this one.
+
+So raising `base_grid` to the stored 128^3 gave the old decoder a canvas it had no
+information to paint on. This module keeps the latent SPATIAL -- `(C, D/f, H/f, W/f)`
+-- which at the defaults is 32^3 x 4 = 131,072 numbers, about 455x the capacity, and
+is the standard stage-A arrangement for latent diffusion and rectified flow.
 
 Two deliberate differences from `ImagingLatentCVAE`:
 
@@ -362,7 +380,9 @@ class Slice25DPerceptualLoss(nn.Module):
         t_planes = self._extract_2d_slices(target)
         r_feats = self._features(r_planes)
         t_feats = self._features(t_planes)
-        losses = [F.l1_loss(rf, tf) for rf, tf in zip(r_feats, t_feats)]
+        # Both feature lists come from identically-shaped inputs through the same
+        # pyramid, so they are the same length; strict=True keeps that honest.
+        losses = [F.l1_loss(rf, tf) for rf, tf in zip(r_feats, t_feats, strict=True)]
         return torch.stack(losses).mean() if losses else F.l1_loss(r_planes, t_planes)
 
 

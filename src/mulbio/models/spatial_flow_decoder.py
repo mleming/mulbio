@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 import torch
 import torch.nn as nn
@@ -84,7 +84,7 @@ class _AdaGNResBlock(nn.Module):
         in_ch: int,
         out_ch: int,
         cond_dim: int,
-        conv_cls: type[nn.Module],
+        conv_cls: type[nn.Conv2d] | type[nn.Conv3d],
     ) -> None:
         super().__init__()
         self.norm1 = nn.GroupNorm(_groups(in_ch), in_ch)
@@ -93,12 +93,11 @@ class _AdaGNResBlock(nn.Module):
         self.conv2 = conv_cls(out_ch, out_ch, kernel_size=3, padding=1)
         self.skip = conv_cls(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
 
-        self.ada_proj = nn.Sequential(
-            nn.SiLU(),
-            nn.Linear(cond_dim, 2 * out_ch),
-        )
-        nn.init.zeros_(self.ada_proj[-1].weight)
-        nn.init.zeros_(self.ada_proj[-1].bias)
+        ada_out = nn.Linear(cond_dim, 2 * out_ch)
+        # Zero-init so the block starts as an identity in the FiLM path.
+        nn.init.zeros_(ada_out.weight)
+        nn.init.zeros_(ada_out.bias)
+        self.ada_proj = nn.Sequential(nn.SiLU(), ada_out)
         nn.init.zeros_(self.conv2.weight)
         if self.conv2.bias is not None:
             nn.init.zeros_(self.conv2.bias)
@@ -334,8 +333,12 @@ class RectifiedFlowUNet(nn.Module):
         h = self.in_conv(x_in)
         skips: list[torch.Tensor] = [h]
 
-        for blocks, down in zip(self.down_stages, self.downsamples):
-            for pair in blocks:
+        # One entry is appended to each list per stage, so the lengths are equal by
+        # construction; strict=True states that rather than silently truncating a
+        # stage if that ever stops being true.
+        for blocks, down in zip(self.down_stages, self.downsamples, strict=True):
+            for block in cast(nn.ModuleList, blocks):
+                pair = cast(nn.ModuleDict, block)
                 h = pair["res"](h, cond_vec)
                 if "attn" in pair:
                     h = pair["attn"](h, ctx_tokens)
@@ -348,8 +351,9 @@ class RectifiedFlowUNet(nn.Module):
         h = self.mid_attn(h, ctx_tokens)
         h = self.mid_res2(h, cond_vec)
 
-        for blocks, up in zip(self.up_stages, self.upsamples):
-            for pair in blocks:
+        for blocks, up in zip(self.up_stages, self.upsamples, strict=True):
+            for block in cast(nn.ModuleList, blocks):
+                pair = cast(nn.ModuleDict, block)
                 skip = skips.pop()
                 if skip.shape[2:] != h.shape[2:]:
                     mode = "trilinear" if self.spatial_dims == 3 else "bilinear"

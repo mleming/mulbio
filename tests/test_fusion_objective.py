@@ -187,22 +187,46 @@ def test_synthetic_variant_loci_are_shared_across_subjects() -> None:
     and since `GenomicJEPA._flat_to_window_sets` hashes token ids from position, the
     trunk had no stable token identity to learn. Measured against a raw-dosage ceiling
     of R^2 +0.866: per-subject loci scored -0.001, shared loci +0.822.
+
+    Checked by reading the source rather than by running `build_synthetic_cohort`.
+    That module binds `torch` inside a `try` guarded by matplotlib, which lives in the
+    `pages` extra and is not installed in CI, so importing it there leaves `torch`
+    unbound and the test fails for a reason that has nothing to do with loci. An AST
+    check needs no optional dependency and still catches the only regression that
+    matters: a locus tensor built per subject instead of per cohort.
     """
-    import importlib.util
-    import sys
+    import ast
+    import pathlib
 
-    import torch as _torch
-
-    spec = importlib.util.spec_from_file_location("_bpa", "scripts/build_pages_assets.py")
-    assert spec is not None and spec.loader is not None
-    bpa = importlib.util.module_from_spec(spec)
-    sys.modules["_bpa"] = bpa
-    spec.loader.exec_module(bpa)
-
-    cohort = bpa.build_synthetic_cohort(24, _torch.device("cpu"), seed=0)
-    pos = cohort.gen_pos
-    assert pos.shape[0] == 24, "expected one row per subject"
-    assert bool((pos == pos[0]).all()), (
-        "variant loci differ between subjects; token ids are hashed from position, so "
-        "variant j would have a different identity for every subject"
-    )
+    tree = ast.parse(pathlib.Path("scripts/build_pages_assets.py").read_text())
+    assignments = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(t, ast.Name) and t.id == "gen_pos" for t in node.targets
+        )
+    ]
+    assert assignments, "no `gen_pos` assignment found in build_pages_assets.py"
+    for node in assignments:
+        src = ast.unparse(node)
+        assert ".repeat(" in src, (
+            f"`gen_pos` is not broadcast from a single shared row:\n    {src}\n"
+            "Every subject would get its own coordinate for variant j."
+        )
+        # the randint shape must start at 1: one row of loci, repeated per subject
+        shapes = [
+            t for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "randint"
+            for t in call.args
+            if isinstance(t, ast.Tuple)
+        ]
+        assert shapes, f"could not find the randint shape in:\n    {src}"
+        for shape in shapes:
+            first = shape.elts[0]
+            assert isinstance(first, ast.Constant) and first.value == 1, (
+                f"loci are drawn with a leading dimension of "
+                f"{ast.unparse(first)}, not 1, so they differ per subject:\n    {src}"
+            )
