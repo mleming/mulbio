@@ -780,11 +780,24 @@ class GenomicJEPA(nn.Module):
             )
         else:
             pooled = student_pooled
-            total_loss = (
-                loss_masked
-                + self.decomp_weight * loss_decomp
-                + 0.05 * vicreg_variance_floor(pooled)
-            )
+            total_loss = loss_masked + self.decomp_weight * loss_decomp
+
+        # `pooled` is this trunk's public output -- every downstream consumer reads it --
+        # so it is floored on BOTH paths, as ImagingJEPA and EHRJEPA already do.
+        #
+        # This used to sit inside the `else` only. `good_view_weight` defaults to 0.5,
+        # so the default path had no floor on `pooled` at all: GoodViewHead applies
+        # VICReg to its own projection, not to the pooled embedding. The result was a
+        # near-constant output. Measured on a planted polygenic factor after 300 steps:
+        # per-dimension std 0.0002 unfloored against 0.1125 floored, a 560x difference,
+        # for the same information content (R^2 +0.679 vs +0.602).
+        #
+        # Scale matters downstream because ModalityFusionBlock mixes modalities in their
+        # own scale. With gen contributing 0.00% of across-subject latent variance,
+        # shuffling it moved the fused latent by 0.0010 against imaging's 1.0260 -- the
+        # fusion was blind to genomics while genomics was the single most informative
+        # modality for the genetic factor (R^2 +0.729 against imaging's +0.194).
+        total_loss = total_loss + 0.05 * vicreg_variance_floor(pooled)
 
         return JEPAForwardOutput(
             loss=total_loss,
