@@ -244,6 +244,8 @@ manifest.** That is the whole mechanism; nothing else detects the leak.
 | **`1000_genomes`** | `gen/` | Functional | Anonymous S3 from `s3://1000genomes` ([AWS Open Data](https://registry.opendata.aws/1000-genomes/), [IGSR](https://www.internationalgenome.org/)). Phased WGS VCFs plus population panels. |
 | **`mimic_iv`** | `ehr_tab/`, `ehr_txt/`, `im/chest/` | Functional | Credentialed PhysioNet mirror via `~/.netrc`: [MIMIC-IV v3.1](https://physionet.org/content/mimiciv/), [MIMIC-IV-Note](https://physionet.org/content/mimic-iv-note/), [MIMIC-CXR-JPG v2.1.0](https://physionet.org/content/mimic-cxr-jpg/). Requires CITI training and DUA. |
 | **`eicu`** | `ehr_tab/` | Functional | Credentialed [eICU-CRD v2.0](https://physionet.org/content/eicu-crd/), or `--demo` for the open [Demo v2.0.1](https://physionet.org/content/eicu-crd-demo/). |
+| **`ixi`** | `im/brain/` | Functional | Open CC BY-SA 3.0 HTTP tarballs (`T1`, `T2`, `PD`, `MRA`, `DTI`) + `IXI.xls` from [IXI Dataset](https://brain-development.org/ixi-dataset/) ([Imperial mirror](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/)). |
+| **`hgdp`** | `gen/` | Functional | Open GRCh38 WGS VCFs + 54-population metadata from [Sanger FTP](ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/) ([IGSR HGDP](https://www.internationalgenome.org/data-portal/data-collection/hgdp)), with gnomAD v3.1.2 GCS/S3 fallback. |
 
 `mimic_iv` is the only cohort spanning three modalities, which makes it the one that
 exercises cross-modal alignment end-to-end. Chest radiographs stay as `.jpg` at Tier 2
@@ -296,7 +298,8 @@ Common flags. Not every stage accepts every one — check `--help` per script:
 | `--subjects` | Most stages | Restrict to named subject IDs. |
 | `--dtype` | Tensorize stages | Storage dtype (`float16`, `bfloat16`, `float32`). |
 | `--seed` | Where sampling occurs | Seeds subject sampling; keep consistent with your training config. |
-| `--target-shape` | ADNI tensorize | Imaging resample grid (`D H W`). |
+| `--target-shape` | ADNI / IXI tensorize | Imaging resample grid (`D H W`). |
+| `--grammar-from` | HGDP tensorize | Reuse another cohort's fitted `gen_haplotype_grammar.json` (e.g. `1000_genomes`) for aligned token IDs. |
 | `--demo` | eICU download | Pull the open-access demo instead of the credentialed full release. |
 
 Start with `--max-subjects 20 --dry-run` on a new cohort. Tier 1 is almost always the
