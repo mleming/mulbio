@@ -377,6 +377,44 @@ random_encoder_age       0.561 vs 0.827    0.859 vs 0.827   <- loses to random, 
 unimodal_ablation        0.584 vs 0.067    0.843 vs 0.067
 ```
 
+### Which latent to probe
+
+The fused latent and the modality trunks are good at different things, and the
+difference is large enough to pick between them deliberately. Measured on the
+synthetic build (220 subjects, mean of 3 seeds), R² of a ridge probe:
+
+| planted factor | where it lives | best single modality | fused latent |
+| --- | --- | ---: | ---: |
+| `inflammation` | split across `ehr_tab` + `ehr_txt`, in no imaging channel | 0.092 | **0.780** |
+| `chrono_age` | imaging basis | **0.960** | 0.814 |
+| `severity` | imaging basis + ventricle geometry | **0.983** | 0.898 |
+| `genetic` | genomics | **0.533** | 0.165 |
+
+The pattern is consistent: **the fused latent wins where no single modality carries
+the factor, and loses where one does.** That is what a shared representation is for —
+it encodes the common and complementary structure rather than modality-specific
+detail — but it means a modality-specific readout (a polygenic score, say) should be
+probed off that modality's trunk, not off `z_fused`.
+
+The `genetic` gap in particular is not a bug to be tuned away. Four plausible fixes
+were implemented and measured, and **none of them worked**:
+
+| attempted fix | `genetic` | cost elsewhere |
+| --- | ---: | --- |
+| none (current code) | 0.165 | — |
+| per-modality batch standardisation | 0.307 | `inflammation` 0.801 → 0.586 |
+| standardisation + learnable per-modality gain | 0.172 | `inflammation` 0.780 → 0.412; the gains never left ~0.99 |
+| reconstruct **only** `gen` (all capacity to it) | 0.013 | — |
+| linear reconstruction head instead of the MLP | 0.069 | — |
+
+Scale is not the cause: giving `gen` the whole reconstruction budget made it *worse*,
+not better, which also rules out capacity competition. Nor is it the head's
+non-linearity. A reconstruction objective preserves *information*, and that is not
+the same as preserving the *linear* structure a downstream probe reads.
+
+So the current configuration is the best of the five measured, and these are recorded
+here so the dead ends are not re-explored.
+
 ### Baseline provenance
 
 Every `BenchmarkResult` baseline carries a tier, because a reviewer's first question about a
