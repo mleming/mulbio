@@ -51,14 +51,29 @@ except ImportError:
     _HAS_SAFETENSORS = False
 
 
-def save_checkpoint(model: torch.nn.Module, stem_path: Path) -> Path:
-    """Save model weights as `.safetensors` when installed, falling back to `.pt`."""
+def save_checkpoint(
+    model: torch.nn.Module, stem_path: Path, provenance: dict[str, Any] | None = None
+) -> Path:
+    """Save model weights as `.safetensors` when installed, falling back to `.pt`.
+
+    `provenance` records what the weights were trained on and travels with the file, so
+    a loader can refuse a simulated checkpoint on a real-data path. Without it the two
+    are indistinguishable apart from the weights themselves, which is how a smoke run's
+    output could once be evaluated as though it were a trained model.
+
+    safetensors stores only tensors, so the block goes in its string metadata; the `.pt`
+    fallback wraps the state_dict in the shape the loaders already understand.
+    """
     if _HAS_SAFETENSORS and _save_safetensors is not None:
         out = stem_path.with_suffix(".safetensors")
-        _save_safetensors(model.state_dict(), str(out))
+        metadata = {"data_provenance": json.dumps(provenance)} if provenance else None
+        _save_safetensors(model.state_dict(), str(out), metadata=metadata)
         return out
     out = stem_path.with_suffix(".pt")
-    torch.save(model.state_dict(), out)
+    payload: dict[str, Any] = {"state_dict": model.state_dict()}
+    if provenance:
+        payload["data_provenance"] = provenance
+    torch.save(payload, out)
     return out
 
 
@@ -69,6 +84,7 @@ for _p in (SRC_DIR, REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from mulbio.provenance import make_provenance  # noqa: E402
 from mulbio.data.utils import (  # noqa: E402
     get_tier_dir,
     verify_age_prefix_consistency,
@@ -923,6 +939,17 @@ def train_from_config(config_path: Path) -> Path:
     train_loader = loaders["train"]
     val_loader = loaders.get("val")
 
+    # The trainer has no synthetic path any more, so anything it saves came from Tier-3
+    # tensors. Recording which lets a loader tell a trained trunk from an ablation one
+    # without inspecting the weights, which cannot distinguish them.
+    _ckpt_cohort = _resolve_tier3_dataset_name(data_cfg)
+    ckpt_provenance = make_provenance(
+        "tier3_real",
+        cohorts={str(_ckpt_cohort): len(train_loader.dataset)} if _ckpt_cohort else None,
+        n_subjects=len(train_loader.dataset),
+        detail=f"modality={modality}",
+    )
+
     if split_assignment is not None:
         split_snapshot = output_dir / f"splits_seed{seed}.json"
         split_assignment.save_json(split_snapshot)
@@ -1114,17 +1141,17 @@ def train_from_config(config_path: Path) -> Path:
             tracked_loss = val_loss if val_loss is not None else mean_epoch_loss
             if tracked_loss < best_loss:
                 best_loss = tracked_loss
-                save_checkpoint(model, output_dir / "model_best")
+                save_checkpoint(model, output_dir / "model_best", ckpt_provenance)
 
             if epoch % save_every == 0 or epoch == epochs:
-                save_checkpoint(model, output_dir / f"model_epoch_{epoch:03d}")
+                save_checkpoint(model, output_dir / f"model_epoch_{epoch:03d}", ckpt_provenance)
 
-        final_ckpt = save_checkpoint(model, final_ckpt_stem)
+        final_ckpt = save_checkpoint(model, final_ckpt_stem, ckpt_provenance)
         # Stage 2 and 3 discover heads by `jepa_<head>` name, so publish the final weights
         # under that convention as well; without it nothing trainer.py produces is visible
         # to `submit_job.py --stage2-only`.
         head_name = "ehr_tab" if modality == "ehr" else modality
-        head_ckpt = save_checkpoint(model, output_dir / f"jepa_{head_name}")
+        head_ckpt = save_checkpoint(model, output_dir / f"jepa_{head_name}", ckpt_provenance)
         logger.info("Stage-2 discoverable head checkpoint: %s", head_ckpt)
         resolved_cfg_out = output_dir / "config_resolved.json"
         resolved_cfg_out.write_text(json.dumps(cfg, indent=2), encoding="utf-8")

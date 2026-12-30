@@ -223,7 +223,11 @@ class MulbioPipeline:
         context: ConditioningBundle | None = None,
     ) -> str:
         if self.note_decoder is None:
-            raise RuntimeError("generate_notes requires `note_decoder`.")
+            raise RuntimeError(
+                "generate_notes needs a note_decoder and none is loaded. Train one with "
+                "scripts/train_text_decoder.py and pass --note-decoder-ckpt, or build the "
+                "pipeline with note_decoder=load_note_decoder(<path>)."
+            )
         z = self.sample_latent(out_age=out_age, seed=seed, context=context)
         with torch.no_grad():
             text = self.note_decoder(z, float(out_age), context)
@@ -300,6 +304,9 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--context-file", type=Path, default=None, help="JSON bundle of demographics, timed tables, genomics, and extra inputs.")
     p.add_argument("--genome-build", default="GRCh38", help="Reference genome build for VCF/ZARR inputs.")
 
+    p.add_argument("--note-decoder-ckpt", type=Path, default=None,
+                   help="Trained LatentTextDecoder, written by scripts/train_text_decoder.py. "
+                        "Without one, `generate_notes` reports that no decoder is loaded.")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "mulbio")
     return p
@@ -308,8 +315,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_cli_parser().parse_args(argv)
     context = load_context_bundle(args)
+    note_decoder = None
+    if getattr(args, "note_decoder_ckpt", None) is not None:
+        from mulbio.models.text_decoder import load_note_decoder
+
+        note_decoder = load_note_decoder(args.note_decoder_ckpt, device=args.device)
     pipe = build_pipeline(
-        MulbioConfig(cache_dir=args.cache_dir, device=args.device, genome_build=args.genome_build)
+        MulbioConfig(cache_dir=args.cache_dir, device=args.device, genome_build=args.genome_build),
+        note_decoder=note_decoder,
     )
 
     if args.input is not None:

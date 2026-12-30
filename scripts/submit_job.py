@@ -1263,6 +1263,20 @@ def _apply_stage_config(
         raise SystemExit(str(exc)) from None
 
 
+def _stage_provenance(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the stage-2 checkpoint was fitted on, for the loaders to check."""
+    _ensure_src_path()
+    from mulbio.provenance import make_provenance
+
+    counts: dict[str, int] = {}
+    for rec in records:
+        cohort = str(rec.get("cohort", "?"))
+        counts[cohort] = counts.get(cohort, 0) + 1
+    return make_provenance(
+        "tier3_real", cohorts=counts, n_subjects=len(records), detail="stage2 fusion"
+    )
+
+
 def run_stage2_only(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="submit_job.py --stage2-only")
     parser.add_argument(
@@ -1653,6 +1667,7 @@ def run_stage2_only(argv: list[str]) -> int:
     ckpt_out = out_dir / "fusion_predictor.pt"
     torch.save(
         {
+            "data_provenance": _stage_provenance(records),
             "schema_version": "1.1",
             "stage": "stage2_fusion_predictor",
             "modalities": list(active_heads),

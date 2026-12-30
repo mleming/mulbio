@@ -115,7 +115,9 @@ def build_real_stage4(
         per_space[space] = _probe_targets(cohort, matrix, ridge=ridge)
 
     metrics: dict[str, Any] = {
-        "source": "tier3_real",
+        # Taken from the cohort, never assumed: a simulated run that labelled itself
+        # `tier3_real` would be rendered by stage 5 as though it were a measurement.
+        "source": str(cohort.provenance.get("source", "tier3_real")),
         "probe_space": probe_space,
         "latent_spaces": sorted(z_all),
         "probes": per_space,
@@ -190,7 +192,7 @@ def build_real_stage5(
         skipped.setdefault(name, why)
 
     metrics: dict[str, Any] = {
-        "source": "tier3_real",
+        "source": str(cohort.provenance.get("source", "tier3_real")),
         "latent_space": "fused" if "fused" in z_all else sorted(z_all)[0],
         "latent_dim": int(z.shape[1]),
         "benchmarks": results,
@@ -302,6 +304,7 @@ def build_real_stage1(
     ehr_seq_len: int = 64,
     mask_ratio: float = 0.3,
     max_subjects: int = 64,
+    source: str = "tier3_real",
 ) -> dict[str, Any]:
     """Score each loaded trunk's masked latent prediction on real subjects.
 
@@ -404,7 +407,9 @@ def build_real_stage1(
         per_modality[mod] = entry
 
     metrics = {
-        "source": "tier3_real",
+        # Explicit rather than assumed: this builder takes records, not a cohort, so it
+        # has no provenance to read and must be told what it is looking at.
+        "source": source,
         "per_modality": per_modality,
         "n_subjects_sampled": len(subset),
         "unavailable": {
@@ -438,7 +443,7 @@ def build_real_stage2(
         z = z_all[sorted(z_all)[0]]
 
     metrics: dict[str, Any] = {
-        "source": "tier3_real",
+        "source": str(cohort.provenance.get("source", "tier3_real")),
         "modalities": list(stage2.get("modalities") or sorted(cohort.latents)),
         "latent_dim": int(z.shape[1]),
         "checkpoint": {
@@ -495,7 +500,7 @@ def build_real_stage3(
     import torch
     import torch.nn.functional as F
 
-    metrics: dict[str, Any] = {"source": "tier3_real"}
+    metrics: dict[str, Any] = {"source": str(cohort.provenance.get("source", "tier3_real"))}
     if decoder_ckpt is None:
         metrics["reconstruction"] = {
             "available": False,

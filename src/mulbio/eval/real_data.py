@@ -19,6 +19,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from mulbio.provenance import describe_provenance, require_real_data
+
 __all__ = [
     "MODALITIES",
     "encode_ehr_payload",
@@ -46,9 +48,27 @@ def load_checkpoint_any(path: Path) -> Any:
     import torch
 
     if path.suffix == ".safetensors":
+        import json
+
+        from safetensors import safe_open
         from safetensors.torch import load_file
 
-        return load_file(str(path))
+        tensors = load_file(str(path))
+        # safetensors holds only tensors, so provenance lives in its string metadata.
+        # Surface it in the dict shape the rest of this module reads, and only when it
+        # is there, so files written before stamping load exactly as they did.
+        try:
+            with safe_open(str(path), framework="pt") as handle:
+                meta = handle.metadata() or {}
+        except (OSError, ValueError):
+            meta = {}
+        raw = meta.get("data_provenance")
+        if raw:
+            try:
+                return {"state_dict": tensors, "data_provenance": json.loads(raw)}
+            except json.JSONDecodeError:
+                pass
+        return tensors
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
@@ -218,6 +238,7 @@ def load_trunks(
     *,
     device: Any,
     fallback_dim: int = 64,
+    allow_simulated: bool = False,
 ) -> tuple[dict[str, Any], dict[str, dict[str, int]]]:
     """Build each trunk from its checkpoint, architecture inferred from the weights.
 
@@ -239,7 +260,9 @@ def load_trunks(
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"checkpoint for head {head!r} not found: {path}")
-        sd = extract_head_state_dict(load_checkpoint_any(path), head)
+        raw = load_checkpoint_any(path)
+        block = require_real_data(raw, f"the {head!r} trunk at {path}", allow_simulated=allow_simulated)
+        sd = extract_head_state_dict(raw, head)
         if sd is None:
             raise ValueError(
                 f"no state_dict for head {head!r} inside {path}. Refusing to continue with "
@@ -278,7 +301,10 @@ def load_trunks(
 
         enc = enc.to(device)
         load_state_dict_lenient(
-            enc, sd, f"{head} (dim={arch['embed_dim']}, depth={arch['depth']}) <- {path}"
+            enc,
+            sd,
+            f"{head} (dim={arch['embed_dim']}, depth={arch['depth']}, "
+            f"data={describe_provenance(block)}) <- {path}",
         )
         enc.eval()
         for param in enc.parameters():
@@ -400,7 +426,7 @@ def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int
     return out.pooled_embedding.squeeze(0)
 
 
-def load_stage2(path: Path, *, device: Any) -> dict[str, Any]:
+def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> dict[str, Any]:
     """Rebuild the stage-2 adapters, fusion block and shared latent space from a checkpoint.
 
     The checkpoint written by `submit_job.py --stage2-only` is self-describing -- it
@@ -417,6 +443,7 @@ def load_stage2(path: Path, *, device: Any) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"stage-2 checkpoint not found: {path}")
     obj = load_checkpoint_any(path)
+    block = require_real_data(obj, f"the stage-2 checkpoint at {path}", allow_simulated=allow_simulated)
     if not isinstance(obj, dict) or "fusion" not in obj:
         raise ValueError(
             f"{path} does not look like a stage-2 checkpoint (no 'fusion' entry). "
@@ -464,6 +491,7 @@ def load_stage2(path: Path, *, device: Any) -> dict[str, Any]:
         "modalities": modalities,
         "latent_dim": latent_dim,
         "head_specs": head_specs,
+        "data_provenance": block,
         "schema_version": obj.get("schema_version"),
         "loaded_sources": obj.get("loaded_sources"),
         "cohort_subjects": obj.get("cohort_subjects"),

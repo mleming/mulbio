@@ -437,6 +437,10 @@ class PublishCandidate:
     findings: list[AuditFinding] = field(default_factory=list)
     is_epoch_snapshot: bool = False
     selected: bool = False
+    #: What the weights were trained on, carried from the source checkpoint. Without
+    #: this a published model cannot say whether it saw patients or planted factors,
+    #: and a downloader has no way to tell -- the weights look identical either way.
+    data_provenance: dict[str, Any] = field(default_factory=dict)
 
     @property
     def repo_slug(self) -> str:
@@ -872,6 +876,28 @@ def _read_sibling_context(ckpt_path: Path) -> tuple[list[str], dict[str, int], d
     return sorted(set(cohorts)), split_counts, sanitized_cfg
 
 
+def _read_source_provenance(path: Path) -> dict[str, Any]:
+    """The `data_provenance` block a checkpoint carries, in either storage format.
+
+    safetensors keeps it in string metadata and `.pt` in the top-level dict; both are
+    written by `trainer.save_checkpoint`. Returns `{}` when the file records none, which
+    is how every checkpoint written before stamping existed will read.
+    """
+    try:
+        if path.suffix == ".safetensors":
+            from safetensors import safe_open
+
+            with safe_open(str(path), framework="pt") as handle:
+                meta = handle.metadata() or {}
+            raw = meta.get("data_provenance")
+            return dict(json.loads(raw)) if raw else {}
+        obj = torch.load(path, map_location="cpu", weights_only=False)
+        block = obj.get("data_provenance") if isinstance(obj, dict) else None
+        return dict(block) if isinstance(block, dict) else {}
+    except (OSError, ValueError, json.JSONDecodeError, RuntimeError):
+        return {}
+
+
 def discover_publish_candidates(ckpt_root: Path = DEFAULT_CKPT_DIR) -> list[PublishCandidate]:
     """Scan `ckpt_root` for `.safetensors` and `.pt` files and build audited `PublishCandidate` items."""
     if not ckpt_root.is_dir():
@@ -1125,6 +1151,15 @@ def discover_publish_candidates(ckpt_root: Path = DEFAULT_CKPT_DIR) -> list[Publ
             c.selected = True
             seen_slugs.add(c.default_repo_slug)
 
+    # Read the training-data provenance off each source checkpoint once, here, rather
+    # than at the six places a candidate is constructed. A checkpoint written before
+    # stamping existed reports `unknown`, which is allowed but visible.
+    for c in candidates:
+        try:
+            c.data_provenance = _read_source_provenance(c.source_path)
+        except Exception:  # noqa: BLE001 - provenance must never block discovery
+            c.data_provenance = {}
+
     return candidates
 
 
@@ -1268,6 +1303,13 @@ def stage_candidate_bundle(
         "registry_model_id": cand.registry_model_id or "",
         "exported_at_utc": now_iso,
     }
+    # Staging writes fresh metadata, which would otherwise drop the training-data
+    # provenance the trainer stamped and leave a published model unable to say whether
+    # it saw patients. `data_source` is lifted out so a reader need not parse JSON to
+    # answer the only question that gates use.
+    if cand.data_provenance:
+        st_meta["data_provenance"] = json.dumps(cand.data_provenance, sort_keys=True)
+        st_meta["data_source"] = str(cand.data_provenance.get("source", "unknown"))
 
     weights_path = save_safetensors_file(cand.state_dict, bundle_dir / "model.safetensors", metadata=st_meta)
     sha256_hex = hashlib.sha256(weights_path.read_bytes()).hexdigest()
