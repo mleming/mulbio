@@ -92,12 +92,40 @@ class EvaluationCohort:
         """Stages 4 and 5 encode through this instead of re-running the trunks."""
         return self.latents
 
+    def _split_block(self, idx: torch.Tensor) -> dict[str, Any]:
+        """Counts for one split: a held-out number is unreadable without its denominator."""
+        rows = [int(i) for i in idx]
+        by_dataset: dict[str, int] = {}
+        for i in rows:
+            cohort = self.cohort_of[i]
+            by_dataset[cohort] = by_dataset.get(cohort, 0) + 1
+        by_modality = {
+            mod: sum(1 for i in rows if bool(mask[i])) for mod, mask in sorted(self.present.items())
+        }
+        observed = sum(1 for i in rows if bool(self.survival_mask[i]) and self.event_observed[i] > 0)
+        followed = sum(1 for i in rows if bool(self.survival_mask[i]))
+        return {
+            "n_subjects": len(rows),
+            "by_dataset": dict(sorted(by_dataset.items())),
+            "by_modality": {m: n for m, n in by_modality.items() if n > 0},
+            "events_observed": observed,
+            "censored": followed - observed,
+        }
+
     def availability(self) -> dict[str, Any]:
         """What can and cannot be scored, for the page to render rather than hide."""
         return {
             "n_subjects": self.n,
+            "n_subjects_total": self.n,
             "n_train": int(self.train_idx.numel()),
             "n_test": int(self.test_idx.numel()),
+            "split_unit": "subject",
+            "splits": {
+                "train": self._split_block(self.train_idx),
+                "test": self._split_block(self.test_idx),
+            },
+            # Only modalities that produced a usable latent for at least one subject are
+            # listed; a cohort with no genomes must not show an empty `gen` panel.
             "modalities": sorted(self.latents),
             "factors_available": sorted(self.factors),
             "targets_available": sorted(self.targets),

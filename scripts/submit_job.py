@@ -15,28 +15,24 @@ Features:
   - Auto-discovers datasets under `datasets/*/` (fallback `data/*/`) and configs under `configs/*.json`.
   - Dataset wizard with subject-limit presets (`0`, `5`, `50`, `200`, `2000`, custom)
     and resume vs. `--overwrite` prompt.
-  - Built-in `--run-smoke-e2e` mode supporting:
-      * Synthetic E2E smoke test (fast CPU/GPU graph + backward + export + Pages JSON)
-      * Data-backed E2E smoke test (`--data-smoke`, probes `3_tensor` cohorts for real
-        `.pt` tensors and runs the same Stage 1 -> Stage 2 -> Stage 3 + `age + 0` flow)
 """
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import curses
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import signal
 import subprocess
 import sys
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 
 def resolve_repo_root() -> Path:
@@ -59,8 +55,7 @@ VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXIT_CODE_RE = re.compile(r"\[EXIT\]\s+code=(-?\d+)")
 
 STAGE_ESTIMATES: dict[str, str] = {
-    "smoke_e2e": "~50–200 MB disk | ~10–90 sec (CPU/GPU)",
-    "smoke_data": "~50–200 MB disk | ~15–180 sec (reads 3_tensor if present)",
+    "_removed_smoke_data": "~50–200 MB disk | ~15–180 sec (reads 3_tensor if present)",
     "jepa_im": "~500 MB–5 GB ckpts | ~15–60 min/epoch (GPU)",
     "jepa_gen": "~500 MB–2 GB ckpts | ~10–40 min/epoch (GPU)",
     "jepa_ehr_tab": "~200 MB–1 GB ckpts | ~5–20 min/epoch (GPU)",
@@ -166,307 +161,6 @@ def _update_pages_feed(pages_path: Path, metrics: dict[str, Any], max_entries: i
     tmp_path.write_text(json.dumps(existing[-max_entries:], indent=2) + "\n", encoding="utf-8")
     tmp_path.replace(pages_path)
     print(f"[PAGES] Updated GitHub Pages metrics feed -> {pages_path}")
-
-
-def run_smoke_e2e(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="submit_job.py --run-smoke-e2e")
-    parser.add_argument(
-        "--heads",
-        nargs="+",
-        default=["im", "gen", "ehr_tab", "ehr_txt"],
-        choices=["im", "gen", "ehr_tab", "ehr_txt"],
-    )
-    parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/smoke_e2e"))
-    parser.add_argument("--epochs", type=int, default=2)
-    parser.add_argument("--latent-dim", type=int, default=64)
-    parser.add_argument("--batch-size", type=int, default=2)
-    parser.add_argument("--pages-out", type=Path, default=Path("docs/mlflow_metrics.json"))
-    parser.add_argument("--experiment", type=str, default="mulbio_smoke_e2e")
-    parser.add_argument("--device", type=str, default="auto")
-    parser.add_argument("--no-mlflow", action="store_true")
-    parser.add_argument("--push-pages", action="store_true")
-    parser.add_argument(
-        "--data-smoke",
-        action="store_true",
-        help="Probe Tier-3 3_tensor cohorts for real .pt files before running E2E smoke.",
-    )
-    args = parser.parse_args(argv)
-
-    import torch
-    import torch.nn as nn
-    import torch.nn.functional as F
-
-    for _p in (REPO_ROOT / "src", REPO_ROOT):
-        if _p.is_dir() and str(_p) not in sys.path:
-            sys.path.insert(0, str(_p))
-
-    from mulbio.models.cvae_decoders import ImagingLatentCVAE
-    from mulbio.models.ehr_jepa import EHRJEPA
-    from mulbio.models.fusion import ModalityFusionBlock
-    from mulbio.models.fusion_objective import FusionObjective
-    from mulbio.models.genomic_jepa import GenomicJEPA
-    from mulbio.models.imaging_jepa import ImagingJEPA
-    from mulbio.models.latent_space import SharedLatentSpace
-
-    try:
-        import mlflow  # type: ignore[import-not-found]
-
-        has_mlflow = True
-    except ImportError:
-        mlflow = None
-        has_mlflow = False
-
-    device = (
-        torch.device(args.device)
-        if args.device != "auto"
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
-
-    out_dir = args.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    heads = list(dict.fromkeys(args.heads))
-    epochs = max(1, int(args.epochs))
-    latent_dim = int(args.latent_dim)
-    bsz = max(1, int(args.batch_size))
-
-    tier3_counts = _probe_tier3_tensors() if args.data_smoke else {}
-    if args.data_smoke:
-        print(f"[DATA-SMOKE] Probed Tier-3 cohorts under {DATA_DIR}: {tier3_counts or 'none found (using synthetic fallback)'}")
-
-    print(f"[SMOKE-E2E] Device={device} | Heads={heads} | Epochs={epochs} | Out={out_dir}")
-    metrics: dict[str, Any] = {
-        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "mode": "data_smoke" if args.data_smoke else "synthetic_smoke",
-        "tier3_tensor_probes": tier3_counts,
-        "heads": heads,
-        "epochs": epochs,
-        "latent_dim": latent_dim,
-        "stages": {},
-    }
-
-    use_mlflow = has_mlflow and not args.no_mlflow
-    if use_mlflow and mlflow is not None:
-        mlflow.set_experiment(args.experiment)
-        run_ctx = mlflow.start_run(run_name=("data_smoke_" if args.data_smoke else "smoke_") + time.strftime("%Y%m%d_%H%M%S"))
-    else:
-        run_ctx = nullcontext()
-
-    with run_ctx:
-        if use_mlflow and mlflow is not None:
-            mlflow.log_params(
-                {
-                    "mode": metrics["mode"],
-                    "heads": ",".join(heads),
-                    "latent_dim": latent_dim,
-                    "epochs": epochs,
-                    "device": str(device),
-                    "tier3_cohorts": ",".join(sorted(tier3_counts.keys())),
-                }
-            )
-
-        # --- Stage 1: JEPA Head Pretraining ---
-        jepa_states: dict[str, dict[str, torch.Tensor]] = {}
-        stage1_losses: dict[str, float] = {}
-        latents_bank: dict[str, torch.Tensor] = {}
-
-        if "im" in heads:
-            im_model = ImagingJEPA(
-                in_channels=1, patch_size=8, embed_dim=latent_dim, num_heads=4, depth=2
-            ).to(device)
-            opt = torch.optim.AdamW(im_model.parameters(), lr=1e-3)
-            x_im = torch.randn(bsz, 64, 1 * 8**3, device=device)
-            for _ in range(epochs):
-                opt.zero_grad()
-                out = im_model.forward_jepa(x_im, mask_ratio=0.25)
-                out.loss.backward()
-                opt.step()
-                im_model.step_ema(0.99)
-            stage1_losses["im"] = float(out.loss.detach().cpu().item())
-            latents_bank["im"] = out.pooled_embedding.detach()
-            jepa_states["im"] = im_model.state_dict()
-            torch.save(im_model.state_dict(), out_dir / "jepa_im.pt")
-            print(f"[STAGE 1] ImagingJEPA loss={stage1_losses['im']:.5f}")
-
-        if "gen" in heads:
-            gen_model = GenomicJEPA(
-                embed_dim=latent_dim,
-                block_size=16,
-                num_heads=4,
-                depth=2,
-                predictor_depth=1,
-                vocab_size=512,
-                ntv3_dim=16,
-            ).to(device)
-            opt = torch.optim.AdamW(gen_model.parameters(), lr=1e-3)
-            pos = torch.cumsum(torch.randint(10, 100, (bsz, 64), device=device), dim=1)
-            dos = torch.randint(0, 3, (bsz, 64), device=device).float()
-            for _ in range(epochs):
-                opt.zero_grad()
-                out = gen_model.forward_jepa(pos, dos, mask_ratio=0.25)
-                out.loss.backward()
-                opt.step()
-                gen_model.step_ema(0.99)
-            stage1_losses["gen"] = float(out.loss.detach().cpu().item())
-            latents_bank["gen"] = out.pooled_embedding.detach()
-            jepa_states["gen"] = gen_model.state_dict()
-            torch.save(gen_model.state_dict(), out_dir / "jepa_gen.pt")
-            print(f"[STAGE 1] GenomicJEPA loss={stage1_losses['gen']:.5f}")
-
-        for ehr_h in ("ehr_tab", "ehr_txt"):
-            if ehr_h in heads:
-                em = EHRJEPA(vocab_size=512, embed_dim=latent_dim, num_heads=4, depth=2).to(device)
-                opt = torch.optim.AdamW(em.parameters(), lr=1e-3)
-                c = torch.randint(1, 512, (bsz, 32), device=device)
-                v = torch.randn(bsz, 32, device=device)
-                t = torch.linspace(0.0, 24.0, 32, device=device).unsqueeze(0).expand(bsz, -1)
-                for _ in range(epochs):
-                    opt.zero_grad()
-                    out = em.forward_jepa(c, v, t, forecast_horizon_ratio=0.25)
-                    out.loss.backward()
-                    opt.step()
-                    em.step_ema(0.99)
-                stage1_losses[ehr_h] = float(out.loss.detach().cpu().item())
-                latents_bank[ehr_h] = out.pooled_embedding.detach()
-                jepa_states[ehr_h] = em.state_dict()
-                torch.save(em.state_dict(), out_dir / f"jepa_{ehr_h}.pt")
-                print(f"[STAGE 1] EHRJEPA ({ehr_h}) loss={stage1_losses[ehr_h]:.5f}")
-
-        metrics["stages"]["stage1_jepa"] = stage1_losses
-        if use_mlflow and mlflow is not None:
-            mlflow.log_metrics({f"stage1_{k}_loss": v for k, v in stage1_losses.items()}, step=1)
-
-        # --- Stage 2: Modality Fusion + Continuous-Time Latent Predictor ---
-        fusion_mods = tuple(k for k in ("im", "ehr_tab", "ehr_txt", "gen") if k in latents_bank)
-        fusion = ModalityFusionBlock(modalities=fusion_mods, latent_dim=latent_dim, num_heads=4).to(device)
-        latent_space = SharedLatentSpace(
-            genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
-        ).to(device)
-        for p in latent_space.world_dynamics.parameters():
-            nn.init.zeros_(p)
-
-        # The two temporal terms below constrain only the OPERATOR, and with
-        # `world_dynamics` zero-initialised above, rollout(z, 12) == rollout(z, 0)
-        # exactly, so the second is identically zero and contributes no gradient ever.
-        # What remained reduced to MSE(z, normalize(z)) -- "make the fused latent
-        # unit-norm" -- for which any constant unit-norm vector is a global optimum.
-        # Nothing referenced the modality inputs, so the fusion block was never asked
-        # to carry information, and measurably lost it. `fusion_objective` supplies the
-        # missing half: reconstruct each modality latent back out of z_fused through
-        # that modality's own head, with a VICReg floor against collapse.
-        fusion_objective = FusionObjective(fusion_mods, latent_dim=latent_dim).to(device)
-        opt_f = torch.optim.AdamW(
-            list(fusion.parameters())
-            + list(latent_space.parameters())
-            + list(fusion_objective.parameters()),
-            lr=5e-4,
-        )
-        for _ in range(epochs):
-            opt_f.zero_grad()
-            z_fused = fusion(latents_bank)
-            z_same = latent_space.rollout_trajectory(z_fused, horizon_months=0.0)
-            z_fut = latent_space.rollout_trajectory(z_fused, horizon_months=12.0)
-            obj_out = fusion_objective(z_fused, latents_bank)
-            loss_f = (
-                F.mse_loss(z_same, F.normalize(z_fused, p=2, dim=-1))
-                + 0.1 * F.mse_loss(z_fut, z_same)
-                + obj_out.loss
-            )
-            loss_f.backward()
-            opt_f.step()
-
-        f_loss = float(loss_f.detach().cpu().item())
-        metrics["stages"]["stage2_fusion_predictor"] = {
-            "loss": f_loss,
-            "modalities": list(fusion_mods),
-            **obj_out.as_metrics(),
-        }
-        torch.save(
-            {
-                "fusion": fusion.state_dict(),
-                "latent_space": latent_space.state_dict(),
-                # Kept so a stage-2 run can be resumed or audited; the heads are not
-                # needed at inference, only to train the fusion block.
-                "fusion_objective": fusion_objective.state_dict(),
-            },
-            out_dir / "fusion_predictor.pt",
-        )
-        if use_mlflow and mlflow is not None:
-            mlflow.log_metrics({"stage2_fusion_loss": f_loss}, step=2)
-        print(f"[STAGE 2] Fusion+Predictor loss={f_loss:.6f} (modalities={fusion_mods})")
-
-        # --- Stage 3: CVAE Imaging Decoder + `age + 0` Identity Smoke Test ---
-        z_ref = fusion(latents_bank).detach()
-        cvae = ImagingLatentCVAE(
-            spatial_dims=3, in_channels=1, base_grid=32, jepa_dim=latent_dim, nuisance_dim=16, base_ch=16
-        ).to(device)
-        vol_in = torch.randn(bsz, 1, 32, 32, 32, device=device)
-        opt_c = torch.optim.AdamW(cvae.parameters(), lr=1e-3)
-        for _ in range(epochs):
-            opt_c.zero_grad()
-            c_out = cvae.forward_elbo(vol_in, z_ref)
-            c_out.loss.backward()
-            opt_c.step()
-
-        cvae_loss = float(c_out.loss.detach().cpu().item())
-        with torch.no_grad():
-            u_fixed = torch.zeros(bsz, 16, device=device)
-            z_base = F.normalize(z_ref, p=2, dim=-1)
-            z_age0 = latent_space.rollout_trajectory(z_base, horizon_months=0.0)
-            latent_age0_diff = float((z_age0 - z_base).abs().max().item())
-            recon_t0 = cvae.sample(z_base, u=u_fixed)
-            recon_age0 = cvae.sample(z_age0, u=u_fixed)
-            age0_mse = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
-
-        metrics["stages"]["stage3_cvae_im"] = {
-            "elbo_loss": cvae_loss,
-            "latent_age_plus_0_max_diff": latent_age0_diff,
-            "age_plus_0_identity_mse": age0_mse,
-        }
-        torch.save(cvae.state_dict(), out_dir / "cvae_im.pt")
-        if use_mlflow and mlflow is not None:
-            mlflow.log_metrics(
-                {
-                    "stage3_cvae_loss": cvae_loss,
-                    "latent_age_plus_0_max_diff": latent_age0_diff,
-                    "age_plus_0_identity_mse": age0_mse,
-                },
-                step=3,
-            )
-        print(
-            f"[STAGE 3] ImagingLatentCVAE loss={cvae_loss:.5f} | "
-            f"latent age+0 max_diff={latent_age0_diff:.2e} | age+0 identity MSE={age0_mse:.8f}"
-        )
-
-        # --- Unified API Bundle (`mulbio_unified.pt`) ---
-        unified_path = out_dir / "mulbio_unified.pt"
-        torch.save(
-            {
-                "schema_version": "1.0",
-                "latent_dim": latent_dim,
-                "heads": heads,
-                "jepa_encoders": jepa_states,
-                "fusion": fusion.state_dict(),
-                "latent_space": latent_space.state_dict(),
-                "cvae_im": cvae.state_dict(),
-            },
-            unified_path,
-        )
-        metrics["unified_checkpoint"] = str(unified_path)
-        print(f"[EXPORT] Saved unified API checkpoint -> {unified_path}")
-
-    _update_pages_feed(args.pages_out, metrics)
-
-    if args.push_pages:
-        subprocess.run(["git", "add", str(args.pages_out)], cwd=str(REPO_ROOT), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "Update MLflow smoke metrics for GitHub Pages"],
-            cwd=str(REPO_ROOT),
-            check=True,
-        )
-        subprocess.run(["git", "push"], cwd=str(REPO_ROOT), check=True)
-        print("[PAGES] Committed and pushed updated metrics JSON.")
-
-    return 0
 
 
 def _count_subdirs(directory: Path, max_count: int | None = None) -> int:
@@ -658,7 +352,8 @@ def _read_log_tail_info(log_path: Path) -> tuple[int | None, str]:
 
 
 def _infer_target_key(job_slug: str, command: str) -> str:
-    if job_slug.startswith(("smoke_", "data_smoke_", "e2e_")) or "--run-smoke-e2e" in command:
+    if job_slug.startswith(("smoke_", "data_smoke_", "e2e_")):
+        # Jobs submitted before the simulated smoke path was removed.
         return "__smoke__"
     if job_slug.startswith("fusion_"):
         return "__fusion__"
@@ -755,7 +450,7 @@ def load_tracked_jobs(max_history: int = 35) -> tuple[list[TrackedJobStatus], li
     tracked.sort(key=lambda j: (0 if j.is_running else 1))
 
     my_pid = os.getpid()
-    keywords = ("2_preprocess", "3_tensorize", "1_download", "trainer.py", "--run-smoke-e2e")
+    keywords = ("2_preprocess", "3_tensorize", "1_download", "trainer.py")
     untracked = [
         s for s in os_procs
         if s.pid != my_pid
@@ -776,39 +471,6 @@ def build_script_invocation(dataset_name: str, script_filename: str, extra_args:
         base_cmd = f"{py} -u {shlex.quote(str(rel_path))}"
     extra = extra_args.strip()
     return f"{base_cmd} {extra}".strip() if extra else base_cmd
-
-
-def build_smoke_e2e_command(
-    *,
-    heads: Sequence[str],
-    out_dir: str = "checkpoints/smoke_e2e",
-    epochs: int = 2,
-    pages_out: str = "docs/mlflow_metrics.json",
-    push_pages: bool = False,
-    data_smoke: bool = False,
-) -> str:
-    py = shlex.quote(sys.executable or "python3")
-    this_script = Path(__file__).resolve()
-    rel_script = this_script.relative_to(REPO_ROOT) if this_script.is_relative_to(REPO_ROOT) else this_script
-    parts = [
-        py,
-        "-u",
-        shlex.quote(str(rel_script)),
-        "--run-smoke-e2e",
-        "--heads",
-        *[shlex.quote(h) for h in heads],
-        "--out-dir",
-        shlex.quote(out_dir),
-        "--epochs",
-        str(int(epochs)),
-        "--pages-out",
-        shlex.quote(pages_out),
-    ]
-    if data_smoke:
-        parts.append("--data-smoke")
-    if push_pages:
-        parts.append("--push-pages")
-    return " ".join(parts)
 
 
 def _curses_select(
@@ -1272,73 +934,6 @@ def _inspect_single_job(job: TrackedJobStatus) -> None:
             time.sleep(0.8)
 
 
-def build_smoke_e2e_workflow(data_smoke: bool = False) -> tuple[str, str, str] | None:
-    if data_smoke:
-        opts = [
-            MenuOption(
-                label="Data-Backed E2E Smoke (probes 3_tensor + all heads -> MLflow + Pages JSON)",
-                value="data_all",
-                detail=STAGE_ESTIMATES["smoke_data"],
-            ),
-            MenuOption(
-                label="Data-Backed E2E Smoke + Push `docs/mlflow_metrics.json`",
-                value="data_push",
-                detail=f"{STAGE_ESTIMATES['smoke_data']} | pushes Pages metrics",
-            ),
-            MenuOption("← Back", "__back__"),
-        ]
-        sel = select_menu(
-            title="Data-Backed End-to-End Smoke Test (3_tensor Probe)",
-            subtitle="Checks `3_tensor` cohorts for real .pt files, then runs Stage 1 -> 2 -> 3 + `age + 0`.",
-            options=opts,
-        )
-        if sel in (None, "__back__", "__refresh__"):
-            return None
-        return (
-            "data_smoke_e2e",
-            "__smoke__",
-            build_smoke_e2e_command(
-                heads=["im", "gen", "ehr_tab", "ehr_txt"],
-                out_dir="checkpoints/data_smoke_e2e",
-                push_pages=(sel == "data_push"),
-                data_smoke=True,
-            ),
-        )
-
-    opts = [
-        MenuOption(
-            label="Full E2E Smoke (im + gen + ehr_tab + ehr_txt) -> MLflow + Pages JSON",
-            value="all_local",
-            detail=STAGE_ESTIMATES["smoke_e2e"],
-        ),
-        MenuOption(
-            label="Full E2E Smoke + Auto Commit/Push `docs/mlflow_metrics.json` to GitHub Pages",
-            value="all_push",
-            detail=f"{STAGE_ESTIMATES['smoke_e2e']} | pushes updated Pages metrics",
-        ),
-        MenuOption(
-            label="Imaging-Only E2E Smoke (im -> fusion -> CVAE -> age+0 check)",
-            value="im_only",
-            detail="~40–100 MB disk | ~30–90 sec",
-        ),
-        MenuOption("← Back", "__back__"),
-    ]
-    sel = select_menu(
-        title="Full End-to-End Smoke Test (Synthetic Graph)",
-        subtitle="Runs `submit_job.py --run-smoke-e2e` -> `mulbio_unified.pt` + normalized `age + 0` check.",
-        options=opts,
-    )
-    if sel in (None, "__back__", "__refresh__"):
-        return None
-    if sel == "im_only":
-        return "smoke_e2e_im", "__smoke__", build_smoke_e2e_command(heads=["im"])
-    return (
-        "smoke_e2e_all",
-        "__smoke__",
-        build_smoke_e2e_command(heads=["im", "gen", "ehr_tab", "ehr_txt"], push_pages=(sel == "all_push")),
-    )
-
-
 def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
     est = DATASET_ESTIMATES.get(ds.name, "disk/time varies by cohort size")
     stage_opts: list[MenuOption] = []
@@ -1699,6 +1294,7 @@ def run_stage2_only(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     import random
+
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -2104,9 +1700,11 @@ def _build_sequence_cvae(modality: str, vocab_size: int, seq_len: int, jepa_dim:
     and `.sample(z_ref, u=u)` matching `ImagingLatentCVAE`'s interface.
     """
     import inspect
+
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
+
     import mulbio.models.cvae_decoders as cvae_mod
 
     candidate_names = {
@@ -2398,6 +1996,7 @@ def run_stage3_only(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     import random
+
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -2849,8 +2448,6 @@ def run_stage3_only(argv: list[str]) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "--run-smoke-e2e":
-        return run_smoke_e2e(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "--stage2-only":
         return run_stage2_only(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "--stage3-only":
@@ -2889,23 +2486,6 @@ def main() -> int:
                 detail="See which submitted jobs are running, tail logs live, or stop a job group.",
             ),
         ]
-
-        active_smoke = running_by_target.get("__smoke__", [])
-        smoke_badge = f"  [🟢 RUNNING: {len(active_smoke)}]" if active_smoke else ""
-        top_options.append(
-            MenuOption(
-                label=f"Run Full End-to-End Smoke Test (Synthetic)  [JEPA -> Fusion -> CVAE -> age+0]{smoke_badge}",
-                value="__smoke__",
-                detail=STAGE_ESTIMATES["smoke_e2e"],
-            )
-        )
-        top_options.append(
-            MenuOption(
-                label=f"Run Data-Backed Smoke Test (Probes 3_tensor + E2E){smoke_badge}",
-                value="__smoke_data__",
-                detail=STAGE_ESTIMATES["smoke_data"],
-            )
-        )
 
         for ds in datasets:
             scripts_label = ", ".join(s.replace(".py", "") for s in ds.scripts) or "no scripts"
@@ -2976,11 +2556,7 @@ def main() -> int:
             continue
 
         job_spec: tuple[str, str, str] | None = None
-        if choice == "__smoke__":
-            job_spec = build_smoke_e2e_workflow(data_smoke=False)
-        elif choice == "__smoke_data__":
-            job_spec = build_smoke_e2e_workflow(data_smoke=True)
-        elif choice == "__trainer__":
+        if choice == "__trainer__":
             job_spec = build_trainer_workflow(configs)
         elif choice == "__fusion__":
             job_spec = build_fusion_or_cvae_workflow("fusion")
@@ -3037,7 +2613,7 @@ def main() -> int:
         print(f"  Latest link : {rel_latest}")
         print("-" * 76)
         print(f"  Watch live  : tail -f {rel_latest}")
-        print(f"  Check status: ./submit_job.py   (select 'Status & Manage Submitted Jobs')")
+        print("  Check status: ./submit_job.py   (select 'Status & Manage Submitted Jobs')")
         print(f"  Stop job    : kill -- -{pid}")
         print("=" * 76 + "\n")
 

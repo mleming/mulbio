@@ -110,75 +110,106 @@ def test_the_two_cohorts_declare_different_selection_strategies() -> None:
 
 
 # --- composition ------------------------------------------------------------
+#
+# Composition used to be computed from a simulated cohort inside the page builder. It is
+# now `EvaluationCohort.availability()`, written by stage 4 from real subjects and read
+# verbatim by stage 5. The properties worth protecting are the same ones: a held-out
+# number is unreadable without its denominator, and a modality nobody has must not appear.
 
-def test_composition_counts_per_split_not_just_a_total() -> None:
+
+def _real_cohort(tmp_path, cohorts: dict[str, int], *, with_censoring: bool = False):
+    """A real Tier-3 tree encoded by a real checkpoint -- no simulated cohort anywhere."""
+    import torch
+
+    from mulbio.eval.real_cohort import load_evaluation_cohort
+    from mulbio.eval.real_data import index_tier3_subjects, load_trunks
+    from mulbio.models.ehr_jepa import EHRJEPA
+
+    torch.manual_seed(5)
+    data = tmp_path / "datasets"
+    for cohort, n in cohorts.items():
+        for i in range(n):
+            subject = data / cohort / "3_tensor" / f"sub-{i:03d}"
+            (subject / "ehr_tab").mkdir(parents=True)
+            torch.save(
+                {"codes": torch.randint(1, 300, (16,)), "values": torch.randn(16)},
+                subject / "ehr_tab" / f"2010-01-01_d+{i * 5:05d}_e.pt",
+            )
+            timeline = {"static_covariates": {"age_years": 60.0 + i, "sex": "M" if i % 2 else "F"}}
+            if with_censoring:
+                timeline["censoring"] = (
+                    {"deceased": True, "death_days_from_t0": 100.0 + i}
+                    if i % 4 == 0
+                    else {"deceased": False, "censor_days_from_t0": 400.0 + i}
+                )
+            (subject / "subject_timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+
+    ckpt = tmp_path / "jepa_ehr_tab.pt"
+    torch.save(EHRJEPA(vocab_size=512, embed_dim=32, num_heads=4, depth=2).state_dict(), ckpt)
+    encoders, specs = load_trunks({"ehr_tab": ckpt}, device=torch.device("cpu"), fallback_dim=32)
+    return load_evaluation_cohort(
+        index_tier3_subjects(data), encoders, specs,
+        device=torch.device("cpu"), ehr_seq_len=16,
+    )
+
+
+def test_composition_counts_per_split_not_just_a_total(tmp_path: Path) -> None:
     """A held-out number is only readable alongside the size of the split."""
-    import torch
+    cohort = _real_cohort(tmp_path, {"adni": 20, "oasis": 20}, with_censoring=True)
+    comp = cohort.availability()
 
-    m = _module()
-    n = 40
-    cohort = m.SyntheticCohort(
-        subject_ids=[f"s{i}" for i in range(n)],
-        cohort_of=["adni_like"] * 20 + ["oasis_like"] * 20,
-        factors={}, targets={},
-        im_patches=torch.zeros(n, 4, 8), volumes=torch.zeros(n, 1, 8, 8, 8),
-        gen_pos=torch.zeros(n, 4), gen_dos=torch.zeros(n, 4),
-        ehr={"ehr_tab": (torch.zeros(n, 2), torch.zeros(n, 2), torch.zeros(n, 2))},
-        event_time=torch.ones(n), event_observed=torch.cat([torch.ones(10), torch.zeros(30)]),
-        train_idx=torch.arange(0, 30), test_idx=torch.arange(30, n),
-    )
-    comp = m.build_cohort_composition(cohort, _prov(m))
-
-    assert comp["splits"]["train"]["n_subjects"] == 30
-    assert comp["splits"]["test"]["n_subjects"] == 10
-    assert comp["n_subjects_total"] == n
-    assert comp["splits"]["train"]["by_dataset"]["adni_like"] == 20
+    assert comp["n_subjects_total"] == 40
     assert comp["split_unit"] == "subject"
+    assert set(comp["splits"]) == {"train", "test"}
+    assert comp["splits"]["train"]["n_subjects"] + comp["splits"]["test"]["n_subjects"] == 40
+    assert sum(comp["splits"]["train"]["by_dataset"].values()) == comp["splits"]["train"]["n_subjects"]
+    assert set(comp["splits"]["train"]["by_dataset"]) <= {"adni", "oasis"}
     # Events must be split-aware too: a survival claim needs the events in ITS split.
-    assert comp["splits"]["train"]["events_observed"] == 10
-    assert comp["splits"]["test"]["events_observed"] == 0
-    assert comp["splits"]["test"]["censored"] == 10
+    for split in ("train", "test"):
+        block = comp["splits"][split]
+        assert block["events_observed"] + block["censored"] <= block["n_subjects"]
+    assert comp["splits"]["train"]["events_observed"] > 0, "this fixture buries a quarter of them"
 
 
-def test_composition_reports_only_modalities_that_are_present() -> None:
-    import torch
-
-    m = _module()
-    n = 8
-    cohort = m.SyntheticCohort(
-        subject_ids=[f"s{i}" for i in range(n)], cohort_of=["x"] * n,
-        factors={}, targets={},
-        im_patches=torch.zeros(n, 2, 4), volumes=torch.zeros(n, 1, 4, 4, 4),
-        gen_pos=torch.zeros(0), gen_dos=torch.zeros(0),   # no genomics in this cohort
-        ehr={"ehr_tab": (torch.zeros(n, 2), torch.zeros(n, 2), torch.zeros(n, 2))},
-        event_time=torch.ones(n), event_observed=torch.zeros(n),
-        train_idx=torch.arange(0, 6), test_idx=torch.arange(6, n),
-    )
-    comp = m.build_cohort_composition(cohort, _prov(m))
+def test_composition_reports_only_modalities_that_are_present(tmp_path: Path) -> None:
+    """A cohort with no genomes must not show a `gen` panel at all."""
+    cohort = _real_cohort(tmp_path, {"adni": 12})
+    comp = cohort.availability()
     assert "gen" not in comp["modalities"]
-    assert "im" in comp["modalities"] and "ehr_tab" in comp["modalities"]
+    assert "im" not in comp["modalities"]
+    assert "ehr_tab" in comp["modalities"]
     assert "gen" not in comp["splits"]["train"]["by_modality"]
+    assert comp["splits"]["train"]["by_modality"]["ehr_tab"] > 0
 
 
 def test_composition_survives_a_build(tmp_path: Path) -> None:
-    """End to end: the block lands in the manifest the page reads."""
-    import pytest
-
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--epochs", "1",
-         "--cohort-size", "40"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
+    """End to end: stage 4 writes it, stage 5 copies it into the manifest the page reads."""
+    cohort = _real_cohort(tmp_path, {"adni": 16, "oasis": 12}, with_censoring=True)
+    results = tmp_path / "results" / "m1"
+    results.mkdir(parents=True)
+    (results / "stage4_evaluation.json").write_text(
+        json.dumps({"source": "tier3_real", "probe_space": "ehr_tab", "probes": {"ehr_tab": {}},
+                    "availability": cohort.availability(), "unavailable": {}}),
+        encoding="utf-8",
     )
-    # Skip ONLY for a genuinely absent render stack. A broad `returncode != 0`
-    # skip hid a bad invocation here and the test silently never ran.
-    if result.returncode == 2 and "plotting stack" in result.stderr:
-        pytest.skip("render stack not installed")
+    (results / "index.json").write_text(
+        json.dumps({
+            "schema_version": "1.0", "model_id": "m1", "model_label": "M1",
+            "source": "tier3_real", "generated_at": "2026-01-01T00:00:00+00:00",
+            "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
+            "cohort": cohort.availability(), "provenance": cohort.provenance, "checkpoints": {},
+        }),
+        encoding="utf-8",
+    )
+    out = tmp_path / "web"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--results", str(results), "--out", str(out),
+         "--model-id", "m1", "--model-label", "M1"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+    )
     assert result.returncode == 0, f"build failed:\n{result.stderr[-800:]}"
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
-    comp = manifest["cohort_composition"]
-    assert comp["n_subjects_total"] > 0
+    manifest = json.loads((out / "models" / "m1" / "manifest.json").read_text())
+    comp = manifest["cohort_composition"]["availability"]
+    assert comp["n_subjects_total"] == 28
     assert set(comp["splits"]) == {"train", "test"}
-    assert comp["tabular"]["eicu"]["declared_total"] > 0
-    for stage in manifest["stages"]:
-        for fig in stage["figures"]:
-            assert fig["formats"][0] == "svg"
+    assert manifest["cohort_composition"]["source"] == "tier3_real"

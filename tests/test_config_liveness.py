@@ -169,41 +169,49 @@ def test_stage3_unread_keys_stay_marked(name: str) -> None:
             )
 
 
-# ------------------------------------------------------------------------- stage 4/5
+# --------------------------------------------------------------------------- stage 4
+
+# Stage 4 measures and stage 5 renders. They are separate programs sharing only a results
+# folder, so a stage-4 config names evaluator arguments and stage 5 takes a `--results`
+# path and nothing else. The page builder cannot be handed a checkpoint at all now, which
+# is what makes it unable to publish a number it produced itself.
 
 
-def test_stage4_5_config_keys_are_all_real_arguments() -> None:
-    """Each key maps to an argument build_pages_assets.py parses."""
-    dests = _argparse_dests(REPO_ROOT / "scripts" / "build_pages_assets.py", "main")
-    assert "cohort_size" in dests and "model_id" in dests, "parser scan found nothing"
-    for path in sorted(PIPELINE_DIR.glob("stage4_5_*.json")):
+def test_stage4_config_keys_are_all_real_arguments() -> None:
+    dests = _argparse_dests(REPO_ROOT / "scripts" / "run_stage4_eval.py", "build_parser")
+    assert "head_ckpts" in dests and "model_id" in dests, "parser scan found nothing"
+    for path in sorted(PIPELINE_DIR.glob("stage4_*.json")):
         unread = sorted(k for k in _load(path) if not _is_note(k) and k not in dests)
         assert not unread, (
-            f"{path.name} names {unread}, which build_pages_assets.py does not parse. "
-            "They would be ignored in silence. Prefix with '_' to keep them as notes."
+            f"{path.name} names {unread}, which run_stage4_eval.py does not parse. They "
+            "would be ignored in silence. Prefix with '_' to keep them as notes."
         )
 
 
-def test_stage4_5_entry_point_accepts_a_config() -> None:
-    dests = _argparse_dests(REPO_ROOT / "scripts" / "build_pages_assets.py", "main")
-    assert "config" in dests, "build_pages_assets.py lost its --config argument"
+def test_stage4_entry_point_accepts_a_config() -> None:
+    dests = _argparse_dests(REPO_ROOT / "scripts" / "run_stage4_eval.py", "main")
+    assert "config" in dests, "run_stage4_eval.py lost its --config argument"
 
 
-def test_stage4_5_config_does_not_claim_to_load_a_checkpoint() -> None:
-    """The page builder trains its own model; it reads no stage-2 or stage-3 artifact.
+def test_stage5_cannot_be_handed_a_model() -> None:
+    """The renderer must have no way to load a checkpoint or read a tensor.
 
-    A config key named `fusion_ckpt` would be believed, so it must stay a note until
-    build_pages_assets.py grows an argument for it.
+    This is the structural half of the guarantee: stage 5 can only publish what stage 4
+    measured because it has no argument that would let it do anything else.
     """
-    builder = (REPO_ROOT / "scripts" / "build_pages_assets.py").read_text(encoding="utf-8")
-    loads_a_checkpoint = any(tok in builder for tok in ("load_state_dict", ".safetensors"))
-    for path in sorted(PIPELINE_DIR.glob("stage4_5_*.json")):
-        top = _load(path)
-        if "fusion_ckpt" in top and not _is_note("fusion_ckpt"):
-            assert loads_a_checkpoint, (
-                f"{path.name} names fusion_ckpt as a live key, but the builder never "
-                "loads a checkpoint"
-            )
+    builder_path = REPO_ROOT / "scripts" / "build_pages_assets.py"
+    dests = _argparse_dests(builder_path, "main")
+    for forbidden in ("head_ckpts", "fusion_ckpt", "decoder_ckpt", "cohort_size", "epochs"):
+        assert forbidden not in dests, (
+            f"build_pages_assets.py parses --{forbidden.replace('_', '-')}, so it can "
+            "evaluate as well as render; that is the coupling the stage 4/5 split removes"
+        )
+    assert "results" in dests, "stage 5 lost its --results argument"
+
+    # Mentioning stage 4 in a help string is fine; defining these is not.
+    source = builder_path.read_text(encoding="utf-8")
+    for gone in ("def build_synthetic_cohort", "class SyntheticCohort", "def build_stage4"):
+        assert gone not in source, f"{gone} is back in the page builder"
 
 
 # ------------------------------------------------------- the loader the stages share

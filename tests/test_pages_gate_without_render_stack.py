@@ -1,9 +1,13 @@
-"""The Pages deploy job runs `--validate-only` without torch or matplotlib installed.
+"""Stage 5 must run on the standard library alone.
 
-That step only reads JSON and checks files exist, so it must not need the render stack.
-It has broken twice: once on a module-level `import matplotlib`, and once on a
-`@torch.no_grad()` decorator, which is evaluated at import time even though the import
-itself is lazy. These tests cover both the structural rule and the actual behaviour.
+It once needed torch, numpy and matplotlib because it trained a model and plotted the
+result; the deploy job could therefore only run `--validate-only`, and that gate broke
+twice on imports evaluated before the lazy block (a module-level `import matplotlib`,
+then a `@torch.no_grad()` decorator).
+
+Since measurement moved to `run_stage4_eval.py`, stage 5 reads JSON and writes JSON.
+These tests pin the stronger property that replaced the old one: not that a missing
+render stack fails politely, but that a full render succeeds without it.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "build_pages_assets.py"
 
-#: Names bound inside the optional-import try block in build_pages_assets.py.
+#: Names that must no longer appear at module scope in build_pages_assets.py at all.
 LAZY_NAMES = {
     "torch", "np", "plt", "matplotlib", "F",
     "ImagingLatentCVAE", "EHRJEPA", "ModalityFusionBlock", "GenomicJEPA",
@@ -89,25 +93,49 @@ def test_validate_only_succeeds_without_torch_or_matplotlib(blocked_stack: Path)
     assert "VALID" in result.stdout
 
 
-def test_rendering_without_the_stack_fails_cleanly(blocked_stack: Path, tmp_path: Path) -> None:
-    """A missing render stack should be a named error, not a traceback."""
+def test_a_full_render_succeeds_without_torch_or_matplotlib(
+    blocked_stack: Path, tmp_path: Path
+) -> None:
+    """Not merely the gate: the whole render runs with the stack absent.
+
+    This is the observable half of the stage 4/5 split. Stage 5 has no model to load and
+    no tensor to read, so the deploy job can build the site itself rather than only
+    checking one somebody else built.
+    """
+    import json
+
+    results = tmp_path / "results" / "m1"
+    results.mkdir(parents=True)
+    (results / "stage4_evaluation.json").write_text(
+        json.dumps({"source": "tier3_real", "probe_space": "fused", "probes": {"fused": {}},
+                    "availability": {"n_test": 7}, "unavailable": {}}),
+        encoding="utf-8",
+    )
+    (results / "index.json").write_text(
+        json.dumps({
+            "schema_version": "1.0", "model_id": "m1", "model_label": "M1",
+            "source": "tier3_real", "generated_at": "2026-01-01T00:00:00+00:00",
+            "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
+            "cohort": {"n_subjects": 9, "n_test": 7}, "provenance": {"cohorts": {"adni": 9}},
+            "checkpoints": {},
+        }),
+        encoding="utf-8",
+    )
+    result = _run(
+        ["--results", str(results), "--out", str(tmp_path / "web"), "--model-id", "m1"],
+        blocked_stack,
+    )
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    assert "manifest validated" in result.stdout
+    assert (tmp_path / "web" / "models" / "m1" / "manifest.json").is_file()
+
+
+def test_rendering_without_a_results_folder_is_refused(blocked_stack: Path, tmp_path: Path) -> None:
+    """Stage 5 has nothing to fall back to, and must say so rather than invent one."""
     result = _run(["--out", str(tmp_path / "out")], blocked_stack)
     assert result.returncode == 2, f"stdout={result.stdout}\nstderr={result.stderr}"
-    assert "pages" in result.stderr.lower()
+    assert "--results is required" in result.stderr
     assert "Traceback" not in result.stderr
-
-
-def test_install_hint_is_usable_when_the_render_stack_is_absent(blocked_stack: Path, tmp_path: Path) -> None:
-    """
-    The hint is produced on the failure path, so it must not depend on anything the
-    failure means is missing. Importing it inside the lazy block bound the name only
-    when the block SUCCEEDED, so the error branch raised NameError instead of
-    printing advice - caught by the no-traceback assertion above, pinned here by name.
-    """
-    result = _run(["--out", str(tmp_path / "out")], blocked_stack)
-    assert result.returncode == 2
-    assert "NameError" not in result.stderr
-    assert "pip install" in result.stderr
 
 
 def test_importing_mulbio_does_not_drag_in_torch() -> None:

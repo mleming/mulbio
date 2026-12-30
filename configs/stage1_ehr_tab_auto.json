@@ -28,8 +28,7 @@
     "max_events_per_subject": 512,
     "min_dynamic_events": 2,
     "forecast_horizon_ratio": 0.25,
-    "_note_forecast_horizon_ratio": "Read for real as of the trainer fix; before it the key was accepted and ignored, and every shipped config happened to set it equal to training.mask_ratio, which is why nothing looked wrong. Set it away from mask_ratio only on purpose.",
-    "allow_synthetic_fallback": false
+    "_note_forecast_horizon_ratio": "Read for real as of the trainer fix; before it the key was accepted and ignored, and every shipped config happened to set it equal to training.mask_ratio, which is why nothing looked wrong. Set it away from mask_ratio only on purpose."
   },
   "training": {
     "seed": 42,

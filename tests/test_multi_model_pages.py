@@ -81,6 +81,29 @@ def test_rebuilding_a_model_replaces_its_entry_rather_than_duplicating(tmp_path:
     assert [e["id"] for e in index["models"]] == ["baseline"]
 
 
+
+def _results(tmp_path: Path, model_id: str = "m") -> Path:
+    """A minimal stage-4 results folder, which is all stage 5 consumes now."""
+    out = tmp_path / "results" / model_id
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "stage4_evaluation.json").write_text(
+        json.dumps({"source": "tier3_real", "probe_space": "fused", "probes": {"fused": {}},
+                    "availability": {"n_test": 5, "n_subjects_total": 20,
+                                     "splits": {"train": {"n_subjects": 15}, "test": {"n_subjects": 5}}},
+                    "unavailable": {}}),
+        encoding="utf-8",
+    )
+    (out / "index.json").write_text(
+        json.dumps({"schema_version": "1.0", "model_id": model_id, "model_label": model_id,
+                    "source": "tier3_real", "generated_at": "2026-01-01T00:00:00+00:00",
+                    "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
+                    "cohort": {"n_subjects": 20}, "provenance": {"cohorts": {"adni": 20}},
+                    "checkpoints": {}}),
+        encoding="utf-8",
+    )
+    return out
+
+
 def test_a_corrupt_index_does_not_abort_the_build(tmp_path: Path, capsys) -> None:
     """Better to warn and rewrite than to fail a build over an unreadable index."""
     m = _module()
@@ -200,7 +223,7 @@ def test_single_model_layout_is_untouched(tmp_path: Path) -> None:
 
 def test_rejected_model_id_exits_before_building(tmp_path: Path) -> None:
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--model-id", "Bad Id", "--epochs", "1"],
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--model-id", "Bad Id", "--results", str(_results(tmp_path))],
         cwd=REPO_ROOT, capture_output=True, text=True,
     )
     assert result.returncode == 2
@@ -227,7 +250,7 @@ def test_building_without_model_id_is_refused_once_an_index_exists(tmp_path: Pat
     """
     _index_with(tmp_path, ["baseline", "narrow-d64"])
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--epochs", "1"],
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--results", str(_results(tmp_path))],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
     )
     assert result.returncode == 2
@@ -243,7 +266,7 @@ def test_the_guard_does_not_block_a_model_build(tmp_path: Path) -> None:
     _index_with(tmp_path, ["baseline"])
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--model-id", "baseline",
-         "--epochs", "1", "--cohort-size", "40"],
+         "--results", str(_results(tmp_path, "baseline"))],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
     )
     if result.returncode == 2 and "plotting stack" in result.stderr:
@@ -265,8 +288,8 @@ def test_the_guard_does_not_block_validation(tmp_path: Path) -> None:
 def test_single_model_mode_is_unaffected(tmp_path: Path) -> None:
     """With no index there is nothing to shadow, so a plain build is correct."""
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(tmp_path), "--epochs", "1",
-         "--cohort-size", "40"],
+        [sys.executable, str(SCRIPT), "--out", str(tmp_path),
+         "--results", str(_results(tmp_path))],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=900,
     )
     if result.returncode == 2 and "plotting stack" in result.stderr:

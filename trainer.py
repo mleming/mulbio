@@ -8,8 +8,7 @@ Supports:
   1. Tier-3 longitudinal datasets (`data/<dataset>/3_tensor/`) with deterministic
      stratified subject-level train/val/test splits (`mode`: `"subject"` or `"pair"`)
      across `im`, `ehr_txt`, `ehr_tab`, and `gen`.
-  2. Legacy `PreprocessedDirectoryDataset` configs and `SyntheticSmokeDataset`
-     fallback (`"allow_synthetic_fallback": true`).
+  2. Legacy `PreprocessedDirectoryDataset` configs.
 
 Usage:
     python trainer.py example1.json
@@ -169,55 +168,6 @@ def flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     return flat
 
 
-class SyntheticSmokeDataset(Dataset[dict[str, torch.Tensor]]):
-    """Fallback synthetic dataset when `data.allow_synthetic_fallback` is enabled and no local shards exist."""
-
-    def __init__(
-        self,
-        modality: str,
-        num_samples: int = 32,
-        genomic_window_size: int = 1024,
-        patch_dim: int = 512,
-        num_patches: int = 64,
-        ehr_max_events: int = 128,
-        vocab_size: int = 4096,
-    ) -> None:
-        self.modality = modality
-        self.num_samples = num_samples
-        self.genomic_window_size = genomic_window_size
-        self.patch_dim = patch_dim
-        self.num_patches = num_patches
-        self.ehr_max_events = ehr_max_events
-        self.vocab_size = vocab_size
-
-    def __len__(self) -> int:
-        return self.num_samples
-
-    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        g = torch.Generator().manual_seed(10_000 + idx)
-        if self.modality == "gen":
-            steps = torch.randint(10, 300, (self.genomic_window_size,), generator=g, dtype=torch.long)
-            return {
-                "positions": torch.cumsum(steps, dim=0),
-                "dosages": torch.randint(0, 3, (self.genomic_window_size,), generator=g).float(),
-            }
-        if self.modality == "im":
-            return {
-                "patches": torch.randn((self.num_patches, self.patch_dim), generator=g, dtype=torch.float32),
-            }
-        if self.modality == "ehr_txt":
-            toks = torch.randint(1, self.vocab_size, (self.ehr_max_events,), generator=g, dtype=torch.long)
-            return {
-                "input_ids": toks,
-                "attention_mask": torch.ones((self.ehr_max_events,), dtype=torch.bool),
-            }
-        return {
-            "code_ids": torch.randint(1, self.vocab_size, (self.ehr_max_events,), generator=g, dtype=torch.long),
-            "values": torch.randn((self.ehr_max_events,), generator=g, dtype=torch.float32),
-            "timestamps": torch.linspace(0.0, 72.0, self.ehr_max_events, dtype=torch.float32),
-        }
-
-
 def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
     """Instantiate GenomicJEPA, ImagingJEPA, or EHRJEPA from the `model` JSON section."""
     embed_dim = int(model_cfg.get("embed_dim", 256))
@@ -353,7 +303,7 @@ def build_dataloaders(
     """
     Build `{"train": DataLoader, "val": DataLoader, "test": DataLoader}` from Tier-3
     longitudinal tensors (`LongitudinalSubjectDataset` or `LongitudinalPairDataset`),
-    falling back to legacy `PreprocessedDirectoryDataset` or `SyntheticSmokeDataset`.
+    falling back to the legacy `PreprocessedDirectoryDataset`.
     """
     loader_sub = data_cfg.get("loader", {}) if isinstance(data_cfg.get("loader"), dict) else {}
     batch_size = int(loader_sub.get("batch_size", train_cfg.get("batch_size", 8)))
@@ -577,42 +527,13 @@ def build_dataloaders(
             )
             return {"train": train_loader}, None
 
-    if bool(data_cfg.get("allow_synthetic_fallback", False)):
-        n_syn = int(data_cfg.get("synthetic_num_samples", 32))
-        patch_size = int(model_cfg.get("patch_size", 8))
-        in_ch = int(model_cfg.get("in_channels", 1))
-        grid_size = int(data_cfg.get("grid_size", 64))
-        num_patches = max(8, (grid_size // patch_size) ** 3)
-        logger.warning(
-            "No Tier-3 or legacy preprocessed tensors found for modality='%s'. "
-            "Using SyntheticSmokeDataset (%d samples) because allow_synthetic_fallback=true.",
-            modality,
-            n_syn,
-        )
-        syn_ds = SyntheticSmokeDataset(
-            modality=modality,
-            num_samples=n_syn,
-            genomic_window_size=genomic_window_size,
-            patch_dim=in_ch * (patch_size**3),
-            num_patches=num_patches,
-            ehr_max_events=ehr_max_events,
-            vocab_size=int(model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 4096)),
-        )
-        syn_loader = DataLoader(
-            syn_ds,
-            batch_size=min(batch_size, len(syn_ds)),
-            shuffle=True,
-            num_workers=0,
-            pin_memory=pin_memory,
-            drop_last=(len(syn_ds) > batch_size),
-        )
-        return {"train": syn_loader}, None
-
     target_desc = f"datasets/{tier3_dataset}/3_tensor" if tier3_dataset else str(preprocessed_root)
     raise FileNotFoundError(
         f"No Tier-3 or preprocessed subjects found under '{target_desc}' for modality='{modality}'. "
-        "Run `2_preprocess.py` and `3_tensorize.py` first, or set "
-        '"allow_synthetic_fallback": true in your config JSON to run a smoke test.'
+        "Run `2_preprocess.py` and `3_tensorize.py` first.\n"
+        "There is deliberately no synthetic fallback: a trunk trained on fabricated "
+        "tensors still converges, still reports a loss, and is written to the same "
+        "filename a real one would be, so nothing downstream could tell them apart."
     )
 
 

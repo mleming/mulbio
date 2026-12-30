@@ -50,7 +50,7 @@ SECTION_KEYS: dict[str, frozenset[str]] = {
     ),
     "data": frozenset(
         {
-            "allow_same_event", "allow_synthetic_fallback", "body_part",
+            "allow_same_event", "body_part",
             "context_modalities", "crop_scale",
             # `dataset` and `tier3_dataset` are read through a loop variable at
             # trainer.py:315, so an AST scan for literal keys cannot see them.

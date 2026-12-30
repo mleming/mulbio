@@ -179,54 +179,15 @@ def test_metrics_are_reported_per_term() -> None:
 # feeds every control in this suite.
 
 
-def test_synthetic_variant_loci_are_shared_across_subjects() -> None:
-    """Loci belong to the cohort, not the subject.
-
-    A VCF has one fixed set of variant sites; each sample carries a genotype at each.
-    Drawing them per subject gave variant j a different coordinate for every subject,
-    and since `GenomicJEPA._flat_to_window_sets` hashes token ids from position, the
-    trunk had no stable token identity to learn. Measured against a raw-dosage ceiling
-    of R^2 +0.866: per-subject loci scored -0.001, shared loci +0.822.
-
-    Checked by reading the source rather than by running `build_synthetic_cohort`.
-    That module binds `torch` inside a `try` guarded by matplotlib, which lives in the
-    `pages` extra and is not installed in CI, so importing it there leaves `torch`
-    unbound and the test fails for a reason that has nothing to do with loci. An AST
-    check needs no optional dependency and still catches the only regression that
-    matters: a locus tensor built per subject instead of per cohort.
-    """
-    import ast
-    import pathlib
-
-    tree = ast.parse(pathlib.Path("scripts/build_pages_assets.py").read_text())
-    assignments = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "gen_pos" for t in node.targets
-        )
-    ]
-    assert assignments, "no `gen_pos` assignment found in build_pages_assets.py"
-    for node in assignments:
-        src = ast.unparse(node)
-        assert ".repeat(" in src, (
-            f"`gen_pos` is not broadcast from a single shared row:\n    {src}\n"
-            "Every subject would get its own coordinate for variant j."
-        )
-        # the randint shape must start at 1: one row of loci, repeated per subject
-        shapes = [
-            t for call in ast.walk(node)
-            if isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr == "randint"
-            for t in call.args
-            if isinstance(t, ast.Tuple)
-        ]
-        assert shapes, f"could not find the randint shape in:\n    {src}"
-        for shape in shapes:
-            first = shape.elts[0]
-            assert isinstance(first, ast.Constant) and first.value == 1, (
-                f"loci are drawn with a leading dimension of "
-                f"{ast.unparse(first)}, not 1, so they differ per subject:\n    {src}"
-            )
+# `test_synthetic_variant_loci_are_shared_across_subjects` lived here. It guarded
+# `build_synthetic_cohort`, which drew variant loci per subject: a VCF has one fixed set
+# of sites and each sample carries a genotype at each, so per-subject loci gave variant j
+# a different coordinate for every subject and `GenomicJEPA._flat_to_window_sets` -- which
+# hashes token ids from position -- had no stable token identity to learn. Against a
+# raw-dosage ceiling of R2 +0.866, per-subject loci scored -0.001 and shared loci +0.822.
+#
+# The test is gone because its subject is: the simulated cohort was deleted when stages 4
+# and 5 were split, and the genomic path now reads `positions` from the Tier-3 payloads,
+# where loci are whatever the ETL wrote. The finding is recorded here because the failure
+# mode is a property of the encoder, not of the generator, and would return the moment
+# anything fabricates genotypes again.

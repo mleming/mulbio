@@ -29,8 +29,7 @@
     "_note_ehr_max_events": "For ehr_txt this is the per-subject token budget (input_ids / attention_mask), not a count of tabular events as it is in the ehr_tab config.",
     "max_events_per_subject": 256,
     "min_dynamic_events": 1,
-    "forecast_horizon_ratio": 0.25,
-    "allow_synthetic_fallback": false
+    "forecast_horizon_ratio": 0.25
   },
   "training": {
     "seed": 42,

@@ -20,8 +20,9 @@ diagnostics come first because they decide whether the rest is worth reading:
                          they fail in different ways.
 
 Then the world-model invariants. These are checked against a specific known
-failure: `run_smoke_e2e` zero-inits all of `world_dynamics`, which makes the
-dt=0 identity pass perfectly while the model predicts no change at ANY horizon.
+failure: a zero-initialised `world_dynamics` makes the dt=0 identity pass
+perfectly while the model predicts no change at ANY horizon. (The smoke path that
+shipped this way has since been removed, but an untrained checkpoint does the same.)
 `identity_at_zero` therefore reports movement at a non-zero horizon alongside the
 identity residual, so a zeroed dynamics field is visible rather than flattering.
 """

@@ -37,8 +37,7 @@
     "student_p_split": 0.25,
     "student_p_ntv3": 0.15,
     "teacher_p_split": 0.05,
-    "teacher_p_ntv3": 0.0,
-    "allow_synthetic_fallback": false
+    "teacher_p_ntv3": 0.0
   },
   "training": {
     "seed": 42,

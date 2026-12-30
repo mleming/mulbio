@@ -7,7 +7,6 @@
       "gen"
     ],
     "min_dynamic_events": 0,
-    "allow_synthetic_fallback": true,
     "dataset": "1000_genomes"
   },
   "training": {
@@ -31,5 +30,6 @@
   },
   "mlflow": {
     "enabled": true
-  }
+  },
+  "_note_real_data_required": "This config used to set allow_synthetic_fallback: true, which fabricated tensors when no data was present. That option is gone: the run now fails with a message naming the directory it looked in. The config is otherwise unchanged and still works as a small real-data run."
 }
