@@ -75,6 +75,8 @@ from mulbio.data.utils import (  # noqa: E402
     verify_age_prefix_consistency,
     verify_text_tokenizer_consistency,
 )
+from mulbio.config_schema import validate_trainer_config  # noqa: E402
+from mulbio.data.discovery import is_auto, resolve_datasets  # noqa: E402
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
@@ -316,6 +318,18 @@ def _resolve_tier3_dataset_name(data_cfg: dict[str, Any]) -> str | list[str] | N
         raw = data_cfg.get(key)
         if raw is None:
             continue
+        if is_auto(raw):
+            # Read the cohorts off disk rather than from a list that goes stale as
+            # soon as one is tensorized or removed. Raises instead of resolving to
+            # nothing, which would train on an empty set and still report a loss.
+            resolved_auto = resolve_datasets(
+                data_cfg.get("modalities") or [], data_cfg.get("tier_root")
+            )
+            print(
+                f"[DATA] dataset=auto resolved to {len(resolved_auto)} cohort(s) for "
+                f"{data_cfg.get('modalities')}: {resolved_auto}"
+            )
+            return resolved_auto[0] if len(resolved_auto) == 1 else resolved_auto
         try:
             cohorts = [c for c in _tr_parse_dataset_list(raw) if str(c).strip()]
         except (TypeError, ValueError):
@@ -867,7 +881,13 @@ def forward_modality_batch(
             "('input_ids'), ('values', 'obs_mask'), or ('code_ids', 'values', 'timestamps')."
         )
 
-    return model.forward_jepa(codes, vals, times, forecast_horizon_ratio=mask_ratio)  # type: ignore[operator]
+    # `_MISPLACED_CONFIG_KEYS` documents data.forecast_horizon_ratio as this value's
+    # canonical home, but nothing read it: the EHR forecast horizon was always
+    # training.mask_ratio. Three shipped configs set it believing otherwise, and the
+    # bug stayed invisible only because they set both to the same number. Falls back
+    # to mask_ratio when unset, so behaviour is unchanged for configs that omit it.
+    horizon = float(data_cfg.get("forecast_horizon_ratio", mask_ratio))
+    return model.forward_jepa(codes, vals, times, forecast_horizon_ratio=horizon)  # type: ignore[operator]
 
 
 @torch.no_grad()
@@ -942,6 +962,9 @@ def train_from_config(config_path: Path) -> Path:
         raise FileNotFoundError(f"Config file not found: {config_path}")
 
     cfg: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
+    # Before anything else: a key the trainer will never read is silently dropped
+    # otherwise, and the run proceeds on defaults while the file reads as a full spec.
+    validate_trainer_config(cfg, source=str(config_path))
     experiment_name = str(cfg.get("experiment_name") or config_path.stem)
 
     model_cfg: dict[str, Any] = cfg.get("model", {})
