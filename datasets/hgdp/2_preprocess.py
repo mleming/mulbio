@@ -59,16 +59,22 @@ REGION_ALIASES: dict[str, str] = {
 def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
     candidates = [
         raw_dir / "hgdp_wgs.20190516.metadata.txt",
-        *sorted(raw_dir.glob("*metadata*.txt")),
-        *sorted(raw_dir.glob("*metadata*.tsv")),
-        *sorted(raw_dir.glob("*sample_info*.tsv")),
+        *sorted(raw_dir.glob("*metadata*.txt*")),
+        *sorted(raw_dir.glob("*metadata*.tsv*")),
+        *sorted(raw_dir.glob("*sample_meta*.tsv*")),
+        *sorted(raw_dir.glob("*sample_info*.tsv*")),
         *sorted(raw_dir.glob("*.panel")),
     ]
-    meta_path = next((p for p in candidates if p.is_file()), None)
+    meta_path = next((p for p in candidates if p.is_file() and not p.name.endswith(".tbi")), None)
     if meta_path is None:
         return {}
 
-    raw_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+    if meta_path.name.lower().endswith((".gz", ".bgz")):
+        with gzip.open(meta_path, "rt", encoding="utf-8", errors="ignore") as gz:
+            raw_text = gz.read()
+    else:
+        raw_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+
     lines = [ln for ln in raw_text.splitlines() if ln.strip() and not ln.lstrip().startswith("##")]
     if not lines:
         return {}
@@ -88,6 +94,19 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         if not sid:
             continue
 
+        # Unpack nested JSON columns when using gnomAD v3.1.2 `hgdp_1kg_subset_sample_meta.tsv.gz`
+        for json_col in ("hgdp_tgp_meta", "project_meta", "sex_imputation"):
+            raw_j = norm.get(json_col)
+            if raw_j and raw_j.startswith("{"):
+                try:
+                    parsed_j = json.loads(raw_j)
+                    if isinstance(parsed_j, dict):
+                        for jk, jv in parsed_j.items():
+                            if jv is not None and str(jk).lower() not in norm:
+                                norm[str(jk).lower()] = str(jv).strip()
+                except Exception:
+                    pass
+
         cov: dict[str, Any] = {}
         proj = norm.get("project") or norm.get("source") or norm.get("library_type") or ""
         if proj:
@@ -97,13 +116,19 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         if pop:
             cov["population"] = pop
 
-        reg_raw = (norm.get("region") or norm.get("super_pop") or norm.get("continental_region") or "").upper()
+        reg_raw = (
+            norm.get("region")
+            or norm.get("genetic_region")
+            or norm.get("super_pop")
+            or norm.get("continental_region")
+            or ""
+        ).upper()
         reg_key = reg_raw.replace(" ", "_").replace("-", "_").replace("/", "_")
         if reg_raw:
             cov["region"] = REGION_ALIASES.get(reg_key, reg_raw)
             cov["region_raw"] = reg_raw
 
-        sex_raw = (norm.get("sex") or norm.get("gender") or "").upper()
+        sex_raw = (norm.get("sex") or norm.get("gender") or norm.get("sex_karyotype") or "").upper()
         if sex_raw in ("M", "MALE", "1", "XY"):
             cov["sex"] = "M"
         elif sex_raw in ("F", "FEMALE", "2", "XX"):
@@ -120,7 +145,6 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         by_sample[normalize_subject_id(sid, DATASET_NAME)] = cov
 
     return by_sample
-
 
 def is_hgdp_sample_id(sid: str, meta_by_sid: dict[str, dict[str, Any]]) -> bool:
     cov = meta_by_sid.get(sid) or {}
