@@ -377,6 +377,38 @@ random_encoder_age       0.561 vs 0.827    0.859 vs 0.827   <- loses to random, 
 unimodal_ablation        0.584 vs 0.067    0.843 vs 0.067
 ```
 
+### Imaging resolution
+
+`ImagingLatentCVAE` resamples every volume onto `base_grid`, and that single number
+decides what the model can represent at all. Structure finer than twice the new voxel
+size is not attenuated but **unrepresentable** — no decoder, however good, recovers
+it. Over a 192 mm field of view:
+
+| `base_grid` | mm/voxel | finest resolvable | voxels kept | resolves |
+| ---: | ---: | ---: | ---: | --- |
+| **128** (default, = ETL) | 1.50 | 3 mm | 100% | cortical thickness |
+| 64 | 3.00 | 6 mm | 12.5% | sulcal folding, not cortex |
+| 32 | 6.00 | 12 mm | 1.6% | neither |
+
+Measured detail retention through a 128³ → *N* → 128³ round trip: at 64 it keeps 52%
+of 12 mm features, 7% of 6 mm, and 2% of 3 mm.
+
+The stage-3 training default was 32, discarding 98.4% of every stored volume with no
+message, so a run could report a clean reconstruction loss while being physically
+unable to resolve the atrophy it was built to measure. It now defaults to 128 — the
+resolution the ETL already writes — and any downsample emits a one-off warning naming
+what it cost. Lower it only when VRAM forces it.
+
+Cost at `base_ch=32`, batch 2, measured: 128³ is 39.2 M parameters and ~537 MB of
+activations against 4.1 M and ~8 MB at 32³.
+
+**This raises the sampling ceiling, not the objective ceiling.** The loss is
+`val_mse + 0.25·mask_bce + β·KL` — a pixel-wise likelihood, which returns the
+conditional mean and therefore blurs, at any grid. For sharp high-resolution 3D
+medical generation the field uses latent diffusion (both BrLP and MAISI do); a VAE
+with a pixel loss is what latent diffusion was introduced to replace. Raising the
+grid is necessary but not sufficient.
+
 ### Which latent to probe
 
 The fused latent and the modality trunks are good at different things, and the

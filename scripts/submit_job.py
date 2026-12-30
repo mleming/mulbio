@@ -2548,7 +2548,19 @@ def run_stage3_only(argv: list[str]) -> int:
     parser.add_argument("--head-ckpts", nargs="*", default=[], help="Optional explicit <head>=<path> overrides.")
     parser.add_argument("--cohorts", nargs="*", default=None, help="Optional subset of cohorts under datasets/.")
     parser.add_argument("--max-subjects-per-cohort", type=int, default=0, help="0 = load all Tier-3 subjects.")
-    parser.add_argument("--base-grid", type=int, default=32, help="3D spatial resolution for `im` CVAE decoder.")
+    parser.add_argument(
+        "--base-grid",
+        type=int,
+        default=128,
+        help=(
+            "3D spatial resolution for the `im` CVAE decoder. Defaults to 128, the "
+            "resolution the ETL stores, so no detail is discarded unless asked for. "
+            "Over a 192 mm field of view: 128 -> 1.5 mm/voxel (3 mm Nyquist, resolves "
+            "cortex), 64 -> 3 mm (6 mm, loses cortical thickness), 32 -> 6 mm (12 mm, "
+            "loses sulcal folding too, keeping 1.6%% of voxels). Lower it only when "
+            "VRAM forces it; the decoder cannot recover what the grid cannot represent."
+        ),
+    )
     parser.add_argument("--gen-seq-len", type=int, default=256, help="Genomic sequence window reconstructed by `gen` decoder.")
     parser.add_argument("--ehr-seq-len", type=int, default=64, help="Event/token window reconstructed by `ehr_*` decoders.")
     parser.add_argument("--out-dir", type=Path, default=Path("checkpoints/decoders_stage3"))
@@ -2729,6 +2741,14 @@ def run_stage3_only(argv: list[str]) -> int:
 
     # 4. Build one generative decoder per active input modality (front -> back symmetry)
     base_grid = int(args.base_grid)
+    # Say what this resolution can and cannot resolve, before spending a GPU on it.
+    _fov_mm = 192.0
+    print(
+        f"[STAGE 3] base_grid={base_grid}: {_fov_mm / base_grid:.2f} mm/voxel over a "
+        f"{_fov_mm:.0f} mm field of view, so structure finer than "
+        f"{2 * _fov_mm / base_grid:.1f} mm cannot be represented "
+        f"({base_grid ** 3 / 128 ** 3:.1%} of the voxels the ETL stores)."
+    )
     gen_seq_len = int(args.gen_seq_len)
     ehr_seq_len = int(args.ehr_seq_len)
 

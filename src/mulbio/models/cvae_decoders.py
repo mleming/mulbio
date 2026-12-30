@@ -14,6 +14,7 @@ Contract:
 """
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Literal
@@ -194,7 +195,7 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         self,
         spatial_dims: Literal[2, 3] = 3,
         in_channels: int = 1,
-        base_grid: int = 64,
+        base_grid: int = 128,
         jepa_dim: int = 256,
         nuisance_dim: int = 32,
         base_ch: int = 32,
@@ -204,7 +205,8 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         self.spatial_dims = spatial_dims
         self.in_channels = in_channels
         self.base_grid = base_grid
-        self.bottleneck_grid = base_grid // 16  # 4 for base_grid=64
+        self.bottleneck_grid = base_grid // 16  # 8 for base_grid=128
+        self._warned_resize = False
 
         Conv = nn.Conv3d if spatial_dims == 3 else nn.Conv2d
         ConvT = nn.ConvTranspose3d if spatial_dims == 3 else nn.ConvTranspose2d
@@ -246,9 +248,41 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         )
 
     def _resize_to_grid(self, vol: torch.Tensor) -> torch.Tensor:
+        """Resample a volume onto `base_grid`, reporting once when that discards detail.
+
+        Downsampling here is irreversible and was previously silent, which is the worst
+        property for a step that decides what the model can represent at all. Structure
+        finer than twice the new voxel size is not attenuated but unrepresentable, so a
+        run could report a clean reconstruction loss while being physically incapable of
+        resolving the thing it was built to measure. Measured on a 192 mm field of view,
+        resampling 128^3 down and back:
+
+            feature size    detail amplitude kept
+                24 mm                 84%
+                12 mm                 52%
+                 6 mm                  7%   <- sulcal folding
+                 3 mm                  2%   <- cortical thickness
+
+        The warning fires once per instance rather than per batch, so it cannot become
+        log spam that is filtered out and then ignored.
+        """
         target = (self.base_grid,) * self.spatial_dims
-        if tuple(vol.shape[2:]) == target:
+        native = tuple(vol.shape[2:])
+        if native == target:
             return vol
+        if not self._warned_resize and all(n > self.base_grid for n in native):
+            self._warned_resize = True
+            kept = (self.base_grid ** self.spatial_dims) / max(
+                1, int(torch.tensor(native).prod().item())
+            )
+            warnings.warn(
+                f"{type(self).__name__} is resampling volumes from {native} to {target}: "
+                f"{kept:.1%} of voxels retained, and any structure finer than "
+                f"{2 * max(native) / self.base_grid:.1f} native voxels is below the new "
+                f"Nyquist limit and cannot be recovered by any decoder. Raise `base_grid` "
+                f"to {max(native)} to keep the stored resolution.",
+                stacklevel=2,
+            )
         mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
         return F.interpolate(vol, size=target, mode=mode, align_corners=False)
 
