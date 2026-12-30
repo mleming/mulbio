@@ -27,7 +27,6 @@ from contextlib import nullcontext
 import curses
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import difflib
 import json
 import os
 from pathlib import Path
@@ -526,20 +525,19 @@ KNOWN_JEPA_HEADS: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 CHECKPOINT_SUFFIXES: tuple[str, ...] = (".pt", ".safetensors")
 
 
+def _ensure_src_path() -> None:
+    """Put `src/` on `sys.path`; the stage functions rely on this too."""
+    for _p in (REPO_ROOT / "src", REPO_ROOT):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+
+
 def load_checkpoint_any(path: Path) -> Any:
-    """Load a checkpoint written as either `.pt` or `.safetensors`.
+    """See `mulbio.eval.real_data.load_checkpoint_any`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import load_checkpoint_any as _impl
 
-    `trainer.py` writes `.safetensors` whenever the package is installed, which it always
-    is (it is a hard dependency), so a `.pt`-only loader never sees Stage-1 output.
-    """
-    import torch
-
-    if path.suffix == ".safetensors":
-        from safetensors.torch import load_file
-
-        return load_file(str(path))
-    return torch.load(path, map_location="cpu", weights_only=False)
-
+    return _impl(path)
 
 def _iter_checkpoints(root: Path):
     for suffix in CHECKPOINT_SUFFIXES:
@@ -1592,358 +1590,82 @@ def build_fusion_or_cvae_workflow(kind: str) -> tuple[str, str, str] | None:
 
 
 def _extract_head_state_dict(obj: Any, head: str) -> dict[str, Any] | None:
-    """Extract a JEPA head state_dict from standalone trainer/smoke .pt files or mulbio_unified.pt."""
-    if not isinstance(obj, dict):
-        return None
-    if "jepa_encoders" in obj and isinstance(obj["jepa_encoders"], dict):
-        if head in obj["jepa_encoders"] and isinstance(obj["jepa_encoders"][head], dict):
-            return obj["jepa_encoders"][head]
-    for key in ("model_state_dict", "state_dict", "encoder", "model"):
-        if key in obj and isinstance(obj[key], dict):
-            return obj[key]
-    if obj and all(hasattr(v, "shape") for v in obj.values()):
-        return obj
-    return None
+    """See `mulbio.eval.real_data.extract_head_state_dict`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import extract_head_state_dict as _impl
 
+    return _impl(obj, head)
 
 def _infer_jepa_arch_from_state_dict(sd: dict[str, Any], head: str, fallback_dim: int = 64) -> dict[str, int]:
-    """Infer embed_dim, depth, patch_size, and vocab_size directly from saved checkpoint tensors."""
-    embed_dim = fallback_dim
-    for k, v in sd.items():
-        if not hasattr(v, "shape"):
-            continue
-        if k.endswith(("norm.weight", "encoder_norm.weight", "trunk_norm.weight")) and v.ndim == 1:
-            embed_dim = int(v.shape[0])
-            break
-        if "in_proj_weight" in k and v.ndim == 2:
-            embed_dim = int(v.shape[1])
-            break
+    """See `mulbio.eval.real_data.infer_jepa_arch_from_state_dict`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import infer_jepa_arch_from_state_dict as _impl
 
-    layer_indices: set[int] = set()
-    for k in sd.keys():
-        m = re.search(r"(?:layers|blocks)\.(\d+)\.", k)
-        if m and "predictor" not in k:
-            layer_indices.add(int(m.group(1)))
-    depth = (max(layer_indices) + 1) if layer_indices else 2
-
-    pred_indices: set[int] = set()
-    for k in sd.keys():
-        m = re.search(r"predictor.*?(?:layers|blocks)\.(\d+)\.", k)
-        if m:
-            pred_indices.add(int(m.group(1)))
-    predictor_depth = (max(pred_indices) + 1) if pred_indices else 1
-
-    patch_size = 8
-    in_channels = 1
-    for k, v in sd.items():
-        if not hasattr(v, "shape"):
-            continue
-        if "patch_embed" in k and k.endswith("weight"):
-            if v.ndim == 2:
-                patch_vol = int(v.shape[1])
-                p_est = round(patch_vol ** (1.0 / 3.0))
-                if p_est ** 3 == patch_vol:
-                    patch_size = p_est
-            elif v.ndim == 5:
-                in_channels = int(v.shape[1])
-                patch_size = int(v.shape[2])
-
-    vocab_size = 512
-    for k, v in sd.items():
-        if not hasattr(v, "shape") or v.ndim != 2:
-            continue
-        if any(tok in k for tok in ("token_embed", "concept_embed", "vocab_embed", "code_embed", "base_token")):
-            vocab_size = int(v.shape[0])
-            break
-
-    num_heads = 8 if (embed_dim >= 128 and embed_dim % 8 == 0) else (4 if embed_dim % 4 == 0 else 1)
-    return {
-        "embed_dim": embed_dim,
-        "depth": depth,
-        "predictor_depth": predictor_depth,
-        "patch_size": patch_size,
-        "in_channels": in_channels,
-        "vocab_size": vocab_size,
-        "num_heads": num_heads,
-    }
-
+    return _impl(sd, head, fallback_dim=fallback_dim)
 
 def _load_state_dict_lenient(module: Any, state_dict: dict[str, Any], label: str) -> None:
-    missing, unexpected = module.load_state_dict(state_dict, strict=False)
-    print(f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})")
+    """See `mulbio.eval.real_data.load_state_dict_lenient`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import load_state_dict_lenient as _impl
 
+    _impl(module, state_dict, label)
 
 def _index_tier3_subjects(
     data_dir: Path,
     cohorts: Sequence[str] | None = None,
     max_subjects_per_cohort: int = 0,
 ) -> list[dict[str, Any]]:
-    """
-    Scan `datasets/<cohort>/3_tensor/<subject_id>/` and index real `.pt` files per subject:
-      - im:      `<subject>/im/**/*.pt` (sorted longitudinally by filename / days_from_t0)
-      - gen:     `<subject>/gen/**/*.pt`
-      - ehr_tab: `<subject>/ehr_tab/**/*.pt` or `<subject>/ehr/*tab*.pt`
-      - ehr_txt: `<subject>/ehr_txt/**/*.pt` or `<subject>/ehr/*txt*.pt`
-    """
-    records: list[dict[str, Any]] = []
-    if not data_dir.is_dir():
-        return records
+    """See `mulbio.eval.real_data.index_tier3_subjects`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import index_tier3_subjects as _impl
 
-    allow = set(cohorts) if cohorts else None
-    for c_dir in sorted(data_dir.iterdir()):
-        if not c_dir.is_dir() or c_dir.name.startswith((".", "_", "__")):
-            continue
-        if allow is not None and c_dir.name not in allow:
-            continue
-        t3 = c_dir / "3_tensor"
-        if not t3.is_dir():
-            continue
-
-        subj_count = 0
-        for s_dir in sorted(t3.iterdir()):
-            if not s_dir.is_dir() or s_dir.name.startswith("."):
-                continue
-
-            files_by_mod: dict[str, list[Path]] = {"im": [], "gen": [], "ehr_tab": [], "ehr_txt": []}
-            if (s_dir / "im").is_dir():
-                files_by_mod["im"] = sorted((s_dir / "im").rglob("*.pt"))
-            if (s_dir / "gen").is_dir():
-                files_by_mod["gen"] = sorted((s_dir / "gen").rglob("*.pt"))
-            if (s_dir / "ehr_tab").is_dir():
-                files_by_mod["ehr_tab"] = sorted((s_dir / "ehr_tab").rglob("*.pt"))
-            if (s_dir / "ehr_txt").is_dir():
-                files_by_mod["ehr_txt"] = sorted((s_dir / "ehr_txt").rglob("*.pt"))
-            if (s_dir / "ehr").is_dir():
-                for p in sorted((s_dir / "ehr").rglob("*.pt")):
-                    if "txt" in p.name.lower() or "note" in p.name.lower():
-                        files_by_mod["ehr_txt"].append(p)
-                    else:
-                        files_by_mod["ehr_tab"].append(p)
-
-            # Fallback if flat .pt files sit directly inside subject folder
-            if not any(files_by_mod.values()):
-                for p in sorted(s_dir.glob("*.pt")):
-                    low = p.name.lower()
-                    if "gen" in low:
-                        files_by_mod["gen"].append(p)
-                    elif "txt" in low or "note" in low:
-                        files_by_mod["ehr_txt"].append(p)
-                    elif "ehr" in low or "tab" in low:
-                        files_by_mod["ehr_tab"].append(p)
-                    else:
-                        files_by_mod["im"].append(p)
-
-            files_by_mod = {k: v for k, v in files_by_mod.items() if v}
-            if not files_by_mod:
-                continue
-
-            records.append(
-                {
-                    "cohort": c_dir.name,
-                    "subject_id": f"{c_dir.name}/{s_dir.name}",
-                    "files": files_by_mod,
-                }
-            )
-            subj_count += 1
-            if max_subjects_per_cohort > 0 and subj_count >= max_subjects_per_cohort:
-                break
-
-    return records
-
+    return _impl(data_dir, cohorts=cohorts, max_subjects_per_cohort=max_subjects_per_cohort)
 
 def _extract_days_from_t0(payload: Any, fallback_path: Path | None = None) -> float:
-    if isinstance(payload, dict) and "days_from_t0" in payload:
-        val = payload["days_from_t0"]
-        try:
-            return float(val.item() if hasattr(val, "item") else val)
-        except Exception:
-            pass
-    if fallback_path is not None:
-        m = re.search(r"_d([+-]\d+)_", fallback_path.name)
-        if m:
-            try:
-                return float(int(m.group(1)))
-            except ValueError:
-                pass
-    return 0.0
+    """See `mulbio.eval.real_data.extract_days_from_t0`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import extract_days_from_t0 as _impl
 
+    return _impl(payload, fallback_path)
 
 def _encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
-    import torch
-    import torch.nn.functional as F
+    """See `mulbio.eval.real_data.encode_im_payload`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import encode_im_payload as _impl
 
-    vol = payload["volume"] if (isinstance(payload, dict) and "volume" in payload) else payload
-    v = vol.float()
-    if v.ndim == 3:
-        v = v.unsqueeze(0).unsqueeze(0)
-    elif v.ndim == 4:
-        v = v.unsqueeze(0)
-    if v.shape[-1] != grid_size or v.shape[-2] != grid_size or v.shape[-3] != grid_size:
-        v = F.interpolate(v, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False)
-    v = v.to(device)
-    # Patchify (1, C, G, G, G) -> (1, N_patches, C * P^3)
-    p = patch_size
-    patches = v.unfold(2, p, p).unfold(3, p, p).unfold(4, p, p)
-    num_p = (grid_size // p) ** 3
-    patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(1, num_p, -1)
-    out = enc_im.forward_jepa(patches, mask_ratio=0.0)
-    return out.pooled_embedding.squeeze(0), v.squeeze(0)
-
+    return _impl(enc_im, payload, patch_size, grid_size, device)
 
 def _encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
-    import torch
+    """See `mulbio.eval.real_data.encode_gen_payload`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import encode_gen_payload as _impl
 
-    if isinstance(payload, dict):
-        if "positions" in payload and "dosages" in payload:
-            pos = payload["positions"].long()
-            dos = payload["dosages"].float()
-        elif "common_positions" in payload and "common_dosages" in payload:
-            pos = payload["common_positions"].long()
-            dos = payload["common_dosages"].float()
-        else:
-            raise KeyError(f"Unrecognized genomic tensor keys: {list(payload.keys())}")
-    else:
-        raise TypeError("Expected dict payload for genomic static_gen.pt")
-
-    pos = pos.view(-1)[:seq_len]
-    dos = dos.view(-1)[:seq_len]
-    if pos.numel() < seq_len:
-        pad_n = seq_len - pos.numel()
-        last_pos = int(pos[-1].item()) if pos.numel() > 0 else 0
-        pos = torch.cat([pos, last_pos + torch.arange(1, pad_n + 1, dtype=torch.long)])
-        dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
-
-    out = enc_gen.forward_jepa(pos.unsqueeze(0).to(device), dos.unsqueeze(0).to(device), mask_ratio=0.0)
-    return out.pooled_embedding.squeeze(0)
-
+    return _impl(enc_gen, payload, seq_len, device)
 
 def _encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
-    import torch
+    """See `mulbio.eval.real_data.encode_ehr_payload`."""
+    _ensure_src_path()
+    from mulbio.eval.real_data import encode_ehr_payload as _impl
 
-    codes = None
-    vals = None
-    times = None
-    if isinstance(payload, dict):
-        for ck in ("codes", "concept_ids", "token_ids", "input_ids", "tokens"):
-            if ck in payload and hasattr(payload[ck], "shape"):
-                codes = payload[ck].long().view(-1)
-                break
-        for vk in ("values", "numeric_values", "vals", "weights"):
-            if vk in payload and hasattr(payload[vk], "shape"):
-                vals = payload[vk].float().view(-1)
-                break
-        for tk in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
-            if tk in payload and hasattr(payload[tk], "shape") and payload[tk].ndim >= 1:
-                times = payload[tk].float().view(-1)
-                break
-    elif hasattr(payload, "shape"):
-        codes = payload.long().view(-1)
-
-    if codes is None or codes.numel() == 0:
-        raise KeyError("No valid EHR token/code tensor found in payload")
-
-    n = min(seq_len, int(codes.numel()))
-    codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
-    vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n, dtype=torch.float32)
-    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
-
-    if n < seq_len:
-        pad = seq_len - n
-        codes = torch.cat([codes, torch.zeros(pad, dtype=torch.long)])
-        vals = torch.cat([vals, torch.zeros(pad, dtype=torch.float32)])
-        last_t = float(times[-1].item()) if n > 0 else 0.0
-        times = torch.cat([times, torch.full((pad,), last_t, dtype=torch.float32)])
-
-    out = enc_ehr.forward_jepa(
-        codes.unsqueeze(0).to(device),
-        vals.unsqueeze(0).to(device),
-        times.unsqueeze(0).to(device),
-        forecast_horizon_ratio=0.25,
-    )
-    return out.pooled_embedding.squeeze(0)
-
+    return _impl(enc_ehr, payload, vocab_size, seq_len, device)
 
 def _apply_stage_config(
     parser: argparse.ArgumentParser, argv: list[str], *, stage: str
 ) -> list[str]:
-    """Fold a `--config FILE` into `parser`'s defaults; return argv without it.
+    """Thin wrapper over `mulbio.stage_config.apply_stage_config`.
 
-    Stages 2 and 3 are argument-driven, so a JSON file sitting beside them is read
-    by nothing unless something does this. Keys are checked against the parser's own
-    destinations rather than a hand-kept list, so a config cannot name a knob the
-    stage does not have: a config that looks applied but is not is the whole failure
-    this guards. Keys beginning with `_` are notes, as in the trainer configs.
-
-    Explicit command-line flags still win, because they are parsed after these
-    defaults are set.
+    The import is deferred and the path set up here because this script only puts
+    `src/` on `sys.path` inside the stage functions, which run after this does.
     """
-    if "--config" not in argv:
-        return list(argv)
-    idx = argv.index("--config")
-    if idx + 1 >= len(argv):
-        raise SystemExit(f"stage {stage}: --config needs a path.")
-    path = Path(argv[idx + 1])
-    rest = argv[:idx] + argv[idx + 2 :]
-    if not path.is_file():
-        raise SystemExit(f"stage {stage}: --config file not found: {path}")
+    for _p in (REPO_ROOT / "src", REPO_ROOT):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+    from mulbio.stage_config import StageConfigError, apply_stage_config
+
     try:
-        cfg = json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        raise SystemExit(f"stage {stage}: --config {path} is not valid JSON: {exc}") from None
-    if not isinstance(cfg, dict):
-        raise SystemExit(f"stage {stage}: --config {path} must hold a JSON object.")
-
-    # The parser is the single source of truth for what this stage accepts; `_actions`
-    # is argparse's own list of them, so this cannot drift from the flags above.
-    actions = {a.dest: a for a in parser._actions if a.dest not in {"help", "config"}}
-    supplied: dict[str, Any] = {}
-    problems: list[str] = []
-    for key, value in cfg.items():
-        if key.startswith("_"):
-            continue
-        if key not in actions:
-            close = difflib.get_close_matches(key, sorted(actions), n=2, cutoff=0.6)
-            hint = f" (did you mean {' or '.join(repr(c) for c in close)}?)" if close else ""
-            problems.append(f"{key!r}: stage {stage} has no such argument{hint}")
-            continue
-        supplied[key] = value
-    if problems:
-        raise SystemExit(
-            f"stage {stage}: {len(problems)} unusable key(s) in {path}. They would be "
-            "ignored in silence and the run would use defaults:\n  - "
-            + "\n  - ".join(problems)
-            + "\nPrefix a key with '_' to keep it as a note."
-        )
-
-    # `head_ckpts` is a list of "head=path" strings on the command line; a mapping is
-    # the natural JSON shape, so accept both.
-    head = supplied.get("head_ckpts")
-    if isinstance(head, dict):
-        supplied["head_ckpts"] = [f"{k}={v}" for k, v in head.items()]
-
-    # argparse applies `type` only to strings it parsed itself, so values arriving
-    # through set_defaults would stay as JSON wrote them -- `out_dir` would be a str
-    # where the stage expects a Path.
-    for dest, action in actions.items():
-        if dest not in supplied or action.type is None:
-            continue
-        raw = supplied[dest]
-        try:
-            supplied[dest] = (
-                [action.type(v) for v in raw] if isinstance(raw, list) else action.type(raw)
-            )
-        except (TypeError, ValueError):
-            raise SystemExit(
-                f"stage {stage}: --config {path}: {dest!r} is {raw!r}, which is not a "
-                f"valid {getattr(action.type, '__name__', action.type)}."
-            ) from None
-        # A config that supplies a required argument satisfies it.
-        action.required = False
-
-    for dest in supplied:
-        actions[dest].required = False
-    parser.set_defaults(**supplied)
-    return rest
+        return apply_stage_config(parser, argv, stage=stage)
+    except StageConfigError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def run_stage2_only(argv: list[str]) -> int:

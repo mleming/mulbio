@@ -1,0 +1,472 @@
+"""Load real Tier-3 subjects and real trained trunks, for evaluation as well as training.
+
+Stage 2 already did all of this -- indexed `datasets/<cohort>/3_tensor`, inferred each
+trunk's architecture from its checkpoint and loaded the weights -- but it did it inside
+`scripts/submit_job.py`, where nothing else could reach it. The page builder therefore
+had no way to evaluate a trained model and trained its own small one instead, which is
+why published figures described a smoke run rather than the pipeline.
+
+Nothing here imports torch at module scope. `submit_job.py` is a job submitter that runs
+on hosts without the training stack, and `build_pages_assets.py --validate-only` is the
+gate the Pages deploy job runs with no render stack installed; a module-level `import
+torch` would break both.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "MODALITIES",
+    "encode_ehr_payload",
+    "encode_gen_payload",
+    "encode_im_payload",
+    "extract_days_from_t0",
+    "extract_head_state_dict",
+    "index_tier3_subjects",
+    "infer_jepa_arch_from_state_dict",
+    "load_checkpoint_any",
+    "load_stage2",
+    "load_state_dict_lenient",
+    "load_trunks",
+]
+
+MODALITIES: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
+
+
+def load_checkpoint_any(path: Path) -> Any:
+    """Load a checkpoint written as either `.pt` or `.safetensors`.
+
+    `trainer.py` writes `.safetensors` whenever the package is installed, which it always
+    is (it is a hard dependency), so a `.pt`-only loader never sees Stage-1 output.
+    """
+    import torch
+
+    if path.suffix == ".safetensors":
+        from safetensors.torch import load_file
+
+        return load_file(str(path))
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def extract_head_state_dict(obj: Any, head: str) -> dict[str, Any] | None:
+    """Pull a JEPA head state_dict out of a trainer/smoke `.pt` or a unified checkpoint."""
+    if not isinstance(obj, dict):
+        return None
+    if "jepa_encoders" in obj and isinstance(obj["jepa_encoders"], dict):
+        if head in obj["jepa_encoders"] and isinstance(obj["jepa_encoders"][head], dict):
+            return obj["jepa_encoders"][head]
+    for key in ("model_state_dict", "state_dict", "encoder", "model"):
+        if key in obj and isinstance(obj[key], dict):
+            return obj[key]
+    if obj and all(hasattr(v, "shape") for v in obj.values()):
+        return obj
+    return None
+
+
+def infer_jepa_arch_from_state_dict(
+    sd: dict[str, Any], head: str, fallback_dim: int = 64
+) -> dict[str, int]:
+    """Infer embed_dim, depth, patch_size and vocab_size from the saved tensors."""
+    embed_dim = fallback_dim
+    for k, v in sd.items():
+        if not hasattr(v, "shape"):
+            continue
+        if k.endswith(("norm.weight", "encoder_norm.weight", "trunk_norm.weight")) and v.ndim == 1:
+            embed_dim = int(v.shape[0])
+            break
+        if "in_proj_weight" in k and v.ndim == 2:
+            embed_dim = int(v.shape[1])
+            break
+
+    layer_indices: set[int] = set()
+    for k in sd:
+        m = re.search(r"(?:layers|blocks)\.(\d+)\.", k)
+        if m and "predictor" not in k:
+            layer_indices.add(int(m.group(1)))
+    depth = (max(layer_indices) + 1) if layer_indices else 2
+
+    pred_indices: set[int] = set()
+    for k in sd:
+        m = re.search(r"predictor.*?(?:layers|blocks)\.(\d+)\.", k)
+        if m:
+            pred_indices.add(int(m.group(1)))
+    predictor_depth = (max(pred_indices) + 1) if pred_indices else 1
+
+    patch_size = 8
+    in_channels = 1
+    for k, v in sd.items():
+        if not hasattr(v, "shape"):
+            continue
+        if "patch_embed" in k and k.endswith("weight"):
+            if v.ndim == 2:
+                patch_vol = int(v.shape[1])
+                p_est = round(patch_vol ** (1.0 / 3.0))
+                if p_est**3 == patch_vol:
+                    patch_size = p_est
+            elif v.ndim == 5:
+                in_channels = int(v.shape[1])
+                patch_size = int(v.shape[2])
+
+    vocab_size = 512
+    for k, v in sd.items():
+        if not hasattr(v, "shape") or v.ndim != 2:
+            continue
+        if any(
+            tok in k
+            for tok in ("token_embed", "concept_embed", "vocab_embed", "code_embed", "base_token")
+        ):
+            vocab_size = int(v.shape[0])
+            break
+
+    num_heads = 8 if (embed_dim >= 128 and embed_dim % 8 == 0) else (4 if embed_dim % 4 == 0 else 1)
+    return {
+        "embed_dim": embed_dim,
+        "depth": depth,
+        "predictor_depth": predictor_depth,
+        "patch_size": patch_size,
+        "in_channels": in_channels,
+        "vocab_size": vocab_size,
+        "num_heads": num_heads,
+    }
+
+
+def load_state_dict_lenient(module: Any, state_dict: dict[str, Any], label: str) -> tuple[int, int]:
+    """Load weights, reporting what did not line up rather than failing on it."""
+    missing, unexpected = module.load_state_dict(state_dict, strict=False)
+    print(f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})")
+    return len(missing), len(unexpected)
+
+
+def index_tier3_subjects(
+    data_dir: Path,
+    cohorts: Sequence[str] | None = None,
+    max_subjects_per_cohort: int = 0,
+) -> list[dict[str, Any]]:
+    """Index the real `.pt` tensors under `datasets/<cohort>/3_tensor/<subject_id>/`.
+
+      - im:      `<subject>/im/**/*.pt` (sorted longitudinally by filename / days_from_t0)
+      - gen:     `<subject>/gen/**/*.pt`
+      - ehr_tab: `<subject>/ehr_tab/**/*.pt` or `<subject>/ehr/*tab*.pt`
+      - ehr_txt: `<subject>/ehr_txt/**/*.pt` or `<subject>/ehr/*txt*.pt`
+    """
+    records: list[dict[str, Any]] = []
+    if not data_dir.is_dir():
+        return records
+
+    allow = set(cohorts) if cohorts else None
+    for c_dir in sorted(data_dir.iterdir()):
+        if not c_dir.is_dir() or c_dir.name.startswith((".", "_", "__")):
+            continue
+        if allow is not None and c_dir.name not in allow:
+            continue
+        t3 = c_dir / "3_tensor"
+        if not t3.is_dir():
+            continue
+
+        subj_count = 0
+        for s_dir in sorted(t3.iterdir()):
+            if not s_dir.is_dir() or s_dir.name.startswith("."):
+                continue
+
+            files_by_mod: dict[str, list[Path]] = {m: [] for m in MODALITIES}
+            for mod in MODALITIES:
+                if (s_dir / mod).is_dir():
+                    files_by_mod[mod] = sorted((s_dir / mod).rglob("*.pt"))
+            if (s_dir / "ehr").is_dir():
+                for p in sorted((s_dir / "ehr").rglob("*.pt")):
+                    low = p.name.lower()
+                    key = "ehr_txt" if ("txt" in low or "note" in low) else "ehr_tab"
+                    files_by_mod[key].append(p)
+
+            # Fallback if flat .pt files sit directly inside the subject folder
+            if not any(files_by_mod.values()):
+                for p in sorted(s_dir.glob("*.pt")):
+                    low = p.name.lower()
+                    if "gen" in low:
+                        files_by_mod["gen"].append(p)
+                    elif "txt" in low or "note" in low:
+                        files_by_mod["ehr_txt"].append(p)
+                    elif "ehr" in low or "tab" in low:
+                        files_by_mod["ehr_tab"].append(p)
+                    else:
+                        files_by_mod["im"].append(p)
+
+            files_by_mod = {k: v for k, v in files_by_mod.items() if v}
+            if not files_by_mod:
+                continue
+
+            records.append(
+                {
+                    "cohort": c_dir.name,
+                    "subject_id": f"{c_dir.name}/{s_dir.name}",
+                    "files": files_by_mod,
+                }
+            )
+            subj_count += 1
+            if max_subjects_per_cohort > 0 and subj_count >= max_subjects_per_cohort:
+                break
+
+    return records
+
+
+def load_trunks(
+    head_ckpts: Mapping[str, Path] | Sequence[tuple[str, Path]],
+    *,
+    device: Any,
+    fallback_dim: int = 64,
+) -> tuple[dict[str, Any], dict[str, dict[str, int]]]:
+    """Build each trunk from its checkpoint, architecture inferred from the weights.
+
+    Returns `(encoders, specs)` with every encoder in eval mode and its parameters
+    frozen, which is what both fusion training and evaluation want. A checkpoint that
+    cannot be read raises rather than yielding a randomly initialised trunk: an
+    untrained encoder still produces latents, still trains, and still reports a loss,
+    so a quiet fallback here would be indistinguishable from success.
+    """
+    from mulbio.models.ehr_jepa import EHRJEPA
+    from mulbio.models.genomic_jepa import GenomicJEPA
+    from mulbio.models.imaging_jepa import ImagingJEPA
+
+    items = list(head_ckpts.items()) if isinstance(head_ckpts, Mapping) else list(head_ckpts)
+    encoders: dict[str, Any] = {}
+    specs: dict[str, dict[str, int]] = {}
+
+    for head, path in items:
+        path = Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"checkpoint for head {head!r} not found: {path}")
+        sd = extract_head_state_dict(load_checkpoint_any(path), head)
+        if sd is None:
+            raise ValueError(
+                f"no state_dict for head {head!r} inside {path}. Refusing to continue with "
+                "an untrained trunk, which would still produce latents and still report a loss."
+            )
+        arch = infer_jepa_arch_from_state_dict(sd, head, fallback_dim=fallback_dim)
+        if head == "im":
+            enc: Any = ImagingJEPA(
+                in_channels=arch["in_channels"],
+                patch_size=arch["patch_size"],
+                embed_dim=arch["embed_dim"],
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+            )
+        elif head == "gen":
+            # block_size and ntv3_dim are not recoverable from the weights; these match
+            # what stage 2 uses, so a checkpoint loads identically in both places.
+            enc = GenomicJEPA(
+                embed_dim=arch["embed_dim"],
+                block_size=16,
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+                predictor_depth=arch["predictor_depth"],
+                vocab_size=arch["vocab_size"],
+                ntv3_dim=16,
+            )
+        elif head in ("ehr_tab", "ehr_txt"):
+            enc = EHRJEPA(
+                vocab_size=arch["vocab_size"],
+                embed_dim=arch["embed_dim"],
+                num_heads=arch["num_heads"],
+                depth=arch["depth"],
+            )
+        else:
+            raise ValueError(f"unknown head {head!r}; expected one of {MODALITIES}")
+
+        enc = enc.to(device)
+        load_state_dict_lenient(
+            enc, sd, f"{head} (dim={arch['embed_dim']}, depth={arch['depth']}) <- {path}"
+        )
+        enc.eval()
+        for param in enc.parameters():
+            param.requires_grad_(False)
+        encoders[head] = enc
+        specs[head] = arch
+
+    return encoders, specs
+
+
+def extract_days_from_t0(payload: Any, fallback_path: Path | None = None) -> float:
+    if isinstance(payload, dict) and "days_from_t0" in payload:
+        val = payload["days_from_t0"]
+        try:
+            return float(val.item() if hasattr(val, "item") else val)
+        except Exception:
+            pass
+    if fallback_path is not None:
+        m = re.search(r"_d([+-]\d+)_", fallback_path.name)
+        if m:
+            try:
+                return float(int(m.group(1)))
+            except ValueError:
+                pass
+    return 0.0
+
+
+def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
+    import torch.nn.functional as F
+
+    vol = payload["volume"] if (isinstance(payload, dict) and "volume" in payload) else payload
+    v = vol.float()
+    if v.ndim == 3:
+        v = v.unsqueeze(0).unsqueeze(0)
+    elif v.ndim == 4:
+        v = v.unsqueeze(0)
+    if v.shape[-1] != grid_size or v.shape[-2] != grid_size or v.shape[-3] != grid_size:
+        v = F.interpolate(v, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False)
+    v = v.to(device)
+    # Patchify (1, C, G, G, G) -> (1, N_patches, C * P^3)
+    p = patch_size
+    patches = v.unfold(2, p, p).unfold(3, p, p).unfold(4, p, p)
+    num_p = (grid_size // p) ** 3
+    patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(1, num_p, -1)
+    out = enc_im.forward_jepa(patches, mask_ratio=0.0)
+    return out.pooled_embedding.squeeze(0), v.squeeze(0)
+
+
+def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
+    import torch
+
+    if isinstance(payload, dict):
+        if "positions" in payload and "dosages" in payload:
+            pos = payload["positions"].long()
+            dos = payload["dosages"].float()
+        elif "common_positions" in payload and "common_dosages" in payload:
+            pos = payload["common_positions"].long()
+            dos = payload["common_dosages"].float()
+        else:
+            raise KeyError(f"Unrecognized genomic tensor keys: {list(payload.keys())}")
+    else:
+        raise TypeError("Expected dict payload for genomic static_gen.pt")
+
+    pos = pos.view(-1)[:seq_len]
+    dos = dos.view(-1)[:seq_len]
+    if pos.numel() < seq_len:
+        pad_n = seq_len - pos.numel()
+        last_pos = int(pos[-1].item()) if pos.numel() > 0 else 0
+        pos = torch.cat([pos, last_pos + torch.arange(1, pad_n + 1, dtype=torch.long)])
+        dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
+
+    out = enc_gen.forward_jepa(pos.unsqueeze(0).to(device), dos.unsqueeze(0).to(device), mask_ratio=0.0)
+    return out.pooled_embedding.squeeze(0)
+
+
+def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
+    import torch
+
+    codes = None
+    vals = None
+    times = None
+    if isinstance(payload, dict):
+        for ck in ("codes", "concept_ids", "token_ids", "input_ids", "tokens"):
+            if ck in payload and hasattr(payload[ck], "shape"):
+                codes = payload[ck].long().view(-1)
+                break
+        for vk in ("values", "numeric_values", "vals", "weights"):
+            if vk in payload and hasattr(payload[vk], "shape"):
+                vals = payload[vk].float().view(-1)
+                break
+        for tk in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
+            if tk in payload and hasattr(payload[tk], "shape") and payload[tk].ndim >= 1:
+                times = payload[tk].float().view(-1)
+                break
+    elif hasattr(payload, "shape"):
+        codes = payload.long().view(-1)
+
+    if codes is None or codes.numel() == 0:
+        raise KeyError("No valid EHR token/code tensor found in payload")
+
+    n = min(seq_len, int(codes.numel()))
+    codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
+    vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n, dtype=torch.float32)
+    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
+
+    if n < seq_len:
+        pad = seq_len - n
+        codes = torch.cat([codes, torch.zeros(pad, dtype=torch.long)])
+        vals = torch.cat([vals, torch.zeros(pad, dtype=torch.float32)])
+        last_t = float(times[-1].item()) if n > 0 else 0.0
+        times = torch.cat([times, torch.full((pad,), last_t, dtype=torch.float32)])
+
+    out = enc_ehr.forward_jepa(
+        codes.unsqueeze(0).to(device),
+        vals.unsqueeze(0).to(device),
+        times.unsqueeze(0).to(device),
+        forecast_horizon_ratio=0.25,
+    )
+    return out.pooled_embedding.squeeze(0)
+
+
+def load_stage2(path: Path, *, device: Any) -> dict[str, Any]:
+    """Rebuild the stage-2 adapters, fusion block and shared latent space from a checkpoint.
+
+    The checkpoint written by `submit_job.py --stage2-only` is self-describing -- it
+    carries `modalities`, `latent_dim` and `head_specs` alongside the weights -- so the
+    modules are reconstructed exactly as stage 2 built them rather than from a guess
+    that happens to load.
+    """
+    from torch import nn
+
+    from mulbio.models.fusion import ModalityFusionBlock
+    from mulbio.models.latent_space import SharedLatentSpace
+
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"stage-2 checkpoint not found: {path}")
+    obj = load_checkpoint_any(path)
+    if not isinstance(obj, dict) or "fusion" not in obj:
+        raise ValueError(
+            f"{path} does not look like a stage-2 checkpoint (no 'fusion' entry). "
+            "Refusing to continue with a randomly initialised fusion block."
+        )
+
+    modalities = tuple(obj.get("modalities") or ())
+    latent_dim = int(obj.get("latent_dim", 0))
+    head_specs: dict[str, dict[str, int]] = dict(obj.get("head_specs") or {})
+    if not modalities or latent_dim <= 0:
+        raise ValueError(f"{path} records modalities={modalities!r} latent_dim={latent_dim!r}")
+
+    adapters = nn.ModuleDict()
+    for head in modalities:
+        in_dim = int(head_specs.get(head, {}).get("embed_dim", latent_dim))
+        adapters[head] = nn.Sequential(
+            nn.LayerNorm(in_dim),
+            nn.Linear(in_dim, latent_dim),
+            nn.GELU(),
+            nn.Linear(latent_dim, latent_dim),
+        )
+    adapters = adapters.to(device)
+    fusion = ModalityFusionBlock(
+        modalities=modalities, latent_dim=latent_dim, num_heads=4
+    ).to(device)
+    latent_space = SharedLatentSpace(
+        genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
+    ).to(device)
+
+    if obj.get("adapters"):
+        load_state_dict_lenient(adapters, obj["adapters"], f"stage2 adapters <- {path}")
+    load_state_dict_lenient(fusion, obj["fusion"], f"stage2 fusion <- {path}")
+    if obj.get("latent_space"):
+        load_state_dict_lenient(latent_space, obj["latent_space"], f"stage2 latent_space <- {path}")
+
+    for module in (adapters, fusion, latent_space):
+        module.eval()
+        for param in module.parameters():
+            param.requires_grad_(False)
+
+    return {
+        "adapters": adapters,
+        "fusion": fusion,
+        "latent_space": latent_space,
+        "modalities": modalities,
+        "latent_dim": latent_dim,
+        "head_specs": head_specs,
+        "schema_version": obj.get("schema_version"),
+        "loaded_sources": obj.get("loaded_sources"),
+        "cohort_subjects": obj.get("cohort_subjects"),
+        "final_loss": obj.get("final_loss"),
+        "path": str(path),
+    }

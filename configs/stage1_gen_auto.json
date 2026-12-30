@@ -1,7 +1,7 @@
 {
   "experiment_name": "mulbio_stage1_gen_auto",
   "_note": "Stage 1 genomic trunk over every tensorized cohort holding gen. `data.dataset` is \"auto\", so the cohort list is discovered rather than named.",
-  "_note_tier_root": "`data.tier_root` is deliberately absent. It overrides per-cohort tier resolution, so setting it pins the whole run to one cohort's 3_tensor directory and silently discards the others -- which is what the shipped stage1_gen_all.json does by pointing at datasets/1000_genomes/3_tensor while listing two cohorts.",
+  "_note_tier_root": "`data.tier_root` is deliberately absent. It overrides per-cohort tier resolution, so setting it pins the whole run to one cohort's 3_tensor directory and silently discards the others. The config this replaced did exactly that: it pointed at datasets/1000_genomes/3_tensor while listing two cohorts.",
   "model": {
     "modality": "gen",
     "embed_dim": 256,

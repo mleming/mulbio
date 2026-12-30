@@ -45,6 +45,10 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
 # Needed on the failure path below, so it must not live inside the try: stdlib only.
 from mulbio._env import install_hint  # noqa: E402
 
+# stdlib-only, like `_env` above, so `--validate-only` keeps working in the Pages
+# deploy job without the render stack installed.
+from mulbio.stage_config import StageConfigError, apply_stage_config  # noqa: E402
+
 # The render stack is optional at import time. `--validate-only` needs nothing but the
 # standard library, so the Pages deploy job can gate on it without installing
 # matplotlib; rendering checks for these and reports what is missing.
@@ -1598,6 +1602,51 @@ STAGE_META = {
 
 
 def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]:
+    if metrics.get("source") == "tier3_real" and stage_id == "stage1_jepa":
+        head: list[dict[str, Any]] = []
+        for mod, entry in sorted(metrics["per_modality"].items()):
+            if entry.get("available") and entry.get("r2_vs_ema_target") is not None:
+                head.append({"label": f"{mod} R2 vs EMA target", "value": entry["r2_vs_ema_target"]})
+        scored = [e for e in metrics["per_modality"].values() if e.get("available")]
+        head.append({"label": "trunks scored on real data", "value": len(scored)})
+        return head[:4]
+    if metrics.get("source") == "tier3_real" and stage_id == "stage2_fusion":
+        head = [
+            {"label": "modalities", "value": len(metrics["modalities"])},
+            {"label": "latent dim", "value": metrics["latent_dim"]},
+        ]
+        rollout = metrics.get("rollout", {})
+        if rollout.get("available"):
+            head.append({
+                "label": "identity at dt=0",
+                "value": rollout["identity_at_zero"].get("value"),
+            })
+        if metrics["checkpoint"].get("final_loss") is not None:
+            head.append({"label": "stage-2 final loss", "value": metrics["checkpoint"]["final_loss"]})
+        return head[:4]
+    if metrics.get("source") == "tier3_real" and stage_id == "stage3_decoders":
+        recon = metrics.get("reconstruction", {})
+        if not recon.get("available"):
+            return [{"label": "reconstruction", "value": None}]
+        return [
+            {"label": "voxel MSE (mean)", "value": recon["voxel_mse_mean"]},
+            {"label": "voxel MSE (median)", "value": recon["voxel_mse_median"]},
+            {"label": "real volumes", "value": recon["n_volumes"]},
+        ]
+    if stage_id == "stage4_evaluation" and metrics.get("source") == "tier3_real":
+        # The real cohort scores whatever its ETL recorded, so there is no fixed set of
+        # readouts to name here the way the simulated cohort has.
+        probes = metrics.get("probes", {}).get(metrics.get("probe_space"), {})
+        scored = {k: v for k, v in probes.items() if v.get("available")}
+        head = [
+            {"label": "held-out subjects", "value": metrics["availability"]["n_test"]},
+            {"label": "readouts scored", "value": len(scored)},
+        ]
+        if scored:
+            best = max(scored.items(), key=lambda kv: kv[1]["r2"])
+            head.append({"label": f"best readout R2 ({best[0]})", "value": best[1]["r2"]})
+        head.append({"label": "unavailable", "value": len(metrics.get("unavailable", {}))})
+        return head
     if stage_id == "stage5_benchmarks":
         by_name = {b["name"]: b for b in metrics["benchmarks"]}
         picks = ("sex_auroc", "site_accuracy", "brain_age_mae")
@@ -1987,6 +2036,70 @@ def validate_manifest(out_root: Path) -> list[str]:
 PAGES_EXTRA = '-e ".[pages]"'
 
 
+def _real_stages(args: Any, device: Any) -> tuple[list[dict[str, Any]], Any]:
+    """All five stages over real Tier-3 subjects encoded by the supplied checkpoints.
+
+    Imported here rather than at module scope because these pull in the model stack, and
+    `--validate-only` must keep running in the Pages deploy job, which installs no render
+    stack at all.
+    """
+    from mulbio.eval.real_cohort import load_evaluation_cohort
+    from mulbio.eval.real_data import index_tier3_subjects, load_stage2, load_trunks
+    from mulbio.eval.real_stages import (
+        build_real_stage1,
+        build_real_stage2,
+        build_real_stage3,
+        build_real_stage4,
+        build_real_stage5,
+    )
+
+    specs_in: dict[str, Path] = {}
+    for entry in args.head_ckpts:
+        if "=" not in entry:
+            raise SystemExit(f"--head-ckpts entry {entry!r} is not <head>=<path>.")
+        head, raw = entry.split("=", 1)
+        specs_in[head.strip()] = Path(raw.strip())
+
+    tier_root = Path(args.tier_root) if args.tier_root else (REPO_ROOT / "datasets")
+    records = index_tier3_subjects(
+        tier_root,
+        cohorts=args.cohorts,
+        max_subjects_per_cohort=int(args.max_subjects_per_cohort),
+    )
+    print(f"[REAL] Indexed {len(records)} Tier-3 subjects under {_shown(tier_root)}")
+
+    encoders, specs = load_trunks(specs_in, device=device, fallback_dim=int(args.latent_dim))
+    cohort = load_evaluation_cohort(
+        records, encoders, specs, device=device,
+        im_grid=int(args.im_grid), gen_seq_len=int(args.gen_seq_len),
+        ehr_seq_len=int(args.ehr_seq_len), seed=int(args.seed), split_file=args.split_file,
+    )
+    print(
+        f"[REAL] Encoded {cohort.n} subjects "
+        f"({int(cohort.train_idx.numel())} train / {int(cohort.test_idx.numel())} held out); "
+        f"targets={sorted(cohort.targets)}"
+    )
+
+    stage2: dict[str, Any] = {}
+    fusion = adapters = None
+    if args.fusion_ckpt is not None:
+        stage2 = load_stage2(Path(args.fusion_ckpt), device=device)
+        fusion, adapters = stage2["fusion"], stage2["adapters"]
+        print(f"[REAL] Fusion over {stage2['modalities']} at latent_dim={stage2['latent_dim']}")
+
+    stages = [
+        build_real_stage1(
+            records, encoders, specs, device=device, im_grid=int(args.im_grid),
+            gen_seq_len=int(args.gen_seq_len), ehr_seq_len=int(args.ehr_seq_len),
+        ),
+        build_real_stage2(cohort, stage2, device=device),
+        build_real_stage3(cohort, records, args.decoder_ckpt, device=device),
+        build_real_stage4(cohort, fusion, adapters, device=device),
+        build_real_stage5(cohort, fusion, adapters, device=device),
+    ]
+    return stages, cohort
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="build_pages_assets.py",
@@ -2003,6 +2116,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--validate-only", action="store_true", help="Check an existing manifest and exit.")
     parser.add_argument(
+        "--head-ckpts",
+        nargs="+",
+        default=None,
+        help=(
+            "Stage-1 checkpoints as <head>=<path> (e.g. im=checkpoints/stage1_im/jepa_im.pt). "
+            "Supplying these switches stages 4 and 5 onto real Tier-3 subjects encoded by "
+            "these trunks, instead of a simulated cohort and a model trained in-process."
+        ),
+    )
+    parser.add_argument(
+        "--fusion-ckpt",
+        type=Path,
+        default=None,
+        help="Stage-2 fusion_predictor.pt, used to fuse the real latents before probing.",
+    )
+    parser.add_argument("--cohorts", nargs="*", default=None, help="Restrict real evaluation to these cohorts.")
+    parser.add_argument("--max-subjects-per-cohort", type=int, default=0, help="0 = every subject on disk.")
+    parser.add_argument("--im-grid", type=int, default=64, help="Grid the real imaging volumes are resampled to.")
+    parser.add_argument("--gen-seq-len", type=int, default=1024)
+    parser.add_argument("--ehr-seq-len", type=int, default=64)
+    parser.add_argument("--decoder-ckpt", type=Path, default=None,
+                        help="Stage-3 cvae_im.pt, so stage 3 reconstructs real volumes through it.")
+    parser.add_argument("--tier-root", type=Path, default=None,
+                        help="Where datasets/<cohort>/3_tensor lives. Defaults to datasets/ in the repo.")
+    parser.add_argument("--split-file", type=Path, default=None,
+                        help="Frozen stage-1 split, so evaluation holds out the subjects training did.")
+    parser.add_argument(
         "--model-id",
         help=(
             "Publish under web/data/models/<id>/ and register it in models.json, so the "
@@ -2018,6 +2158,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Open the page on this model when no other selection is remembered.",
     )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="JSON file setting any of the arguments above. Explicit flags win over it.",
+    )
+    try:
+        argv = apply_stage_config(parser, list(sys.argv[1:] if argv is None else argv), stage="4/5")
+    except StageConfigError as exc:
+        raise SystemExit(str(exc)) from None
     args = parser.parse_args(argv)
 
     data_root = args.out if args.out.is_absolute() else (REPO_ROOT / args.out)
@@ -2133,20 +2283,30 @@ def main(argv: list[str] | None = None) -> int:
     if cohorts:
         print(f"[BUILD] Tier-3 cohorts present: {cohorts}")
 
-    cohort = build_synthetic_cohort(args.cohort_size, device, seed=args.seed)
-    print(f"[BUILD] Synthetic cohort: {cohort.n} subjects across {len(set(cohort.cohort_of))} cohorts "
-          f"({int(cohort.train_idx.numel())} train / {int(cohort.test_idx.numel())} held out)")
+    # The simulated cohort backs stages 1-5 only when no checkpoints were supplied;
+    # building it in the real path would cost a full simulation nothing then reads.
+    cohort = None
+    if not args.head_ckpts:
+        cohort = build_synthetic_cohort(args.cohort_size, device, seed=args.seed)
+        print(f"[BUILD] Synthetic cohort: {cohort.n} subjects across {len(set(cohort.cohort_of))} cohorts "
+              f"({int(cohort.train_idx.numel())} train / {int(cohort.test_idx.numel())} held out)")
 
-    s1 = build_stage1(out_root / "stages" / "stage1_jepa", prov, device, args.epochs,
-                      args.latent_dim, args.batch_size, cohort=cohort)
-    s2 = build_stage2(out_root / "stages" / "stage2_fusion", prov, device, args.epochs, s1["pooled"], args.latent_dim)
-    s3 = build_stage3(out_root / "stages" / "stage3_decoders", prov, device, args.epochs,
-                      s2["space"], s2["z_ref"], args.latent_dim, args.batch_size, cohort=cohort)
-    s4 = build_stage4(out_root / "stages" / "stage4_evaluation", prov, device, args.epochs,
-                      cohort, s1["encoders"], s2["fusion"], s2["space"], s3["cvae"], args.latent_dim)
+    if not args.head_ckpts:
+        s1 = build_stage1(out_root / "stages" / "stage1_jepa", prov, device, args.epochs,
+                          args.latent_dim, args.batch_size, cohort=cohort)
+        s2 = build_stage2(out_root / "stages" / "stage2_fusion", prov, device, args.epochs, s1["pooled"], args.latent_dim)
+        s3 = build_stage3(out_root / "stages" / "stage3_decoders", prov, device, args.epochs,
+                          s2["space"], s2["z_ref"], args.latent_dim, args.batch_size, cohort=cohort)
+    if args.head_ckpts:
+        (s1, s2, s3, s4, s5), real_cohort = _real_stages(args, device)
+        source = "tier3_real"
+        prov.source = source
+    else:
+        s4 = build_stage4(out_root / "stages" / "stage4_evaluation", prov, device, args.epochs,
+                          cohort, s1["encoders"], s2["fusion"], s2["space"], s3["cvae"], args.latent_dim)
 
-    s5 = build_stage5(out_root / "stages" / "stage5_benchmarks", prov, device,
-                      cohort, s1["encoders"], s2["fusion"], s2["space"], args.latent_dim)
+        s5 = build_stage5(out_root / "stages" / "stage5_benchmarks", prov, device,
+                          cohort, s1["encoders"], s2["fusion"], s2["space"], args.latent_dim)
 
     stages = [
         write_stage(out_root, "stage1_jepa", s1),
@@ -2156,7 +2316,16 @@ def main(argv: list[str] | None = None) -> int:
         write_stage(out_root, "stage5_benchmarks", s5),
     ]
 
-    composition = build_cohort_composition(cohort, prov)
+    if args.head_ckpts:
+        # The simulated cohort's composition would describe a population this page is
+        # not reporting on, so the real cohort's own provenance is published instead.
+        composition = {
+            "source": "tier3_real",
+            "availability": real_cohort.availability(),
+            "provenance": real_cohort.provenance,
+        }
+    else:
+        composition = build_cohort_composition(cohort, prov)
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "cohort_composition": composition,

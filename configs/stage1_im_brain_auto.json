@@ -1,7 +1,7 @@
 {
   "experiment_name": "mulbio_stage1_im_brain_auto",
   "_note": "Stage 1 imaging trunk over every tensorized cohort holding im/brain. `data.dataset` is \"auto\", so the cohort list is discovered from datasets/<cohort>/3_tensor/<subject>/im/brain and recorded in the run's metrics -- the config does not name cohorts, so adding one is a 3_tensorize.py run, not a config edit.",
-  "_note_body_part": "Brain only, and deliberately. Chest radiographs are 2D and brain MRI is 3D, so they cannot share one patch embedding; chest keeps its own config, stage1_im_chest_mimic.json.",
+  "_note_body_part": "Brain only, and deliberately. Chest radiographs are 2D and brain MRI is 3D, so they cannot share one patch embedding. There is no chest config in the repo any more: add one alongside this file with modalities [\"im/chest\"] and body_part \"chest\" when you want that trunk.",
   "model": {
     "modality": "im",
     "in_channels": 1,

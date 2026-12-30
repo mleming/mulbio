@@ -1,6 +1,6 @@
 {
   "experiment_name": "mulbio_stage1_ehr_tab_auto",
-  "_note": "Stage 1 tabular-EHR trunk over every tensorized cohort holding ehr_tab. `data.dataset` is \"auto\", so this replaces the pair of hand-named configs (stage1_ehr_tab_adni.json, stage1_ehr_tab_icu.json) with one run over the union.",
+  "_note": "Stage 1 tabular-EHR trunk over every tensorized cohort holding ehr_tab. `data.dataset` is \"auto\", so this runs over the union of whatever has been tensorized, in place of the two hand-named per-cohort configs it replaced.",
   "_note_official_split": "`use_official_split` is true and discovery will include mimic_iv, which publishes a split. Until datasets/mimic_iv/1_download.py has fetched mimic-cxr-2.0.0-split.csv.gz this run raises OfficialSplitUnavailable rather than falling back to the hash split -- that is the intended behaviour, not a bug. Cohorts that publish no split (adni, eicu) keep the hash split regardless.",
   "model": {
     "modality": "ehr_tab",

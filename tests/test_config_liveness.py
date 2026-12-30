@@ -167,3 +167,90 @@ def test_stage3_unread_keys_stay_marked(name: str) -> None:
                 f"{name}.json names {key!r} unprefixed, but train_spatial_flow.py never "
                 f"reads it. Prefix it with '_' or wire it up."
             )
+
+
+# ------------------------------------------------------------------------- stage 4/5
+
+
+def test_stage4_5_config_keys_are_all_real_arguments() -> None:
+    """Each key maps to an argument build_pages_assets.py parses."""
+    dests = _argparse_dests(REPO_ROOT / "scripts" / "build_pages_assets.py", "main")
+    assert "cohort_size" in dests and "model_id" in dests, "parser scan found nothing"
+    for path in sorted(PIPELINE_DIR.glob("stage4_5_*.json")):
+        unread = sorted(k for k in _load(path) if not _is_note(k) and k not in dests)
+        assert not unread, (
+            f"{path.name} names {unread}, which build_pages_assets.py does not parse. "
+            "They would be ignored in silence. Prefix with '_' to keep them as notes."
+        )
+
+
+def test_stage4_5_entry_point_accepts_a_config() -> None:
+    dests = _argparse_dests(REPO_ROOT / "scripts" / "build_pages_assets.py", "main")
+    assert "config" in dests, "build_pages_assets.py lost its --config argument"
+
+
+def test_stage4_5_config_does_not_claim_to_load_a_checkpoint() -> None:
+    """The page builder trains its own model; it reads no stage-2 or stage-3 artifact.
+
+    A config key named `fusion_ckpt` would be believed, so it must stay a note until
+    build_pages_assets.py grows an argument for it.
+    """
+    builder = (REPO_ROOT / "scripts" / "build_pages_assets.py").read_text(encoding="utf-8")
+    loads_a_checkpoint = any(tok in builder for tok in ("load_state_dict", ".safetensors"))
+    for path in sorted(PIPELINE_DIR.glob("stage4_5_*.json")):
+        top = _load(path)
+        if "fusion_ckpt" in top and not _is_note("fusion_ckpt"):
+            assert loads_a_checkpoint, (
+                f"{path.name} names fusion_ckpt as a live key, but the builder never "
+                "loads a checkpoint"
+            )
+
+
+# ------------------------------------------------------- the loader the stages share
+
+
+def test_loader_rejects_unknown_keys_and_honours_the_command_line(tmp_path: Path) -> None:
+    """One behavioural test for the thing all three stages now depend on."""
+    import argparse
+
+    from mulbio.stage_config import StageConfigError, apply_stage_config
+
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"_note": "ignored", "latent_dim": 256, "out": "web/data"}))
+
+    def parser() -> argparse.ArgumentParser:
+        p = argparse.ArgumentParser()
+        p.add_argument("--latent-dim", type=int, default=64)
+        p.add_argument("--out", type=Path, default=Path("web/data"))
+        return p
+
+    p1 = parser()
+    args = p1.parse_args(apply_stage_config(p1, ["--config", str(cfg)], stage="t"))
+    assert args.latent_dim == 256, "config did not reach the parser"
+    assert isinstance(args.out, Path), "`type` was not applied to a JSON string"
+
+    p2 = parser()
+    args = p2.parse_args(apply_stage_config(p2, ["--config", str(cfg), "--latent-dim", "8"], stage="t"))
+    assert args.latent_dim == 8, "an explicit flag must beat the config"
+
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"latnet_dim": 256}))
+    with pytest.raises(StageConfigError, match="latent_dim"):
+        apply_stage_config(parser(), ["--config", str(bad)], stage="t")
+
+    p3 = parser()
+    assert apply_stage_config(p3, ["--latent-dim", "8"], stage="t") == ["--latent-dim", "8"]
+
+
+def test_required_argument_can_be_satisfied_by_config(tmp_path: Path) -> None:
+    """Stage 2's --head-ckpts is required; a config supplying it must suffice."""
+    import argparse
+
+    from mulbio.stage_config import apply_stage_config
+
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"head_ckpts": {"im": "a.pt", "gen": "b.pt"}}))
+    p = argparse.ArgumentParser()
+    p.add_argument("--head-ckpts", nargs="+", required=True)
+    args = p.parse_args(apply_stage_config(p, ["--config", str(cfg)], stage="t"))
+    assert args.head_ckpts == ["im=a.pt", "gen=b.pt"], "mapping should become head=path"

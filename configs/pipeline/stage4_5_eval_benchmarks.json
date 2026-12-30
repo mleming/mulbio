@@ -1,106 +1,117 @@
 {
-  "experiment_name": "mulbio_stage4_5_full_evaluation",
-  "stage": "stage4_5_evaluation_and_benchmarks",
-  "artifacts": {
+  "_note": "Stage 4/5: evaluation, benchmarks and the Pages render. Every key below is an argument build_pages_assets.py actually parses; keys prefixed with `_` are notes. Run it with:  python scripts/build_pages_assets.py --config configs/pipeline/stage4_5_eval_benchmarks.json",
+  "_note_what_this_stage_does": "Read this before trusting the numbers it publishes. build_pages_assets.py does not load a trained model: there is no load_state_dict, no .safetensors read and no argument for a stage-2 or stage-3 checkpoint anywhere in it. It trains a small model in-process -- on a simulated cohort under `source: synthetic_smoke`, or on a Tier-3 probe under `data_smoke` -- and renders metrics from that. So this stage measures a fresh smoke model, not the artifacts stages 1 to 3 produced. The `_specification_not_implemented` block below is the evaluation this stage was designed to perform against real checkpoints; none of it is wired.",
+  "_experiment_name": "mulbio_stage4_5_full_evaluation",
+  "out": "web/data",
+  "source": "auto",
+  "_note_source": "auto picks data_smoke when any cohort under datasets/ has Tier-3 content and synthetic_smoke otherwise, so a run on a machine with no data silently becomes a simulation. Pin it explicitly when the distinction matters for what you publish.",
+  "cohort_size": 480,
+  "epochs": 24,
+  "latent_dim": 256,
+  "_note_latent_dim": "256 to match the stage-1 trunks and the stage-2 config; the flag's default is 64.",
+  "batch_size": 6,
+  "seed": 42,
+  "device": "auto",
+  "model_id": "full-7cohort-d256",
+  "model_label": "7-Cohort Full (d=256, Spatial Flow)",
+  "make_default": true,
+  "_specification_not_implemented": {
+    "_note": "Kept verbatim from the draft of this file as a record of intent. None of it is read: there is no flag for a fusion checkpoint or a decoder directory, and the survival, bridge, probe and TSTR/DCR settings below have no consumer. Wiring any of it means adding arguments to build_pages_assets.py first.",
     "fusion_ckpt": "checkpoints/stage2_fusion_all_sites/fusion_predictor.pt",
     "decoders_dir": "checkpoints/stage3_decoders",
-    "model_id": "full-7cohort-d256",
-    "model_label": "7-Cohort Full (d=256, Spatial Flow)",
-    "make_default": true,
-    "web_out": "web/data"
-  },
-  "stage4_clinical_and_leaderboard": {
-    "crossmodal_bridges": [
-      "adni",
-      "mimic_iv"
-    ],
-    "survival": {
-      "head_class": "CensoredSurvivalHead",
-      "horizon_days": [
-        7,
-        30,
-        90,
-        365,
-        1095
-      ],
-      "endpoints": {
-        "mimic_iv": "mortality_365d",
-        "eicu": "in_hospital_mortality",
-        "adni": "mci_to_dementia_conversion"
-      },
-      "metrics": [
-        "harrell_c_index",
-        "ipcw_brier",
-        "ece"
-      ]
-    },
-    "synthetic_tstr_dcr": {
-      "cohorts": [
-        "1000_genomes",
+    "stage4_clinical_and_leaderboard": {
+      "crossmodal_bridges": [
         "adni",
         "mimic_iv"
       ],
-      "target_dcr_ratio": 1.0
-    }
-  },
-  "stage5_benchmarks": {
-    "cheap_diagnostics": {
-      "sex_probe_cohorts": [
-        "adni",
-        "oasis",
-        "abide",
-        "openneuro"
-      ],
-      "sex_auroc_floor": 0.9,
-      "site_probe_cohorts": [
-        "adni",
-        "oasis",
-        "abide",
-        "openneuro"
-      ],
-      "brain_age_cohorts": [
-        "adni",
-        "oasis",
-        "abide",
-        "openneuro"
-      ],
-      "leave_one_cohort_out": [
-        "adni",
-        "oasis",
-        "abide",
-        "openneuro"
-      ],
-      "test_retest_icc_study": "openneuro:ds004712"
+      "survival": {
+        "head_class": "CensoredSurvivalHead",
+        "horizon_days": [
+          7,
+          30,
+          90,
+          365,
+          1095
+        ],
+        "endpoints": {
+          "mimic_iv": "mortality_365d",
+          "eicu": "in_hospital_mortality",
+          "adni": "mci_to_dementia_conversion"
+        },
+        "metrics": [
+          "harrell_c_index",
+          "ipcw_brier",
+          "ece"
+        ]
+      },
+      "synthetic_tstr_dcr": {
+        "cohorts": [
+          "1000_genomes",
+          "adni",
+          "mimic_iv"
+        ],
+        "target_dcr_ratio": 1.0
+      }
     },
-    "world_model_invariants": {
-      "identity_at_zero_max_mse": 0.0001,
-      "nonzero_horizon_months": 24.0,
-      "semigroup_additivity_months": [
-        12.0,
-        24.0
-      ],
-      "time_reversal_months": 24.0,
-      "persistence_horizon_bins_days": [
-        7,
-        90,
-        365,
-        1825
-      ]
-    },
-    "longitudinal_brain_synthseg": {
-      "cohorts": [
-        "openneuro",
-        "oasis",
-        "adni"
-      ],
-      "min_delta_days": 365.0,
-      "fixed_nuisance_u": true,
-      "rois": [
-        "lateral_ventricles",
-        "hippocampus",
-        "cerebral_cortex",
-        "cerebral_white_matter"
-      ]
+    "stage5_benchmarks": {
+      "cheap_diagnostics": {
+        "sex_probe_cohorts": [
+          "adni",
+          "oasis",
+          "abide",
+          "openneuro"
+        ],
+        "sex_auroc_floor": 0.9,
+        "site_probe_cohorts": [
+          "adni",
+          "oasis",
+          "abide",
+          "openneuro"
+        ],
+        "brain_age_cohorts": [
+          "adni",
+          "oasis",
+          "abide",
+          "openneuro"
+        ],
+        "leave_one_cohort_out": [
+          "adni",
+          "oasis",
+          "abide",
+          "openneuro"
+        ],
+        "test_retest_icc_study": "openneuro:ds004712"
+      },
+      "world_model_invariants": {
+        "identity_at_zero_max_mse": 0.0001,
+        "nonzero_horizon_months": 24.0,
+        "semigroup_additivity_months": [
+          12.0,
+          24.0
+        ],
+        "time_reversal_months": 24.0,
+        "persistence_horizon_bins_days": [
+          7,
+          90,
+          365,
+          1825
+        ]
+      },
+      "longitudinal_brain_synthseg": {
+        "cohorts": [
+          "openneuro",
+          "oasis",
+          "adni"
+        ],
+        "min_delta_days": 365.0,
+        "fixed_nuisance_u": true,
+        "rois": [
+          "lateral_ventricles",
+          "hippocampus",
+          "cerebral_cortex",
+          "cerebral_white_matter"
+        ]
+      }
     }
   }
 }
