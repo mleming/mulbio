@@ -67,7 +67,7 @@ Then open [`web/index.html`](web/index.html) locally, or browse the published bu
 | [`src/mulbio/eval/`](src/mulbio/eval) | Leaderboard and [clinical readout metrics](src/mulbio/eval/clinical.py) (probes, C-index, Brier, PSNR/SSIM) |
 | [`datasets/<cohort>/`](datasets) | Per-cohort ETL: `1_download.py` → `2_preprocess.py` → `3_tensorize.py` |
 | [`configs/`](configs) | Training configs consumed by [`trainer.py`](trainer.py) |
-| [`scripts/`](scripts) | [Job launcher](scripts/submit_job.py), [TUI viewers](scripts/README.md), Pages asset builder |
+| [`scripts/`](scripts) | [Job launcher](scripts/submit_job.py), [HF Hub publisher](scripts/upload_hf.py), [TUI viewers](scripts/README.md), Pages asset builder |
 | [`web/`](web) | GitHub Pages site; [`web/data/`](web/data) holds committed per-stage metrics and figures |
 | [`cloud_api/`](cloud_api) | FastAPI inference service for Cloud Run |
 
@@ -162,7 +162,7 @@ split, MulBio honours it **by default**.
 | | |
 | --- | --- |
 | Cohorts with a published split | `mimic_iv` — MIMIC-CXR-JPG `mimic-cxr-2.0.0-split.csv.gz`, already fetched by [`1_download.py`](datasets/mimic_iv/1_download.py) |
-| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `eicu`, `1000_genomes` — unchanged stratified hash split |
+| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `ixi`, `eicu`, `1000_genomes`, `hgdp` — unchanged stratified hash split |
 | Turn it off | `"data": {"use_official_split": false}` |
 
 The published fold (`validate` is renamed `val`) is applied verbatim to every subject it names;
@@ -524,6 +524,8 @@ These have working ETL in this repository.
 | ⬜ | [ABIDE-I & ABIDE-II](https://fcon_1000.projects.nitrc.org/indi/abide/) | — | ✅ | ✅ *phenotypic* | — | Open w/ login ([NITRC](https://www.nitrc.org/projects/abide/) / INDI S3) | 2,226 across 20+ sites | 35–60 GB structural T1w | [`abide/`](datasets/abide) |
 | ⬜ | [eICU Collaborative Research Database](https://physionet.org/content/eicu-crd/) | — | — | ✅ | — | Credentialed (PhysioNet CITI + DUA) | ~139k patients, 200k+ ICU stays, 208 hospitals | 2.5–3.5 GB `.csv.gz` | [`eicu/`](datasets/eicu) |
 | ⬜ | [OpenNeuro (BIDS)](https://openneuro.org/) | — | ✅ | — | — | Open CC0 (AWS S3 / DataLad) | 55,000+ across 1,000+ datasets | 5–100+ GB per collection | [`openneuro/`](datasets/openneuro) |
+| ⬜ | [IXI Dataset](https://brain-development.org/ixi-dataset/) | — | ✅ | — | — | Open CC BY-SA 3.0 ([Imperial](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/)) | 581 healthy adults across 3 sites | 12–27 GB multi-contrast `.tar` | [`ixi/`](datasets/ixi) |
+| ⬜ | [HGDP (30x GRCh38)](https://www.internationalgenome.org/data-portal/data-collection/hgdp) | ✅ | — | — | — | Open ([Sanger FTP](ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/) / gnomAD) | 929 across 54 populations (7 regions) | ~390 GB full chr1–22,X,Y `.vcf.gz` | [`hgdp/`](datasets/hgdp) |
 
 [`datasets/mimic_iv/1_download.py`](datasets/mimic_iv/1_download.py) fetches MIMIC-IV, MIMIC-CXR-JPG,
 MIMIC-CXR reports, MIMIC-IV-Note and MIMIC-IV-ECG, and bounds the 550 GB image pull with
@@ -545,10 +547,9 @@ Targeted for future ETL. Roles are what each would contribute, not what is imple
 | ⬜ | [CheXpert Plus](https://aimi.stanford.edu/datasets/chexpert-plus) / [PadChest](https://bimcv.cipf.es/bimcv-projects/padchest/) / [NIH ChestX-ray14](https://nihcc.app.box.com/v/ChestXray-NIHCC) | — | ✅ | — | ✅ *reports* | Open / academic DUA | 64,540 / 67,000 / 30,805 patients (500k+ CXRs) | 11 GB to ~1 TB full-res | Large-scale radiograph ↔ report synthesis probing |
 | ⬜ | [MIMIC-IV-ED](https://physionet.org/content/mimic-iv-ed/) | — | — | ✅ *triage* | — | Credentialed (PhysioNet) | ~205k patients, 425k ED stays | 500–700 MB `.csv.gz` | ED triage vitals linked to inpatient trajectories |
 | ⬜ | [HiRID](https://physionet.org/content/hirid/) & [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (PhysioNet & EASY/DANS) | 33,905 HiRID + 20,109 Amsterdam | 5–10 GB + 7–12 GB | High-frequency European ICU series for cross-continent domain shift |
-| ⬜ | [IXI Dataset](https://brain-development.org/ixi-dataset/) | — | ✅ | — | — | **Open CC BY-SA 3.0, no DUA wait** | 580–600 healthy adults | 15–25 GB `.nii.gz` | Fast imaging smoke tests, multi-contrast MRI translation |
 | ⬜ | [Human Connectome Project](https://www.humanconnectome.org/study/hcp-young-adult) | — *(twin/SNP restricted)* | ✅ | — | — | Open w/ data use terms ([ConnectomeDB](https://balsa.wustl.edu/)) | 1,206 young adults (1,113 w/ 3T/7T) | 40–80 GB structural subset | High-resolution 3T/7T spatial representation learning |
 | ⬜ | [BraTS](https://www.synapse.org/brats) & [RSNA Intracranial Hemorrhage](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection) | — | ✅ | — | — | Open competition / academic | 1,250–2,000+ BraTS; 25,000+ RSNA exams | 15–35 GB + ~180 GB | Neuro-oncology MRI and acute head CT linear-probe benchmarks |
-| ⬜ | [HGDP](https://www.internationalgenome.org/data-portal/data-collection/hgdp) & [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) | ✅ | — | — | — | Open (IGSR / EBI / Sanger) | 929 HGDP (54 pops) + 300 SGDP (142 pops) | 30–60 GB phased WGS | Diverse global panels complementing 1000 Genomes |
+| ⬜ | [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) | ✅ | — | — | — | Open (IGSR / EBI / Harvard) | 300 SGDP across 142 populations | 10–25 GB phased WGS | High-diversity global panel complementing 1000 Genomes & HGDP |
 | ⬜ | [HGSVC](https://www.internationalgenome.org/data-portal/data-collection/hgsvc3) | ✅ | — | — | — | Open (IGSR / [hgsvc.org](https://www.hgsvc.org/resources)) | 65–70 haplotype-resolved samples | 5–20 GB phased SV/indel VCFs | Haplotype-resolved structural variants overlapping 1000 Genomes |
 | ⬜ | [ClinVar](https://www.ncbi.nlm.nih.gov/clinvar/) & [gnomAD v4](https://gnomad.broadinstitute.org/downloads) | ✅ *(annotation)* | — | — | — | Open (NCBI FTP / Broad) | 807,162 gnomAD individuals; 2.5M+ ClinVar records | 200 MB to 450–600 GB | Pathogenicity labels and allele frequencies for rare-variant perturbations |
 
