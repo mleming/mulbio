@@ -1,0 +1,93 @@
+{
+  "experiment_name": "mulbio_stage3b_flow_and_decoders",
+  "stage": "stage3b_multimodal_decoders",
+  "fusion_ckpt": "checkpoints/stage2_fusion_all_sites/fusion_predictor.pt",
+  "cohorts": [
+    "1000_genomes",
+    "abide",
+    "adni",
+    "eicu",
+    "mimic_iv",
+    "oasis",
+    "openneuro"
+  ],
+  "imaging_rectified_flow": {
+    "enabled": true,
+    "detach_z_jepa": true,
+    "conditioning_dim": 256,
+    "cfg_drop_prob": 0.1,
+    "default_guidance_scale": 1.5,
+    "ode_solver": "midpoint",
+    "default_sample_steps": 32,
+    "time_sampling": "logit_normal",
+    "brain_3d": {
+      "spatial_ae_ckpt": "checkpoints/stage3_decoders/spatial_ae_brain_3d.safetensors",
+      "latent_shape": [
+        4,
+        32,
+        32,
+        32
+      ],
+      "unet_base_ch": 64,
+      "unet_ch_mult": [
+        1,
+        2,
+        4
+      ],
+      "attn_resolutions": [
+        8
+      ]
+    },
+    "chest_2d": {
+      "spatial_ae_ckpt": "checkpoints/stage3_decoders/spatial_ae_chest_2d.safetensors",
+      "latent_shape": [
+        4,
+        64,
+        64
+      ],
+      "unet_base_ch": 64,
+      "unet_ch_mult": [
+        1,
+        2,
+        4
+      ],
+      "attn_resolutions": [
+        16,
+        8
+      ]
+    }
+  },
+  "non_imaging_cvaes": {
+    "detach_z_jepa": true,
+    "jepa_dim": 256,
+    "nuisance_dim": 32,
+    "gen": {
+      "decoder_class": "GenomicWindowLatentCVAE",
+      "num_windows": 256,
+      "ntv3_dim": 64
+    },
+    "ehr_tab": {
+      "decoder_class": "TabularLatentCVAE",
+      "ehr_seq_len": 64
+    },
+    "ehr_txt": {
+      "decoder_class": "TextEmbeddingLatentCVAE",
+      "ehr_seq_len": 64
+    }
+  },
+  "training": {
+    "seed": 42,
+    "epochs": 50,
+    "batch_size": 8,
+    "num_workers": 4,
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "amp": true,
+    "device": "auto",
+    "output_dir": "checkpoints/stage3_decoders"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns"
+  }
+}

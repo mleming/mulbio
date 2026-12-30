@@ -1,0 +1,76 @@
+{
+  "experiment_name": "mulbio_stage3a_spatial_ae",
+  "stage": "stage3a_spatial_autoencoder",
+  "branches": {
+    "brain_3d": {
+      "cohorts": [
+        "adni",
+        "oasis",
+        "abide",
+        "openneuro"
+      ],
+      "modality": "im/brain",
+      "spatial_dims": 3,
+      "base_grid": 128,
+      "in_channels": 1,
+      "latent_channels": 4,
+      "downsample_factor": 4,
+      "base_ch": 48,
+      "ch_mult": [
+        1,
+        2
+      ],
+      "kl_weight": 1e-06,
+      "losses": {
+        "l1_weight": 1.0,
+        "slice_2_5d_lpips_weight": 0.2,
+        "grad_3d_edge_weight": 0.1,
+        "patch_gan_3d_weight": 0.05,
+        "disc_start_epoch": 5
+      },
+      "gate": {
+        "min_psnr_db": 35.0,
+        "min_retention_6mm": 0.9
+      },
+      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_brain_3d.safetensors"
+    },
+    "chest_2d": {
+      "cohorts": [
+        "mimic_iv"
+      ],
+      "modality": "im/chest",
+      "spatial_dims": 2,
+      "base_grid": 512,
+      "in_channels": 1,
+      "latent_channels": 4,
+      "downsample_factor": 8,
+      "base_ch": 64,
+      "ch_mult": [
+        1,
+        2,
+        4
+      ],
+      "kl_weight": 1e-06,
+      "losses": {
+        "l1_weight": 1.0,
+        "lpips_2d_weight": 0.25,
+        "patch_gan_2d_weight": 0.05,
+        "disc_start_epoch": 3
+      },
+      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_chest_2d.safetensors"
+    }
+  },
+  "training": {
+    "seed": 42,
+    "epochs": 40,
+    "batch_size": 4,
+    "num_workers": 4,
+    "lr": 0.0002,
+    "amp": true,
+    "device": "auto"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "experiment_name": "mulbio_stage1_ehr_tab_icu",
+  "model": {
+    "modality": "ehr_tab",
+    "vocab_size": 1024,
+    "embed_dim": 256,
+    "num_heads": 8,
+    "depth": 4
+  },
+  "data": {
+    "dataset": [
+      "mimic_iv",
+      "eicu"
+    ],
+    "modalities": [
+      "ehr_tab"
+    ],
+    "mode": "subject",
+    "index_source": "auto",
+    "ratios": [
+      0.8,
+      0.1,
+      0.1
+    ],
+    "use_official_split": true,
+    "split_file": "datasets/pooled_ehr_tab_icu_splits_seed42.json",
+    "ehr_max_events": 256,
+    "forecast_horizon_ratio": 0.25,
+    "allow_synthetic_fallback": false
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 32,
+    "num_workers": 4,
+    "lr": 0.0003,
+    "weight_decay": 0.02,
+    "epochs": 30,
+    "mask_ratio": 0.25,
+    "ema_momentum": 0.996,
+    "grad_clip_norm": 1.0,
+    "amp": true,
+    "device": "auto",
+    "log_every_steps": 50,
+    "save_every_epochs": 5,
+    "output_dir": "checkpoints/stage1_ehr_tab_icu"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns",
+    "log_checkpoints": false
+  }
+}

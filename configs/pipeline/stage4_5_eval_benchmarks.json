@@ -1,0 +1,106 @@
+{
+  "experiment_name": "mulbio_stage4_5_full_evaluation",
+  "stage": "stage4_5_evaluation_and_benchmarks",
+  "artifacts": {
+    "fusion_ckpt": "checkpoints/stage2_fusion_all_sites/fusion_predictor.pt",
+    "decoders_dir": "checkpoints/stage3_decoders",
+    "model_id": "full-7cohort-d256",
+    "model_label": "7-Cohort Full (d=256, Spatial Flow)",
+    "make_default": true,
+    "web_out": "web/data"
+  },
+  "stage4_clinical_and_leaderboard": {
+    "crossmodal_bridges": [
+      "adni",
+      "mimic_iv"
+    ],
+    "survival": {
+      "head_class": "CensoredSurvivalHead",
+      "horizon_days": [
+        7,
+        30,
+        90,
+        365,
+        1095
+      ],
+      "endpoints": {
+        "mimic_iv": "mortality_365d",
+        "eicu": "in_hospital_mortality",
+        "adni": "mci_to_dementia_conversion"
+      },
+      "metrics": [
+        "harrell_c_index",
+        "ipcw_brier",
+        "ece"
+      ]
+    },
+    "synthetic_tstr_dcr": {
+      "cohorts": [
+        "1000_genomes",
+        "adni",
+        "mimic_iv"
+      ],
+      "target_dcr_ratio": 1.0
+    }
+  },
+  "stage5_benchmarks": {
+    "cheap_diagnostics": {
+      "sex_probe_cohorts": [
+        "adni",
+        "oasis",
+        "abide",
+        "openneuro"
+      ],
+      "sex_auroc_floor": 0.9,
+      "site_probe_cohorts": [
+        "adni",
+        "oasis",
+        "abide",
+        "openneuro"
+      ],
+      "brain_age_cohorts": [
+        "adni",
+        "oasis",
+        "abide",
+        "openneuro"
+      ],
+      "leave_one_cohort_out": [
+        "adni",
+        "oasis",
+        "abide",
+        "openneuro"
+      ],
+      "test_retest_icc_study": "openneuro:ds004712"
+    },
+    "world_model_invariants": {
+      "identity_at_zero_max_mse": 0.0001,
+      "nonzero_horizon_months": 24.0,
+      "semigroup_additivity_months": [
+        12.0,
+        24.0
+      ],
+      "time_reversal_months": 24.0,
+      "persistence_horizon_bins_days": [
+        7,
+        90,
+        365,
+        1825
+      ]
+    },
+    "longitudinal_brain_synthseg": {
+      "cohorts": [
+        "openneuro",
+        "oasis",
+        "adni"
+      ],
+      "min_delta_days": 365.0,
+      "fixed_nuisance_u": true,
+      "rois": [
+        "lateral_ventricles",
+        "hippocampus",
+        "cerebral_cortex",
+        "cerebral_white_matter"
+      ]
+    }
+  }
+}

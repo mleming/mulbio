@@ -1,0 +1,59 @@
+{
+  "experiment_name": "mulbio_stage2_fusion_all_sites",
+  "stage": "stage2_fusion_predictor",
+  "cohorts": [
+    "1000_genomes",
+    "abide",
+    "adni",
+    "eicu",
+    "mimic_iv",
+    "oasis",
+    "openneuro"
+  ],
+  "head_checkpoints": {
+    "im": "checkpoints/stage1_im_brain_all/jepa_im.safetensors",
+    "im_chest": "checkpoints/stage1_im_chest_mimic/jepa_im.safetensors",
+    "gen": "checkpoints/stage1_gen_all/jepa_gen.safetensors",
+    "ehr_tab": "checkpoints/stage1_ehr_tab_icu/jepa_ehr_tab.safetensors",
+    "ehr_tab_neuro": "checkpoints/stage1_ehr_tab_adni/jepa_ehr_tab.safetensors",
+    "ehr_txt": "checkpoints/stage1_ehr_txt_mimic/jepa_ehr_txt.safetensors"
+  },
+  "model": {
+    "latent_dim": 256,
+    "num_heads": 8,
+    "im_grid": 128,
+    "gen_seq_len": 1024,
+    "ehr_max_events": 256,
+    "world_dynamics": {
+      "solver": "rk2_midpoint",
+      "dt_identity_eps": 1e-08,
+      "fit_mahalanobis": true
+    },
+    "fusion_objective": {
+      "enabled": true,
+      "recon_weight": 1.0,
+      "infonce_weight": 1.0,
+      "modality_dropout_weight": 0.5,
+      "vicreg_var_weight": 1.0,
+      "vicreg_cov_weight": 0.04,
+      "site_adversarial_weight": 0.1
+    }
+  },
+  "training": {
+    "seed": 42,
+    "epochs": 30,
+    "batch_size": 32,
+    "num_workers": 4,
+    "lr": 0.0005,
+    "weight_decay": 0.01,
+    "grad_clip_norm": 1.0,
+    "max_subjects_per_cohort": 0,
+    "device": "auto",
+    "output_dir": "checkpoints/stage2_fusion_all_sites"
+  },
+  "mlflow": {
+    "enabled": true,
+    "tracking_uri": "mlruns",
+    "pages_out": "docs/mlflow_metrics.json"
+  }
+}
