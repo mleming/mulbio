@@ -55,6 +55,7 @@ dev = [
 
 [project.scripts]
 mulbio = "mulbio.cli:main"
+mulbio-view = "mulbio.view.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mulbio"]

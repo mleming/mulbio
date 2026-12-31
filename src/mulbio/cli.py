@@ -8,6 +8,7 @@ from pathlib import Path
 
 from mulbio.hub import MODEL_REGISTRY, ModelID, download_weights
 from mulbio.runner import main as run_inference_cli
+from mulbio.view.cli import main as run_view_cli
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generate, encode or translate modalities (`mulbio run --help`).",
     )
     run_p.add_argument("api_args", nargs=argparse.REMAINDER)
+
+    view_p = sub.add_parser(
+        "view",
+        add_help=False,
+        help="Inspect medical imaging or genomic files (`mulbio-view --help`).",
+    )
+    view_p.add_argument("view_args", nargs=argparse.REMAINDER)
     return parser
 
 
@@ -63,6 +71,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # `mulbio run ...` forwards everything after `run` untouched. argparse's REMAINDER
     # does not shield `--help` from the top-level parser, so the split happens here.
+    if raw_argv and raw_argv[0] == "view":
+        forwarded = raw_argv[1:]
+        if forwarded and forwarded[0] == "--":
+            forwarded = forwarded[1:]
+        return run_view_cli(forwarded)
+
     if raw_argv and raw_argv[0] == "run":
         forwarded = raw_argv[1:]
         if forwarded and forwarded[0] == "--":
