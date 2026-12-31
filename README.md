@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="MulBio mascot" width="160" />
+  <img src="https://raw.githubusercontent.com/mleming/mulbio/refs/heads/main/docs/assets/logo.png" alt="MulBio mascot" width="160" />
 </p>
 
 <h1 align="center">MulBio</h1>
