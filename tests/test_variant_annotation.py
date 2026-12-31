@@ -437,6 +437,7 @@ def test_the_table_reaches_the_trunk_and_separates_rare_variants(
     def sep(e: torch.Tensor) -> float:
         """Widest gap between the four rare variants' embeddings."""
         return float(torch.cdist(e[0, 0], e[0, 0]).max())
+
     assert sep(without) == pytest.approx(
         0.0, abs=1e-7
     ), "the no-annotation baseline should collapse; this test proves nothing otherwise"
@@ -494,3 +495,160 @@ def test_an_incomplete_source_spec_names_what_is_missing(tmp_path: Path) -> None
     cli = _load_cli()
     with pytest.raises(ValueError, match="pos_column"):
         cli.source_from_dict({"name": "x", "path": "p", "chrom_column": "c"})
+
+
+# --- wiring into 3_tensorize ------------------------------------------------
+
+
+def _tier2_with_catalog(tmp_path: Path) -> tuple[Path, Path]:
+    """A Tier-2 root holding a catalog, plus a CADD file covering most of it."""
+    tier2 = tmp_path / "2_preprocessed"
+    tier2.mkdir(parents=True, exist_ok=True)
+    rows = [(1, 10_000 + i, "A", "G") for i in range(20)]
+    src = _catalog(tmp_path, rows)
+    src.replace(tier2 / "unique_variants.tsv.gz")
+    cadd = _cadd_file(
+        tmp_path, [("1", 10_000 + i, "A", "G", 0.1 * i, 5.0 + i) for i in range(18)]
+    )
+    return tier2, cadd
+
+
+def test_tensorize_builds_the_annotation_table(tmp_path: Path) -> None:
+    """The step runs here rather than in 2_preprocess because the annotation
+    tables are not part of a cohort's download."""
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, cadd = _tier2_with_catalog(tmp_path)
+    _ensure_variant_annotations(
+        dataset="demo",
+        tier2_root=tier2,
+        annotate_cadd=cadd,
+        annotate_spec=None,
+        genome_build="GRCh38",
+        overwrite=False,
+        dry_run=False,
+    )
+    out = tier2 / "ntv3_deltas.pt"
+    assert out.is_file()
+    assert out.with_suffix(".json").is_file()
+    table = torch.load(out, map_location="cpu", weights_only=True)
+    assert len(table) == 18
+    # The fixture's CADD phred runs 5 to 22; written raw, those values would
+    # dominate every other annotation dimension through the trunk's LayerNorm.
+    widest = max(float(v.abs().max()) for v in table.values())
+    assert widest < 5.0, f"values look unstandardised (max |x| = {widest:.1f})"
+
+
+def test_annotating_without_a_build_is_refused(tmp_path: Path) -> None:
+    """Annotation tables are build-specific and a mismatch yields plausible,
+    wrong scores rather than an error, so the build is not optional."""
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, cadd = _tier2_with_catalog(tmp_path)
+    with pytest.raises(ValueError, match="--genome-build"):
+        _ensure_variant_annotations(
+            dataset="demo",
+            tier2_root=tier2,
+            annotate_cadd=cadd,
+            annotate_spec=None,
+            genome_build=None,
+            overwrite=False,
+            dry_run=False,
+        )
+    assert not (tier2 / "ntv3_deltas.pt").exists()
+
+
+def test_a_wrong_build_refuses_rather_than_writing_an_empty_table(
+    tmp_path: Path,
+) -> None:
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, _ = _tier2_with_catalog(tmp_path)
+    wrong = _cadd_file(
+        tmp_path, [("1", 9_000_000 + i, "A", "G", 1.0, 20.0) for i in range(18)]
+    )
+    with pytest.raises(RuntimeError, match="refusing to write"):
+        _ensure_variant_annotations(
+            dataset="demo",
+            tier2_root=tier2,
+            annotate_cadd=wrong,
+            annotate_spec=None,
+            genome_build="GRCh38",
+            overwrite=False,
+            dry_run=False,
+        )
+    assert not (tier2 / "ntv3_deltas.pt").exists()
+
+
+def test_an_existing_table_is_kept_unless_overwrite_is_asked_for(
+    tmp_path: Path,
+) -> None:
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, cadd = _tier2_with_catalog(tmp_path)
+    kwargs = dict(
+        dataset="demo",
+        tier2_root=tier2,
+        annotate_cadd=cadd,
+        annotate_spec=None,
+        genome_build="GRCh38",
+        dry_run=False,
+    )
+    _ensure_variant_annotations(overwrite=False, **kwargs)  # type: ignore[arg-type]
+    stamp = (tier2 / "ntv3_deltas.pt").stat().st_mtime_ns
+    _ensure_variant_annotations(overwrite=False, **kwargs)  # type: ignore[arg-type]
+    assert (tier2 / "ntv3_deltas.pt").stat().st_mtime_ns == stamp
+
+
+def test_a_missing_table_is_reported_rather_than_passed_over(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The previous behaviour was silence: tensorization succeeded, training
+    succeeded, and every rare variant shared one embedding with nothing said."""
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, _ = _tier2_with_catalog(tmp_path)
+    _ensure_variant_annotations(
+        dataset="demo",
+        tier2_root=tier2,
+        annotate_cadd=None,
+        annotate_spec=None,
+        genome_build=None,
+        overwrite=False,
+        dry_run=False,
+    )
+    out = capsys.readouterr().out
+    assert "ntv3_deltas.pt" in out and "share one embedding" in out
+
+
+def test_a_dry_run_annotates_nothing(tmp_path: Path) -> None:
+    from mulbio.data.tensorize import _ensure_variant_annotations
+
+    tier2, cadd = _tier2_with_catalog(tmp_path)
+    _ensure_variant_annotations(
+        dataset="demo",
+        tier2_root=tier2,
+        annotate_cadd=cadd,
+        annotate_spec=None,
+        genome_build="GRCh38",
+        overwrite=False,
+        dry_run=True,
+    )
+    assert not (tier2 / "ntv3_deltas.pt").exists()
+
+
+def test_the_tensorize_parser_accepts_the_annotation_arguments() -> None:
+    from mulbio.data.tensorize import build_tensorize_parser
+
+    args = build_tensorize_parser().parse_args(
+        [
+            "--dataset",
+            "demo",
+            "--annotate-cadd",
+            "/refs/cadd.tsv.gz",
+            "--genome-build",
+            "GRCh38",
+        ]
+    )
+    assert args.genome_build == "GRCh38"
+    assert Path(args.annotate_cadd).name == "cadd.tsv.gz"

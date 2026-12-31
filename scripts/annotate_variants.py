@@ -38,7 +38,6 @@ Examples
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -48,46 +47,20 @@ from mulbio.data.genomics_utils import get_tier_dir
 from mulbio.data.variant_annotation import (
     DEFAULT_MIN_HIT_RATE,
     AnnotationSource,
-    CategoricalColumn,
-    NumericColumn,
     annotate_catalog,
     build_variant_feature_lookup,
     cadd_source,
     check_hit_rates,
+    load_source_specs,
     load_variant_catalog,
+    source_from_dict,
     standardize_features,
     write_sidecar,
 )
 
+__all__ = ["build_parser", "main", "source_from_dict"]
+
 KNOWN_BUILDS = ("GRCh38", "GRCh37")
-
-
-def source_from_dict(raw: dict) -> AnnotationSource:
-    """Build one source from its JSON description, naming what is missing."""
-    for required in ("name", "path", "chrom_column", "pos_column"):
-        if required not in raw:
-            raise ValueError(f"source spec is missing {required!r}: {raw}")
-    return AnnotationSource(
-        name=str(raw["name"]),
-        path=Path(str(raw["path"])),
-        chrom_column=str(raw["chrom_column"]),
-        pos_column=str(raw["pos_column"]),
-        ref_column=raw.get("ref_column"),
-        alt_column=raw.get("alt_column"),
-        numeric=tuple(
-            NumericColumn(name=str(c["name"]), column=str(c["column"]))
-            for c in raw.get("numeric", [])
-        ),
-        categorical=tuple(
-            CategoricalColumn(
-                name=str(c["name"]),
-                column=str(c["column"]),
-                categories=tuple(str(v) for v in c["categories"]),
-            )
-            for c in raw.get("categorical", [])
-        ),
-        snv_only=bool(raw.get("snv_only", False)),
-    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -157,8 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cadd:
         sources.append(cadd_source(args.cadd))
     if args.spec:
-        raw = json.loads(args.spec.read_text(encoding="utf-8"))
-        sources.extend(source_from_dict(d) for d in raw)
+        sources.extend(load_source_specs(args.spec))
     if not sources:
         print("[ERROR] no sources given; pass --cadd and/or --spec.", file=sys.stderr)
         return 2

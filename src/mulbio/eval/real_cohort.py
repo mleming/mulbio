@@ -262,6 +262,7 @@ def load_evaluation_cohort(
     split_file: Path | None = None,
     min_target_coverage: int = 12,
     encode_batch_size: int = 8,
+    gen_grammar_path: Path | None = None,
 ) -> EvaluationCohort:
     """Encode real Tier-3 subjects through trained trunks and assemble their ground truth.
 
@@ -274,11 +275,15 @@ def load_evaluation_cohort(
 
     from mulbio.eval.covariates import build_covariate_table
     from mulbio.eval.real_data import (
+        GEN_WINDOW_KEYS,
+        build_gen_view_compiler,
         encode_ehr_batch,
         encode_gen_batch,
+        encode_gen_window_batch,
         encode_im_batch,
         prepare_ehr_payload,
         prepare_gen_payload,
+        prepare_gen_window_payload,
         prepare_im_payload,
     )
 
@@ -319,6 +324,29 @@ def load_evaluation_cohort(
         IndexError,
     )
 
+    # The compiled grammar turns a subject's variants into the window sets the
+    # trunk was trained on. Without it `encode()` falls back to hashing genomic
+    # position into the token vocabulary, which indexes the embedding table with
+    # values unrelated to the grammar -- so the latent describes nothing.
+    gen_grammar = gen_grammar_path
+    if gen_grammar is None:
+        for rec in records:
+            paths = (rec.get("files") or {}).get("gen") or []
+            if paths:
+                # <tier3>/<subject>/gen/static_gen.pt
+                gen_grammar = Path(paths[0]).parents[2] / "gen_grammar_compiled.pt"
+                break
+    gen_compiler = build_gen_view_compiler(
+        gen_grammar,
+        ntv3_dim=int(getattr(encoders.get("gen"), "ntv3_dim", 64) or 64),
+    )
+    if "gen" in encoders and gen_compiler is None:
+        print(
+            f"[COHORT] no compiled genomic grammar at {gen_grammar}; encoding `gen` "
+            "through the flat fallback, whose token ids are hashed positions rather "
+            "than grammar tokens. Re-run 3_tensorize.py to produce one."
+        )
+
     # Pass 1: read and shape every payload on CPU. Kept separate from the forward
     # pass so that a subject whose file is unreadable is still attributed to that
     # subject, which a batched forward on its own could not do.
@@ -339,7 +367,11 @@ def load_evaluation_cohort(
                         payload, int(spec.get("patch_size", 8)), im_grid
                     )[0]
                 elif mod == "gen":
-                    prepared[mod] = prepare_gen_payload(payload, gen_seq_len)
+                    prepared[mod] = (
+                        prepare_gen_window_payload(payload, gen_compiler)
+                        if gen_compiler is not None
+                        else prepare_gen_payload(payload, gen_seq_len)
+                    )
                 else:
                     spec = specs.get(mod, {})
                     prepared[mod] = prepare_ehr_payload(
@@ -363,6 +395,12 @@ def load_evaluation_cohort(
         if mod == "im":
             return encode_im_batch(enc, torch.stack(items), device)
         if mod == "gen":
+            if isinstance(items[0], dict):
+                packed = {
+                    key: torch.stack([it[key] for it in items])
+                    for key in GEN_WINDOW_KEYS
+                }
+                return encode_gen_window_batch(enc, packed, device)
             return encode_gen_batch(
                 enc,
                 torch.stack([x[0] for x in items]),

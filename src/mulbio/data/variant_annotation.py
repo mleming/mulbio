@@ -34,7 +34,7 @@ import csv
 import gzip
 import json
 import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -122,6 +122,42 @@ class AnnotationSource:
     @property
     def width(self) -> int:
         return 1 + len(self.numeric) + sum(c.width for c in self.categorical)
+
+
+def source_from_dict(raw: Mapping[str, Any]) -> AnnotationSource:
+    """Build one source from its JSON description, naming what is missing."""
+    for required in ("name", "path", "chrom_column", "pos_column"):
+        if required not in raw:
+            raise ValueError(f"source spec is missing {required!r}: {dict(raw)}")
+    return AnnotationSource(
+        name=str(raw["name"]),
+        path=Path(str(raw["path"])),
+        chrom_column=str(raw["chrom_column"]),
+        pos_column=str(raw["pos_column"]),
+        ref_column=raw.get("ref_column"),
+        alt_column=raw.get("alt_column"),
+        numeric=tuple(
+            NumericColumn(name=str(c["name"]), column=str(c["column"]))
+            for c in raw.get("numeric", [])
+        ),
+        categorical=tuple(
+            CategoricalColumn(
+                name=str(c["name"]),
+                column=str(c["column"]),
+                categories=tuple(str(v) for v in c["categories"]),
+            )
+            for c in raw.get("categorical", [])
+        ),
+        snv_only=bool(raw.get("snv_only", False)),
+    )
+
+
+def load_source_specs(path: Path) -> list[AnnotationSource]:
+    """Read a JSON list of source descriptions."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError(f"{path} should hold a JSON list of source specs")
+    return [source_from_dict(d) for d in raw]
 
 
 def cadd_source(path: Path) -> AnnotationSource:

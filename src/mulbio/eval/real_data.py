@@ -25,12 +25,16 @@ __all__ = [
     "MODALITIES",
     "encode_ehr_batch",
     "encode_ehr_payload",
+    "GEN_WINDOW_KEYS",
+    "build_gen_view_compiler",
     "encode_gen_batch",
     "encode_gen_payload",
+    "encode_gen_window_batch",
     "encode_im_batch",
     "encode_im_payload",
     "prepare_ehr_payload",
     "prepare_gen_payload",
+    "prepare_gen_window_payload",
     "prepare_im_payload",
     "extract_days_from_t0",
     "extract_head_state_dict",
@@ -431,6 +435,98 @@ def prepare_gen_payload(payload: Any, seq_len: int) -> tuple[Any, Any]:
         pos = torch.cat([pos, last_pos + torch.arange(1, pad_n + 1, dtype=torch.long)])
         dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
     return pos, dos
+
+
+# The tensors `GenomicJEPA.encode_windows` takes, in the order it takes them.
+GEN_WINDOW_KEYS: tuple[str, ...] = (
+    "window_coords",
+    "window_valid_mask",
+    "token_ids",
+    "dosages",
+    "ntv3_deltas",
+    "is_ntv3_only",
+    "token_mask",
+)
+
+
+def build_gen_view_compiler(
+    grammar_pt_path: Path | None,
+    *,
+    ntv3_dim: int = 64,
+    num_windows: int = 256,
+    max_tokens_per_window: int = 16,
+) -> Any | None:
+    """Build the deterministic window-set compiler evaluation should encode through.
+
+    This is the same `StochasticGenomicViewCompiler` the training dataloader uses,
+    with `is_train=False`. That matters more than it looks: evaluation and
+    training then compile a subject's variants with one piece of code rather than
+    two, so they cannot drift apart. Reimplementing the compilation here is what
+    produced the mismatch this function exists to close -- `encode()` fell back to
+    `_flat_to_window_sets`, which hashes genomic position into the token vocabulary
+    (`pos % vocab_size`) and zeroes the functional vectors, so the trunk was
+    queried with indices unrelated to the grammar it was trained on.
+
+    In eval mode the compiler is fully deterministic: window selection is uniform
+    rather than jittered, per-window overflow takes the first entries rather than
+    a random sample, and both stochastic rates are zero. Returns `None` when no
+    compiled grammar exists, which is the honest answer for a cohort that was
+    never tensorized with one -- the caller then keeps the flat path.
+    """
+    if grammar_pt_path is None:
+        return None
+    path = Path(grammar_pt_path)
+    if not path.is_file():
+        return None
+    from mulbio.data.genomic_views import (
+        GenomicWindowViewConfig,
+        StochasticGenomicViewCompiler,
+    )
+
+    cfg = GenomicWindowViewConfig(
+        num_windows=num_windows,
+        max_tokens_per_window=max_tokens_per_window,
+        ntv3_dim=ntv3_dim,
+    )
+    return StochasticGenomicViewCompiler(path, cfg=cfg, is_train=False)
+
+
+def prepare_gen_window_payload(payload: Any, compiler: Any) -> dict[str, Any]:
+    """Compile one subject's `static_gen.pt` into the window-set tensors.
+
+    Returns the `[W]` window tensors and the `[W, M]` element tensors keyed as
+    `encode_windows` expects. The compiler emits a student and a teacher view; in
+    eval mode they are the same object, so taking the student is not a choice.
+    """
+    if not isinstance(payload, dict):
+        raise TypeError("Expected dict payload for genomic static_gen.pt")
+    if "common_base_token_ids" not in payload:
+        raise KeyError(
+            "genomic payload has no `common_base_token_ids`, so it carries no "
+            "grammar tokens to encode: "
+            f"{sorted(k for k in payload if not k.startswith('_'))}"
+        )
+    compiled = compiler.compile_subject_payload(payload)
+    out: dict[str, Any] = {
+        "window_coords": compiled["window_coords"],
+        "window_valid_mask": compiled["window_valid_mask"],
+    }
+    for key in GEN_WINDOW_KEYS[2:]:
+        out[key] = compiled[f"student_{key}"]
+    return out
+
+
+def encode_gen_window_batch(
+    enc_gen: Any, packed: Mapping[str, Any], device: Any
+) -> Any:
+    """Encode stacked window-set tensors into pooled embeddings `[B, E]`.
+
+    Goes through `encode_windows`, the entry point training uses, rather than
+    `encode`, which would re-derive token ids by hashing position.
+    """
+    kwargs = {key: packed[key].to(device) for key in GEN_WINDOW_KEYS}
+    out = enc_gen.encode_windows(**kwargs, return_set_tokens=False)
+    return out
 
 
 def prepare_ehr_payload(

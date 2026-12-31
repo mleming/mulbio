@@ -1876,6 +1876,106 @@ def _tensorize_ehr_txt(
                 )
     return written
 
+def _ensure_variant_annotations(
+    *,
+    dataset: str,
+    tier2_root: Path,
+    annotate_cadd: Path | None,
+    annotate_spec: Path | None,
+    genome_build: str | None,
+    overwrite: bool,
+    dry_run: bool,
+) -> None:
+    """Build `ntv3_deltas.pt` from annotation tables, if sources were given.
+
+    This runs here rather than in `2_preprocess.py` because the annotation tables
+    are not part of a cohort's download -- they are fetched separately and may not
+    exist when preprocessing runs.
+
+    Without the file the trunk embeds every rare variant as
+    `rare_set_token + ntv3_proj(0)`, and `ntv3_proj` opens with a LayerNorm, so
+    that is the layer's own bias: one constant shared by every rare variant in the
+    cohort. The run is still valid, so this only warns -- but it warns, because
+    the previous behaviour was to proceed in silence.
+    """
+    out_path = tier2_root / "ntv3_deltas.pt"
+    if annotate_cadd is None and annotate_spec is None:
+        if not out_path.is_file():
+            print(
+                f"[ANNOTATE:{dataset}] no {out_path.name}: every rare variant will "
+                "share one embedding, because the ID-free stream has no functional "
+                "vector to carry. Pass --annotate-cadd / --annotate-spec, or run "
+                "scripts/annotate_variants.py."
+            )
+        return
+
+    if out_path.is_file() and not overwrite:
+        print(f"[ANNOTATE:{dataset}] {out_path} exists; pass --overwrite to rebuild.")
+        return
+
+    catalog = tier2_root / "unique_variants.tsv.gz"
+    if not catalog.is_file():
+        raise FileNotFoundError(
+            f"--annotate-* was given but there is no variant catalog at {catalog}. "
+            "Run the genomics preprocess for this cohort first."
+        )
+    if not genome_build:
+        raise ValueError(
+            "--annotate-* requires --genome-build. Annotation tables are build-"
+            "specific, and a mismatch produces plausible, wrong scores rather than "
+            "an error."
+        )
+    if dry_run:
+        print(f"[DRY-RUN:{dataset}] would annotate {catalog} -> {out_path}")
+        return
+
+    from mulbio.data.variant_annotation import (
+        annotate_catalog,
+        build_variant_feature_lookup,
+        cadd_source,
+        check_hit_rates,
+        load_source_specs,
+        load_variant_catalog,
+        standardize_features,
+        write_sidecar,
+    )
+
+    sources = []
+    if annotate_cadd is not None:
+        sources.append(cadd_source(annotate_cadd))
+    if annotate_spec is not None:
+        sources.extend(load_source_specs(annotate_spec))
+
+    cat = load_variant_catalog(catalog)
+    result = annotate_catalog(cat, sources)
+    problems = check_hit_rates(result)
+    if problems:
+        raise RuntimeError(
+            "refusing to write variant annotations: "
+            + "; ".join(problems)
+            + ". Writing a near-empty table would look exactly like a cohort with "
+            "no annotations."
+        )
+    features, stats = standardize_features(result.features, result.feature_names)
+    lookup = build_variant_feature_lookup(cat, features)
+    tmp = out_path.parent / f".tmp_{out_path.name}"
+    torch.save(lookup, tmp)
+    tmp.replace(out_path)
+    write_sidecar(
+        out_path.with_suffix(".json"),
+        dataset=dataset,
+        build=genome_build,
+        result=result,
+        stats=stats,
+        sources=sources,
+        written=len(lookup),
+    )
+    print(
+        f"[ANNOTATE:{dataset}] wrote {len(lookup):,} variant vectors "
+        f"({len(result.feature_names)} dims) -> {out_path}"
+    )
+
+
 def _tensorize_gen(
     *,
     dataset: str,
@@ -2027,6 +2127,9 @@ def run_cohort_tensorize(
     rebuild_grammar: bool = False,
     min_free_gb: float = MIN_LOCAL_FREE_GB_DEFAULT,
     skip_manifest: bool = False,
+    annotate_cadd: Path | None = None,
+    annotate_spec: Path | None = None,
+    genome_build: str | None = None,
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> dict[str, int]:
@@ -2097,6 +2200,15 @@ def run_cohort_tensorize(
         )
 
     if "gen" in plan.req_mods:
+        _ensure_variant_annotations(
+            dataset=dataset,
+            tier2_root=plan.tier2_root,
+            annotate_cadd=annotate_cadd,
+            annotate_spec=annotate_spec,
+            genome_build=genome_build,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
         counts["gen"] += _tensorize_gen(
             dataset=dataset,
             tier2_root=plan.tier2_root,
@@ -2185,6 +2297,28 @@ def build_tensorize_parser(
     p.add_argument("--ntv3-dim", type=int, default=64)
     p.add_argument("--genomic-window-size", type=int, default=1024)
     p.add_argument("--log-every-subjects", type=int, default=100)
+    p.add_argument(
+        "--annotate-cadd",
+        type=Path,
+        default=None,
+        help=(
+            "Path to CADD whole_genome_SNVs.tsv.gz. Builds ntv3_deltas.pt before "
+            "tensorizing `gen`, so rare variants carry a functional vector rather "
+            "than sharing one constant embedding."
+        ),
+    )
+    p.add_argument(
+        "--annotate-spec",
+        type=Path,
+        default=None,
+        help="JSON file describing further annotation sources (see annotate_variants.py).",
+    )
+    p.add_argument(
+        "--genome-build",
+        type=str,
+        default=None,
+        help="Genome build the cohort was called against; required with --annotate-*.",
+    )
     p.add_argument("--grammar-from", type=str, default=None)
     p.add_argument("--rebuild-grammar", action="store_true")
     p.add_argument("--min-free-gb", type=float, default=default_min_free_gb)
