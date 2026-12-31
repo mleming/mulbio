@@ -4,7 +4,6 @@
   "_note_official_split": "`use_official_split` is true and discovery will include mimic_iv, which publishes a split. Until datasets/mimic_iv/1_download.py has fetched mimic-cxr-2.0.0-split.csv.gz this run raises OfficialSplitUnavailable rather than falling back to the hash split -- that is the intended behaviour, not a bug. Cohorts that publish no split (adni, eicu) keep the hash split regardless.",
   "model": {
     "modality": "ehr_tab",
-    "vocab_size": 4096,
     "embed_dim": 256,
     "num_heads": 8,
     "depth": 6,

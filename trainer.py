@@ -97,6 +97,9 @@ from mulbio.data.collate import (  # noqa: E402
 )
 from mulbio.data.dataset import VisitViewDataset
 from mulbio.data.discovery import is_auto, resolve_datasets  # noqa: E402
+from mulbio.data.ehr_tab_vocab import (  # noqa: E402
+    DEFAULT_EHR_TAB_VOCAB_SIZE,
+)
 from mulbio.data.splits import (  # noqa: E402
     SubjectSplitAssignment,
     build_pair_dataset_splits,
@@ -220,7 +223,9 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
             depth=depth,
         )
     if modality in {"ehr", "ehr_tab", "ehr_txt"}:
-        default_vocab = 32768 if modality == "ehr_txt" else 16384
+        default_vocab = (
+            32768 if modality == "ehr_txt" else DEFAULT_EHR_TAB_VOCAB_SIZE
+        )
         # Opt-in: absent `model.text_encoder` keeps the from-scratch trunk, so existing
         # ehr_txt checkpoints load unchanged and `transformers` stays out of the path.
         text_name = model_cfg.get("text_encoder")
@@ -779,8 +784,24 @@ def _binned_tab_to_event_sequences(
             code_ids[b, 0] = 1
             continue
         if t_idx.numel() > max_events:
-            t_idx = t_idx[-max_events:]
-            f_idx = f_idx[-max_events:]
+            # Subsample uniformly across the stay rather than keeping the tail.
+            # `torch.nonzero` returns row-major order, so these indices are
+            # already ascending in time; taking the last `max_events` discarded
+            # everything before the final hours (at ICU charting density that was
+            # hours 0-119 of 128, i.e. the trunk saw only the last ~8 hours of a
+            # five-day stay). This trunk models trajectories, so coverage of the
+            # whole stay matters more than resolution at its end. `linspace` is
+            # deterministic, so evaluation stays reproducible.
+            sel = (
+                torch.linspace(
+                    0, t_idx.numel() - 1, max_events, device=device
+                )
+                .round()
+                .long()
+                .unique()
+            )
+            t_idx = t_idx[sel]
+            f_idx = f_idx[sel]
         k = t_idx.numel()
         # Use canonical cross-cohort feature_token_ids when present; fallback to f_idx + 1
         if feature_token_ids is not None:
@@ -856,7 +877,10 @@ def forward_modality_batch(
 
         if modality in {"ehr", "ehr_tab", "ehr_txt"}:
             vocab_size = int(
-                model_cfg.get("vocab_size", 32768 if chosen == "ehr_txt" else 16384)
+                model_cfg.get(
+                    "vocab_size",
+                    32768 if chosen == "ehr_txt" else DEFAULT_EHR_TAB_VOCAB_SIZE,
+                )
             )
             max_events = int(data_cfg.get("ehr_max_events", 256))
             raw_trim = data_cfg.get("trim_scale", [0.50, 1.0])
@@ -998,7 +1022,9 @@ def forward_modality_batch(
 
     # EHR modalities: ehr_txt, ehr_tab, or legacy ehr
     vocab_size = int(
-        model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 16384)
+        model_cfg.get(
+            "vocab_size", 32768 if modality == "ehr_txt" else DEFAULT_EHR_TAB_VOCAB_SIZE
+        )
     )
     max_events = int(data_cfg.get("ehr_max_events", 256))
 

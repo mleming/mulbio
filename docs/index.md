@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="MulBio beaver mascot" class="mulbio-hero-logo" width="180" />
+</p>
+
 # MulBio Python Documentation
 
 **MulBio** (`pip install mulbio`) provides three modality-specific Joint-Embedding Predictive Architectures (JEPAs) for **Whole-Genome Sequencing**, **3D/2D Medical Imaging**, and **Longitudinal Electronic Health Records (EHR)** that project onto a unified patient latent space $Z$ for world-model trajectory rollouts and right-censored survival prediction.

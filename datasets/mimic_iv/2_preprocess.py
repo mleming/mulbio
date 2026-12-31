@@ -1711,7 +1711,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Restrict cohort selection to subjects with at least one downloaded chest X-ray JPEG on disk.",
     )
-    parser.add_argument("--top-k-items", type=int, default=128)
+    parser.add_argument("--top-k-items", type=int, default=512)
     parser.add_argument(
         "--num-buckets",
         type=int,
