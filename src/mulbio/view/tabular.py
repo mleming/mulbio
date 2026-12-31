@@ -481,6 +481,52 @@ def load_tabular_bundle(target_str: str) -> TabularSubjectBundle:
     raise ValueError(f"Unsupported tabular file format: {path}")
 
 
+def _humanize_visit_labels(labels: Sequence[str], max_width: int = 15) -> list[str]:
+    """Format ISO timestamps/dates compactly so column headers never truncate mid-minute."""
+    from datetime import datetime
+    import re
+
+    iso_re = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?")
+    parsed: list[tuple[datetime | None, bool, str]] = []
+    years: set[int] = set()
+    dates_seen: set[tuple[int, int, int]] = set()
+
+    for raw in labels:
+        s = raw.strip()
+        m = iso_re.match(s)
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            has_time = m.group(4) is not None
+            hh = int(m.group(4)) if has_time else 0
+            mm = int(m.group(5)) if has_time else 0
+            try:
+                dt = datetime(y, mo, d, hh, mm)
+                years.add(y)
+                dates_seen.add((y, mo, d))
+                parsed.append((dt, has_time, s))
+                continue
+            except ValueError:
+                pass
+        parsed.append((None, False, s))
+
+    same_year = len(years) == 1
+    out: list[str] = []
+    for dt, has_time, raw in parsed:
+        if dt is None:
+            out.append(raw[:max_width])
+        elif has_time:
+            if same_year:
+                # e.g. "Oct 24, 05:15" (13 chars, fits cleanly in 15)
+                out.append(dt.strftime("%b %d, %H:%M"))
+            else:
+                # e.g. "28-10-24 05:15" (14 chars)
+                out.append(dt.strftime("%y-%m-%d %H:%M"))
+        else:
+            # Date-only: e.g. "Oct 24, 2128" (12 chars)
+            out.append(dt.strftime("%b %d, %Y"))
+    return out
+
+
 def _format_cell(val: float, observed: bool) -> str:
     if not observed:
         return "—"
@@ -517,7 +563,7 @@ def format_tabular_summary(bundle: TabularSubjectBundle, max_features: int = 40)
 
     lines.append("-" * 84)
     shown_visits = min(t_len, 6)
-    col_hdrs = [v[:16] for v in bundle.visit_labels[:shown_visits]]
+    col_hdrs = _humanize_visit_labels(bundle.visit_labels[:shown_visits], max_width=14)
     hdr_row = f"{'Feature':<28} {'Obs':>5}  " + "  ".join(f"{h:>14}" for h in col_hdrs)
     lines.append(hdr_row)
     lines.append("-" * len(hdr_row))
@@ -645,8 +691,9 @@ def run_tabular_tui(bundle: TabularSubjectBundle, initial_filter: str = "") -> N
             visit_offset = max(0, min(visit_offset, max(0, t_len - avail_cols)))
             v_slice = range(visit_offset, min(t_len, visit_offset + avail_cols))
 
+            nice_lbls = _humanize_visit_labels(bundle.visit_labels, max_width=cell_w)
             col_hdr = f" {'Feature':<{feat_col_w}} {'Obs':>{obs_col_w}} " + " ".join(
-                f"{bundle.visit_labels[vi][:cell_w]:>{cell_w}}" for vi in v_slice
+                f"{nice_lbls[vi]:>{cell_w}}" for vi in v_slice
             )
             _safe_addstr(stdscr, 3, 0, col_hdr.ljust(w_usable), w_usable, c_hdr)
 
