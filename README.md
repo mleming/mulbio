@@ -514,67 +514,17 @@ provenance (source, commit, seed) stamped into every figure.
 > [!IMPORTANT]
 > **Data governance.** MulBio distributes source code and model weights only. No raw patient
 > records or credentialed DUA datasets are hosted in this repository, bundled into the pip package,
-> or served by the web demo. Request access from each custodian directly. Portal-gated cohorts such
-> as ADNI require credentials before `1_download.py` can fetch anything.
+> or served by the web demo. All example inputs and evaluation artifacts committed to this
+> repository (`web/data/`, `web/samples/`, and `tests/`) are purely synthetic.
 
-Large unimodal corpora sharpen individual trunks; **multi-modality bridge cohorts** are what train
-the `SharedLatentSpace` adapters and cross-modal translators. Counts and sizes are approximate and
-vary with release version and selected derivatives.
+MulBio currently ships ETL pipelines for **10 biomedical cohorts** spanning genomics (`gen`),
+medical imaging (`im`), structured EHR (`ehr_tab`), and clinical text (`ehr_txt`) — from open
+public repositories (`1000_genomes`, `hgdp`, `openneuro`, `ixi`) to credentialed clinical and
+multimodal bridge cohorts (`mimic_iv`, `eicu`, `hirid`, `adni`, `oasis`, `abide`).
 
-**Legend** — ✅ available · — not present. Italics mark a partial or derived subset rather than the full modality.
-Tick the first column as you acquire and process each cohort.
-
-### Synthetic Data Disclosure
-
-All example inputs and evaluation artifacts committed to this repository (`web/data/`, `web/samples/demo_patient.json`, and test fixtures under `tests/`) are purely synthetic.
-
-1. **Generation method:** Synthetic cohorts are generated purely from mathematical simulation (random Gaussian factors, synthetic geometric 3D phantoms, and planted linear relationships) using alphanumeric identifiers (`SYN00000` to `SYN00479`).
-2. **Purpose:** These synthetic artifacts exist solely to power automated CI testing, quick-start demos, and the static GitHub Pages documentation site without requiring access to controlled cohorts.
-3. **Code:** The exact generation methodology is open-source and reproducible via [`scripts/build_pages_assets.py`](scripts/build_pages_assets.py) and [`tests/conftest.py`](tests/conftest.py).
-4. **No participant data:** No individual-level UK Biobank data (or any other controlled-access participant-level clinical or genomic data) was used to generate, calibrate, or derive any synthetic data committed to this repository.
-
-### Integrated cohorts
-
-These have working ETL in this repository.
-
-| ☑ | Cohort | `gen` | `im` | `ehr_tab` | `ehr_txt` | Access tier | Subjects | Raw size | ETL |
-| :---: | ----- | :---: | :---: | :---: | :---: | ----- | ----- | ----- | ----- |
-| ⬜ | [1000 Genomes (30x GRCh38)](https://www.internationalgenome.org/data-portal/data-collection/30x-grch38) | ✅ | — | — | — | Open ([EBI FTP](http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/) / IGSR) | 3,202 (2,504 unrelated + 698 trio) | 70–90 GB phased chr1–22 `.vcf.gz` | [`1000_genomes/`](datasets/1000_genomes) |
-| ⬜ | [ADNI](https://adni.loni.usc.edu/data-samples/access-data/) | ✅ | ✅ | ✅ | ✅ | Open w/ DUA ([LONI IDA](https://ida.loni.usc.edu/)) | 2,500–3,000+ longitudinal (ADNI-1/GO/2/3/4) | 250–500+ GB (~295 GB structural MRI) | [`adni/`](datasets/adni) |
-| ⬜ | [MIMIC-IV v3.1](https://physionet.org/content/mimiciv/) + [MIMIC-CXR-JPG](https://physionet.org/content/mimic-cxr-jpg/) + [Note](https://physionet.org/content/mimic-iv-note/) + [ECG](https://physionet.org/content/mimic-iv-ecg/) | — | ✅ | ✅ | ✅ | Credentialed ([PhysioNet](https://physionet.org/) CITI + DUA) | ~365k patients; 65,379 w/ CXR (377,110 images) | 8–12 GB tables + 550–600 GB CXR-JPG | [`mimic_iv/`](datasets/mimic_iv) |
-| ⬜ | [OASIS-3 & OASIS-4](https://sites.wustl.edu/oasisbrains/) | — | ✅ | ✅ *CDR only* | — | Open w/ DUA ([NITRC / XNAT](https://www.nitrc.org/projects/oasis)) | ~2,000+ (1,378 OASIS-3; 663 OASIS-4) | 150–400+ GB structural MRI | [`oasis/`](datasets/oasis) |
-| ⬜ | [ABIDE-I & ABIDE-II](https://fcon_1000.projects.nitrc.org/indi/abide/) | — | ✅ | ✅ *phenotypic* | — | Open w/ login ([NITRC](https://www.nitrc.org/projects/abide/) / INDI S3) | 2,226 across 20+ sites | 35–60 GB structural T1w | [`abide/`](datasets/abide) |
-| ⬜ | [eICU Collaborative Research Database](https://physionet.org/content/eicu-crd/) | — | — | ✅ | — | Credentialed (PhysioNet CITI + DUA) | ~139k patients, 200k+ ICU stays, 208 hospitals | 2.5–3.5 GB `.csv.gz` | [`eicu/`](datasets/eicu) |
-| ⬜ | [OpenNeuro (BIDS)](https://openneuro.org/) | — | ✅ | — | — | Open CC0 (AWS S3 / DataLad) | 55,000+ across 1,000+ datasets | 5–100+ GB per collection | [`openneuro/`](datasets/openneuro) |
-| ⬜ | [IXI Dataset](https://brain-development.org/ixi-dataset/) | — | ✅ | — | — | Open CC BY-SA 3.0 ([Imperial](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/)) | 581 healthy adults across 3 sites | 12–27 GB multi-contrast `.tar` | [`ixi/`](datasets/ixi) |
-| ⬜ | [HGDP (30x GRCh38)](https://www.internationalgenome.org/data-portal/data-collection/hgdp) | ✅ | — | — | — | Open ([Sanger FTP](ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/) / gnomAD) | 929 across 54 populations (7 regions) | ~390 GB full chr1–22,X,Y `.vcf.gz` | [`hgdp/`](datasets/hgdp) |
-| ⬜ | [HiRID v1.1.1](https://physionet.org/content/hirid/) | — | — | ✅ | — | Credentialed (PhysioNet CITI + DUA) | 33,905 ICU admissions (Bern / Inselspital) | 7–14 GB Parquet / CSV `.tar.gz` | [`hirid/`](datasets/hirid) |
-
-[`datasets/mimic_iv/1_download.py`](datasets/mimic_iv/1_download.py) fetches MIMIC-IV, MIMIC-CXR-JPG,
-MIMIC-CXR reports, MIMIC-IV-Note and MIMIC-IV-ECG, and bounds the 550 GB image pull with
-`--cxr-max-images`, `--cxr-max-subjects`, `--cxr-partitions` or `--cxr-metadata-only`.
-[MIMIC-IV-Echo](https://physionet.org/content/mimic-iv-echo/) is not yet wired in. Other per-cohort
-notes live alongside their scripts, e.g. the default 7-study pack in
-[`datasets/openneuro/README.md`](datasets/openneuro/README.md).
-
-### Candidate cohorts
-
-Targeted for future ETL. Roles are what each would contribute, not what is implemented.
-
-| ☑ | Cohort | `gen` | `im` | `ehr_tab` | `ehr_txt` | Access tier | Subjects | Raw size | Role in MulBio |
-| :---: | ----- | :---: | :---: | :---: | :---: | ----- | ----- | ----- | ----- |
-| ⬜ | [MIMIC-IV Clinical Database Demo](https://physionet.org/content/mimic-iv-demo/) | — | — | ✅ | — | **Open ODC-By, no login** | 100 patients, 275 admissions | 15–25 MB | The one cohort with no access barrier — CI fixtures and shareable tutorials |
-| ⬜ | [UK Biobank](https://www.ukbiobank.ac.uk/) / [All of Us](https://www.researchallofus.org/) | ✅ | ✅ | ✅ | ✅ | Institutional / cloud workbench | 500k UKB (100k imaging) / 400k+ AoU (245k+ WGS) | Petabyte-scale; 5–50+ GB per extract | Population-scale paired WGS + MRI + EHR trajectory modelling |
-| ⬜ | [TCGA](https://portal.gdc.cancer.gov/) & [CPTAC](https://proteomics.cancer.gov/programs/cptac) ([TCIA](https://www.cancerimagingarchive.net/)) | ✅ | ✅ | ✅ | ✅ *path reports* | Open / controlled germline (NCI GDC) | 11,000+ TCGA, 1,500+ CPTAC (4,000+ w/ scans) | 50–200 GB clinical to multi-TB imaging | Genomics ↔ imaging ↔ survival bridge |
-| ⬜ | [ROSMAP / AMP-AD](https://adknowledgeportal.synapse.org/) | ✅ | ✅ *subset MRI* | ✅ | — | Controlled DUA (Synapse) | 3,500+ enrolled, 1,200+ w/ WGS | 50–150 GB WGS + clinical | Paired WGS, cognitive trajectories, neuropathology outcomes |
-| ⬜ | [CheXpert Plus](https://aimi.stanford.edu/datasets/chexpert-plus) / [PadChest](https://bimcv.cipf.es/bimcv-projects/padchest/) / [NIH ChestX-ray14](https://nihcc.app.box.com/v/ChestXray-NIHCC) | — | ✅ | — | ✅ *reports* | Open / academic DUA | 64,540 / 67,000 / 30,805 patients (500k+ CXRs) | 11 GB to ~1 TB full-res | Large-scale radiograph ↔ report synthesis probing |
-| ⬜ | [MIMIC-IV-ED](https://physionet.org/content/mimic-iv-ed/) | — | — | ✅ *triage* | — | Credentialed (PhysioNet) | ~205k patients, 425k ED stays | 500–700 MB `.csv.gz` | ED triage vitals linked to inpatient trajectories |
-| ⬜ | [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (EASY/DANS + DUA) | 20,109 patients, 23,106 ICU admissions | 7–12 GB `.csv.gz` | European ICU series complementing MIMIC-IV, eICU & HiRID |
-| ⬜ | [Human Connectome Project](https://www.humanconnectome.org/study/hcp-young-adult) | — *(twin/SNP restricted)* | ✅ | — | — | Open w/ data use terms ([ConnectomeDB](https://balsa.wustl.edu/)) | 1,206 young adults (1,113 w/ 3T/7T) | 40–80 GB structural subset | High-resolution 3T/7T spatial representation learning |
-| ⬜ | [BraTS](https://www.synapse.org/brats) & [RSNA Intracranial Hemorrhage](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection) | — | ✅ | — | — | Open competition / academic | 1,250–2,000+ BraTS; 25,000+ RSNA exams | 15–35 GB + ~180 GB | Neuro-oncology MRI and acute head CT linear-probe benchmarks |
-| ⬜ | [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) | ✅ | — | — | — | Open (IGSR / EBI / Harvard) | 300 SGDP across 142 populations | 10–25 GB phased WGS | High-diversity global panel complementing 1000 Genomes & HGDP |
-| ⬜ | [HGSVC](https://www.internationalgenome.org/data-portal/data-collection/hgsvc3) | ✅ | — | — | — | Open (IGSR / [hgsvc.org](https://www.hgsvc.org/resources)) | 65–70 haplotype-resolved samples | 5–20 GB phased SV/indel VCFs | Haplotype-resolved structural variants overlapping 1000 Genomes |
-| ⬜ | [ClinVar](https://www.ncbi.nlm.nih.gov/clinvar/) & [gnomAD v4](https://gnomad.broadinstitute.org/downloads) | ✅ *(annotation)* | — | — | — | Open (NCBI FTP / Broad) | 807,162 gnomAD individuals; 2.5M+ ClinVar records | 200 MB to 450–600 GB | Pathogenicity labels and allele frequencies for rare-variant perturbations |
+See **[`datasets/README.md`](datasets/README.md)** for the full integrated and candidate cohort
+catalog, access-difficulty levels, synthetic data disclosure, three-tier storage contract, and
+step-by-step ETL usage.
 
 ## Inspecting data and outputs
 
