@@ -39,6 +39,91 @@ from pathlib import Path
 from typing import Any
 
 
+def _extract_help_options(script_path: Path) -> list[str]:
+    """Return formatted option lines from `<script> --help` (excluding `-h/--help`)."""
+    import subprocess as _sp
+
+    if not script_path.is_file():
+        return []
+    try:
+        proc = _sp.run(
+            [sys.executable, str(script_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except Exception:
+        return []
+    out = proc.stdout or ""
+    if not out:
+        return []
+
+    lines = out.splitlines()
+    in_opts = False
+    opt_lines: list[str] = []
+    for ln in lines:
+        low = ln.strip().lower()
+        if low in ("options:", "optional arguments:"):
+            in_opts = True
+            continue
+        if not in_opts:
+            continue
+        if ln and not ln[0].isspace() and ln.rstrip().endswith(":"):
+            break
+        if re.match(r"^\s*-h,\s*--help\b", ln):
+            continue
+        if ln.strip():
+            opt_lines.append(ln)
+    return opt_lines
+
+
+def _resolve_stage_scripts(scope: dict, stage: str) -> list[Path]:
+    """Best-effort discovery of dataset stage scripts from the caller's local scope."""
+    targets = ("1_download.py",) if stage == "download" else ("2_preprocess.py", "3_tensorize.py")
+    found: list[Path] = []
+
+    for val in scope.values():
+        if isinstance(val, (Path, str)):
+            p = Path(val)
+            if p.name in targets and p.is_file() and p not in found:
+                found.append(p)
+    if found:
+        return found
+
+    ds_dir: Path | None = None
+    for key in ("dataset_dir", "cohort_dir", "ds_dir", "dataset", "cohort", "ds", "ds_name", "selected_dataset"):
+        val = scope.get(key)
+        if not val:
+            continue
+        p = Path(str(val))
+        if p.is_dir() and any((p / t).is_file() for t in targets):
+            ds_dir = p
+            break
+        cand = Path("datasets") / str(val)
+        if cand.is_dir() and any((cand / t).is_file() for t in targets):
+            ds_dir = cand
+            break
+
+    if ds_dir is not None:
+        for t in targets:
+            sp = ds_dir / t
+            if sp.is_file():
+                found.append(sp)
+    return found
+
+
+def _print_cli_flag_hints(scope: dict, stage: str) -> None:
+    """Print available CLI flags for the target stage script(s) before prompting the user."""
+    scripts = _resolve_stage_scripts(scope, stage)
+    for sp in scripts:
+        opt_lines = _extract_help_options(sp)
+        if not opt_lines:
+            continue
+        print(f"\nAvailable flags for {sp}:")
+        for ln in opt_lines:
+            print(ln)
+
+
 def resolve_repo_root() -> Path:
     here = Path(__file__).resolve().parent
     for cand in (here, here.parent, Path.cwd().resolve()):
@@ -1470,6 +1555,7 @@ def build_dataset_workflow(
                 dl_flags.append(dl_ow_flag)
 
     if stage == "1_download.py":
+        _print_cli_flag_hints(locals(), "download")
         extra_dl = prompt_text(
             "Optional extra 1_download.py CLI flags (press Enter for none, e.g. --min-free-gb 30)",
             default="",
@@ -1483,6 +1569,7 @@ def build_dataset_workflow(
         )
         if extra_dl:
             dl_flags.append(extra_dl)
+        _print_cli_flag_hints(locals(), "preprocess_tensorize")
         extra_proc = prompt_text(
             "Optional extra 2_preprocess / 3_tensorize CLI flags (press Enter for none)",
             default="",
