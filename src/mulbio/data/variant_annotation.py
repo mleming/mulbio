@@ -632,8 +632,9 @@ def write_sidecar(
 # --- automatic CADD download & local lookup cache ---------------------------
 
 CADD_DEFAULT_VERSION = "v1.7"
-CADD_DOWNLOAD_BASE = "https://krishna.gs.washington.edu/download/CADD"
-CADD_REST_API_BASE = "https://cadd.gs.washington.edu/api/v1.0"
+CADD_DOWNLOAD_BASE = "https://kircherlab.bihealth.org/download/CADD"
+CADD_DOWNLOAD_FALLBACK = "https://krishna.gs.washington.edu/download/CADD"
+CADD_REST_API_BASE = "https://cadd.bihealth.org/api/v1.0"
 
 #: Upstream CADD v1.7 file registry `(filename, expected_md5_or_None, approx_gb)`.
 CADD_UPSTREAM_FILES: dict[tuple[str, str], tuple[str, str | None, float]] = {
@@ -967,13 +968,27 @@ def ensure_cadd_table(
     file_url = f"{base_url.rstrip('/')}/{version}/{norm_build}/{fname}"
     dest_tsv = root / fname
     print(f"[CADD-CACHE] Ensuring CADD {norm_build}-{version} ({part}) -> {dest_tsv}")
-    _download_resumable_cadd_file(
-        file_url,
-        dest_tsv,
-        expected_md5=exp_md5,
-        required_gb=approx_gb,
-        min_free_gb=min_free_gb,
-    )
+    try:
+        _download_resumable_cadd_file(
+            file_url,
+            dest_tsv,
+            expected_md5=exp_md5,
+            required_gb=approx_gb,
+            min_free_gb=min_free_gb,
+        )
+    except Exception as primary_err:
+        if base_url.rstrip("/") == CADD_DOWNLOAD_FALLBACK.rstrip("/"):
+            raise
+        fallback_url = f"{CADD_DOWNLOAD_FALLBACK.rstrip('/')}/{version}/{norm_build}/{fname}"
+        print(f"[CADD-CACHE] Primary mirror failed ({primary_err}); retrying UW fallback -> {fallback_url}")
+        file_url = fallback_url
+        _download_resumable_cadd_file(
+            file_url,
+            dest_tsv,
+            expected_md5=exp_md5,
+            required_gb=approx_gb,
+            min_free_gb=min_free_gb,
+        )
     # Also fetch the small (~2.6 MB) tabix `.tbi` index best-effort for fast locus queries
     tbi_dest = Path(f"{dest_tsv}.tbi")
     if not tbi_dest.is_file():
