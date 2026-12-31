@@ -19,6 +19,7 @@ import struct
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -1332,43 +1333,44 @@ def _resolve_reference_grammar(spec: str) -> Path:
     )
 
 
-def run_cohort_tensorize(
+@dataclass(frozen=True)
+class _CohortPlan:
+    """Everything `run_cohort_tensorize` resolves before any tensor is written.
+
+    Pulled out of the run function so the selection rules -- which subjects, which
+    modalities, which body part, which dtypes -- can be read, and tested, without
+    the four hundred lines of writing that follow them.
+    """
+
+    tier2_root: Path
+    tier3_root: Path
+    out_dt: torch.dtype
+    eff_tab_dt: torch.dtype
+    vol_shape: tuple[int, int, int]
+    filter_bp: str | None
+    req_mods: set[str]
+    all_subj_dirs: list[Path]
+    prefixes: tuple[str, ...]
+    target_dirs: list[Path]
+    target_sids: list[str]
+
+
+def _resolve_cohort_plan(
     *,
     dataset: str,
-    preproc_dir: Path | None = None,
-    out_dir: Path | None = None,
-    modalities: Sequence[str] | None = None,
-    subjects: Sequence[str] | None = None,
-    subject_prefixes: Sequence[str] | None = None,
-    max_subjects: int | None = 0,
-    seed: int = 42,
-    dtype: str = "float16",
-    tab_dtype: str | None = None,
-    grid_size: int = 128,
-    target_shape: tuple[int, int, int] | None = None,
-    body_part: str = "all",
-    cxr_size: tuple[int, int] = (512, 512),
-    shard_mode: str = "bin",
-    bin_hours: float = 1.0,
-    max_time_bins: int = 128,
-    z_clip: float = 10.0,
-    rebuild_scaler: bool = False,
-    tokenizer: str = "emilyalsentzer/Bio_ClinicalBERT",
-    max_seq_len: int = 512,
-    age_prefix: bool = True,
-    window_bp: int = 50_000,
-    min_common_count: int = 3,
-    max_merges_per_window: int = 32,
-    ntv3_dim: int = 64,
-    genomic_window_size: int = 1024,
-    log_every_subjects: int = 100,
-    grammar_from: str | None = None,
-    rebuild_grammar: bool = False,
-    min_free_gb: float = MIN_LOCAL_FREE_GB_DEFAULT,
-    skip_manifest: bool = False,
-    overwrite: bool = False,
-    dry_run: bool = False,
-) -> dict[str, int]:
+    preproc_dir: Path | None,
+    out_dir: Path | None,
+    modalities: Sequence[str] | None,
+    subjects: Sequence[str] | None,
+    subject_prefixes: Sequence[str] | None,
+    max_subjects: int | None,
+    dtype: str,
+    tab_dtype: str | None,
+    grid_size: int,
+    target_shape: tuple[int, int, int] | None,
+    body_part: str,
+) -> _CohortPlan:
+    """Resolve roots, dtypes and the subject selection for one cohort run."""
     tier2_root = _tier_root(dataset, "2_preprocessed", preproc_dir)
     tier3_root = _tier_root(dataset, "3_tensor", out_dir)
     if not tier2_root.is_dir():
@@ -1416,353 +1418,561 @@ def run_cohort_tensorize(
     target_dirs = filtered_dirs[:limit] if limit is not None else filtered_dirs
     target_sids = [d.name for d in target_dirs]
 
-    counts: dict[str, int] = {"im": 0, "ehr_tab": 0, "ehr_txt": 0, "gen": 0}
+    return _CohortPlan(
+        tier2_root=tier2_root,
+        tier3_root=tier3_root,
+        out_dt=out_dt,
+        eff_tab_dt=eff_tab_dt,
+        vol_shape=vol_shape,
+        filter_bp=filter_bp,
+        req_mods=req_mods,
+        all_subj_dirs=all_subj_dirs,
+        prefixes=prefixes,
+        target_dirs=target_dirs,
+        target_sids=target_sids,
+    )
 
-    if "im" in req_mods:
-        nib_mod: Any | None = None
+def _tensorize_subject_niftis(
+    *,
+    niftis: Sequence[Path],
+    subj_dir: Path,
+    im_dir: Path,
+    sid: str,
+    tier3_root: Path,
+    tl_lookup: Mapping[str, dict[str, Any]],
+    t2_t0: str | None,
+    static_covs: Mapping[str, Any],
+    filter_bp: str | None,
+    vol_shape: tuple[int, int, int],
+    out_dt: torch.dtype,
+    nib_mod: Any | None,
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> tuple[int, list[dict[str, Any]], bool, Any | None]:
+    """Write one subject's 3D volumes.
+
+    Returns `(written, tier3_events, touched, nib_mod)`. `nib_mod` is threaded
+    through rather than imported per subject: `_try_nibabel` is the slow part and
+    a cohort run calls this once per subject.
+
+    `touched` is not `written > 0`: a subject whose tensors already exist is
+    untouched by this run but still needs its Tier-3 timeline kept in step.
+    """
+    written = 0
+    t3_events: list[dict[str, Any]] = []
+    subj_touched = False
+    for nii_path in niftis:
+        bp, meta, pt_name = _resolve_nifti_event_meta(
+            nii_path, subj_dir, tl_lookup, t2_t0
+        )
+        if filter_bp and bp != filter_bp:
+            continue
+        is_flat_im = nii_path.parent == im_dir
+        out_im_target = (
+            (tier3_root / sid / "im")
+            if is_flat_im
+            else (tier3_root / sid / "im" / bp)
+        )
+        out_pt = out_im_target / pt_name
+
+        if out_pt.is_file() and not overwrite:
+            subj_touched = True
+        elif dry_run:
+            written += 1
+            subj_touched = True
+        else:
+            if nib_mod is None:
+                nib_mod = _try_nibabel()
+            ensure_free_space(
+                tier3_root, extra_bytes=8 * (1024**2), min_free_gb=min_free_gb
+            )
+            payload = compile_nifti_to_tensor(
+                nii_path=nii_path,
+                body_part=bp,
+                meta=meta,
+                static_covs=static_covs,
+                target_shape=vol_shape,
+                out_dtype=out_dt,
+                nib_mod=nib_mod,
+            )
+            save_tensor_atomic(payload, out_pt, min_free_gb=min_free_gb)
+            written += 1
+            subj_touched = True
+
+        ev_copy = dict(meta)
+        ev_copy["rel_path"] = out_pt.relative_to(tier3_root / sid).as_posix()
+        t3_events.append(ev_copy)
+    return written, t3_events, subj_touched, nib_mod
+
+
+def _tensorize_subject_radiographs(
+    *,
+    radiographs: Sequence[Path],
+    subj_dir: Path,
+    im_dir: Path,
+    sid: str,
+    tier3_root: Path,
+    t2_t0: str | None,
+    filter_bp: str | None,
+    cxr_size: tuple[int, int],
+    out_dt: torch.dtype,
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> tuple[int, bool]:
+    """Write one subject's 2D radiographs. Returns `(written, touched)`."""
+    written = 0
+    subj_touched = False
+    for jpg_path in radiographs:
+        require_tier2_temporal_name(jpg_path, "im")
+        rel_j = jpg_path.relative_to(subj_dir).as_posix()
+        bp = normalize_body_part(
+            extract_im_body_part(rel_j, default="chest")
+            if jpg_path.parent != im_dir
+            else "chest"
+        )
+        if filter_bp and bp != filter_bp:
+            continue
+        out_pt = tier3_root / sid / "im" / bp / f"{jpg_path.stem}.pt"
+        if out_pt.is_file() and not overwrite:
+            subj_touched = True
+            continue
+        if dry_run:
+            written += 1
+            subj_touched = True
+        else:
+            im_payload = cxr_jpg_to_tensor_dict(
+                jpg_path, cxr_size, out_dt, t2_t0, body_part=bp
+            )
+            save_tensor_atomic(im_payload, out_pt, min_free_gb=min_free_gb)
+            written += 1
+            subj_touched = True
+    return written, subj_touched
+
+
+def _tensorize_imaging(
+    *,
+    dataset: str,
+    tier2_root: Path,
+    tier3_root: Path,
+    target_dirs: Sequence[Path],
+    filter_bp: str | None,
+    vol_shape: tuple[int, int, int],
+    out_dt: torch.dtype,
+    cxr_size: tuple[int, int],
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> int:
+    """Write Tier-3 imaging tensors for each selected subject.
+
+    Handles both imaging readers: 3D NIfTI volumes, which keep the Tier-2 flat or
+    per-body-part layout they were found in, and 2D radiographs, which are always
+    filed under their body part. Returns the number of tensors written.
+    """
+    written = 0
+    nib_mod: Any | None = None
+    for subj_dir in target_dirs:
+        im_dir = subj_dir / "im"
+        if not im_dir.is_dir():
+            continue
+        sid = subj_dir.name
+        tl_data = _read_timeline_file(subj_dir)
+        t2_src = str(tl_data.get("t0_source") or "")
+        t2_t0 = (
+            str(tl_data["t0_iso"])
+            if (tl_data.get("t0_iso") and t2_src != "static_germline_cohort")
+            else None
+        )
+        static_covs = (
+            tl_data.get("static_covariates", {})
+            if isinstance(tl_data.get("static_covariates"), dict)
+            else {}
+        )
+        tl_lookup: dict[str, dict[str, Any]] = {}
+        for ev in tl_data.get("events", []):
+            if isinstance(ev, dict) and "rel_path" in ev:
+                tl_lookup[str(ev["rel_path"])] = ev
+
+        niftis = sorted(
+            p
+            for p in im_dir.rglob("*")
+            if p.is_file()
+            and not p.name.startswith((".", ".tmp_"))
+            and p.name.lower().endswith((".nii.gz", ".nii"))
+        )
+        radiographs = sorted(
+            p
+            for p in im_dir.rglob("*")
+            if p.is_file()
+            and not p.name.startswith((".", ".tmp_"))
+            and p.name.lower().endswith((".jpg", ".jpeg", ".png"))
+        )
+
+        n_written, t3_events, nii_touched, nib_mod = _tensorize_subject_niftis(
+            niftis=niftis,
+            subj_dir=subj_dir,
+            im_dir=im_dir,
+            sid=sid,
+            tier3_root=tier3_root,
+            tl_lookup=tl_lookup,
+            t2_t0=t2_t0,
+            static_covs=static_covs,
+            filter_bp=filter_bp,
+            vol_shape=vol_shape,
+            out_dt=out_dt,
+            nib_mod=nib_mod,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+        c_written, cxr_touched = _tensorize_subject_radiographs(
+            radiographs=radiographs,
+            subj_dir=subj_dir,
+            im_dir=im_dir,
+            sid=sid,
+            tier3_root=tier3_root,
+            t2_t0=t2_t0,
+            filter_bp=filter_bp,
+            cxr_size=cxr_size,
+            out_dt=out_dt,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+        written += n_written + c_written
+        subj_touched = nii_touched or cxr_touched
+
+        if subj_touched and not dry_run:
+            fallback_t0 = (
+                str(t3_events[0]["acq_date_iso"])
+                if (not t2_t0 and t3_events)
+                else t2_t0
+            )
+            _sync_subject_timeline_paths(
+                dataset=dataset,
+                sid=sid,
+                tier2_root=tier2_root,
+                tier3_root=tier3_root,
+                active_modalities={"im"},
+                tier3_events=t3_events or None,
+                fallback_t0_iso=fallback_t0,
+            )
+    return written
+
+def _tensorize_ehr_tab(
+    *,
+    dataset: str,
+    tier2_root: Path,
+    tier3_root: Path,
+    target_dirs: Sequence[Path],
+    target_sids: list[str],
+    all_subj_dirs: Sequence[Path],
+    seed: int,
+    shard_mode: str,
+    bin_hours: float,
+    max_time_bins: int,
+    z_clip: float,
+    eff_tab_dt: torch.dtype,
+    rebuild_scaler: bool,
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> int:
+    """Dispatch to whichever tabular arm this cohort's Tier-2 layout calls for.
+
+    Three mutually exclusive arms, chosen by which schema file sits at the Tier-2
+    root: ICU-style `visits.npz` + `static.npz` behind `ehr_tab_schema.json`,
+    per-encounter CSVs behind `ehr_tab_feature_spec.json`, and visits-only
+    `visits.npz` when neither is present. They normalise differently, so the
+    choice is not cosmetic. Returns the number of tensors written.
+    """
+    written = 0
+    if (tier2_root / "ehr_tab_schema.json").is_file():
+        all_icu_sids = [
+            d.name
+            for d in all_subj_dirs
+            if (d / "ehr_tab" / "visits.npz").is_file()
+            and (d / "ehr_tab" / "static.npz").is_file()
+        ]
+        if all_icu_sids:
+            _, n_shards = _compile_icu_npz_ehr_tab(
+                dataset=dataset,
+                tier2_root=tier2_root,
+                tier3_root=tier3_root,
+                target_sids=target_sids,
+                all_npz_sids=all_icu_sids,
+                seed=seed,
+                shard_mode=shard_mode,
+                z_clip=z_clip,
+                out_dtype=eff_tab_dt,
+                rebuild_scaler=rebuild_scaler,
+                min_free_gb=min_free_gb,
+                overwrite=overwrite,
+                dry_run=dry_run,
+            )
+            written += n_shards
+
+    elif (tier2_root / "ehr_tab_feature_spec.json").is_file():
+        feat_to_idx, feat_means, feat_stds = load_tab_feature_spec(tier2_root)
         for subj_dir in target_dirs:
-            im_dir = subj_dir / "im"
-            if not im_dir.is_dir():
+            t2_tab_dir = subj_dir / "ehr_tab"
+            if not t2_tab_dir.is_dir():
                 continue
             sid = subj_dir.name
             tl_data = _read_timeline_file(subj_dir)
-            t2_src = str(tl_data.get("t0_source") or "")
-            t2_t0 = (
-                str(tl_data["t0_iso"])
-                if (tl_data.get("t0_iso") and t2_src != "static_germline_cohort")
-                else None
-            )
-            static_covs = (
-                tl_data.get("static_covariates", {})
-                if isinstance(tl_data.get("static_covariates"), dict)
-                else {}
-            )
-            tl_lookup: dict[str, dict[str, Any]] = {}
-            for ev in tl_data.get("events", []):
-                if isinstance(ev, dict) and "rel_path" in ev:
-                    tl_lookup[str(ev["rel_path"])] = ev
-
-            niftis = sorted(
-                p
-                for p in im_dir.rglob("*")
-                if p.is_file()
-                and not p.name.startswith((".", ".tmp_"))
-                and p.name.lower().endswith((".nii.gz", ".nii"))
-            )
-            radiographs = sorted(
-                p
-                for p in im_dir.rglob("*")
-                if p.is_file()
-                and not p.name.startswith((".", ".tmp_"))
-                and p.name.lower().endswith((".jpg", ".jpeg", ".png"))
-            )
-
-            t3_events: list[dict[str, Any]] = []
-            subj_touched = False
-
-            for nii_path in niftis:
-                bp, meta, pt_name = _resolve_nifti_event_meta(
-                    nii_path, subj_dir, tl_lookup, t2_t0
-                )
-                if filter_bp and bp != filter_bp:
+            t2_t0 = str(tl_data["t0_iso"]) if tl_data.get("t0_iso") else None
+            out_tab_dir = tier3_root / sid / "ehr_tab"
+            wrote_subj = False
+            for c_path in sorted(t2_tab_dir.glob("*.csv")):
+                if c_path.name.startswith((".", ".tmp_")):
                     continue
-                is_flat_im = nii_path.parent == im_dir
-                out_im_target = (
-                    (tier3_root / sid / "im")
-                    if is_flat_im
-                    else (tier3_root / sid / "im" / bp)
-                )
-                out_pt = out_im_target / pt_name
-
-                if out_pt.is_file() and not overwrite:
-                    subj_touched = True
-                elif dry_run:
-                    counts["im"] += 1
-                    subj_touched = True
-                else:
-                    if nib_mod is None:
-                        nib_mod = _try_nibabel()
-                    ensure_free_space(
-                        tier3_root, extra_bytes=8 * (1024**2), min_free_gb=min_free_gb
-                    )
-                    payload = compile_nifti_to_tensor(
-                        nii_path=nii_path,
-                        body_part=bp,
-                        meta=meta,
-                        static_covs=static_covs,
-                        target_shape=vol_shape,
-                        out_dtype=out_dt,
-                        nib_mod=nib_mod,
-                    )
-                    save_tensor_atomic(payload, out_pt, min_free_gb=min_free_gb)
-                    counts["im"] += 1
-                    subj_touched = True
-
-                ev_copy = dict(meta)
-                ev_copy["rel_path"] = out_pt.relative_to(tier3_root / sid).as_posix()
-                t3_events.append(ev_copy)
-
-            for jpg_path in radiographs:
-                require_tier2_temporal_name(jpg_path, "im")
-                rel_j = jpg_path.relative_to(subj_dir).as_posix()
-                bp = normalize_body_part(
-                    extract_im_body_part(rel_j, default="chest")
-                    if jpg_path.parent != im_dir
-                    else "chest"
-                )
-                if filter_bp and bp != filter_bp:
-                    continue
-                out_pt = tier3_root / sid / "im" / bp / f"{jpg_path.stem}.pt"
-                if out_pt.is_file() and not overwrite:
-                    subj_touched = True
+                require_tier2_temporal_name(c_path, "ehr_tab")
+                pt_path = out_tab_dir / f"{c_path.stem}.pt"
+                if (
+                    not overwrite
+                    and pt_path.is_file()
+                    and TEMPORAL_PREFIX_RE.match(pt_path.name)
+                ):
                     continue
                 if dry_run:
-                    counts["im"] += 1
-                    subj_touched = True
+                    written += 1
+                    wrote_subj = True
                 else:
-                    im_payload = cxr_jpg_to_tensor_dict(
-                        jpg_path, cxr_size, out_dt, t2_t0, body_part=bp
+                    tab_payload = encounter_csv_to_tensor_dict(
+                        c_path,
+                        feat_to_idx,
+                        feat_means,
+                        feat_stds,
+                        bin_hours,
+                        max_time_bins,
+                        eff_tab_dt,
+                        t2_t0,
                     )
-                    save_tensor_atomic(im_payload, out_pt, min_free_gb=min_free_gb)
-                    counts["im"] += 1
-                    subj_touched = True
-
-            if subj_touched and not dry_run:
-                fallback_t0 = (
-                    str(t3_events[0]["acq_date_iso"])
-                    if (not t2_t0 and t3_events)
-                    else t2_t0
-                )
+                    if tab_payload is not None:
+                        save_tensor_atomic(
+                            tab_payload, pt_path, min_free_gb=min_free_gb
+                        )
+                        written += 1
+                        wrote_subj = True
+            if wrote_subj and not dry_run:
                 _sync_subject_timeline_paths(
                     dataset=dataset,
                     sid=sid,
                     tier2_root=tier2_root,
                     tier3_root=tier3_root,
-                    active_modalities={"im"},
-                    tier3_events=t3_events or None,
-                    fallback_t0_iso=fallback_t0,
+                    active_modalities={"ehr_tab"},
+                    fallback_t0_iso=t2_t0,
                 )
-
-    if "ehr_tab" in req_mods:
-        if (tier2_root / "ehr_tab_schema.json").is_file():
-            all_icu_sids = [
-                d.name
-                for d in all_subj_dirs
-                if (d / "ehr_tab" / "visits.npz").is_file()
-                and (d / "ehr_tab" / "static.npz").is_file()
-            ]
-            if all_icu_sids:
-                _, n_shards = _compile_icu_npz_ehr_tab(
-                    dataset=dataset,
-                    tier2_root=tier2_root,
-                    tier3_root=tier3_root,
-                    target_sids=target_sids,
-                    all_npz_sids=all_icu_sids,
-                    seed=seed,
-                    shard_mode=shard_mode,
-                    z_clip=z_clip,
-                    out_dtype=eff_tab_dt,
-                    rebuild_scaler=rebuild_scaler,
-                    min_free_gb=min_free_gb,
-                    overwrite=overwrite,
-                    dry_run=dry_run,
-                )
-                counts["ehr_tab"] += n_shards
-
-        elif (tier2_root / "ehr_tab_feature_spec.json").is_file():
-            feat_to_idx, feat_means, feat_stds = load_tab_feature_spec(tier2_root)
-            for subj_dir in target_dirs:
-                t2_tab_dir = subj_dir / "ehr_tab"
-                if not t2_tab_dir.is_dir():
-                    continue
-                sid = subj_dir.name
-                tl_data = _read_timeline_file(subj_dir)
-                t2_t0 = str(tl_data["t0_iso"]) if tl_data.get("t0_iso") else None
-                out_tab_dir = tier3_root / sid / "ehr_tab"
-                wrote_subj = False
-                for c_path in sorted(t2_tab_dir.glob("*.csv")):
-                    if c_path.name.startswith((".", ".tmp_")):
-                        continue
-                    require_tier2_temporal_name(c_path, "ehr_tab")
-                    pt_path = out_tab_dir / f"{c_path.stem}.pt"
-                    if (
-                        not overwrite
-                        and pt_path.is_file()
-                        and TEMPORAL_PREFIX_RE.match(pt_path.name)
-                    ):
-                        continue
-                    if dry_run:
-                        counts["ehr_tab"] += 1
-                        wrote_subj = True
-                    else:
-                        tab_payload = encounter_csv_to_tensor_dict(
-                            c_path,
-                            feat_to_idx,
-                            feat_means,
-                            feat_stds,
-                            bin_hours,
-                            max_time_bins,
-                            eff_tab_dt,
-                            t2_t0,
-                        )
-                        if tab_payload is not None:
-                            save_tensor_atomic(
-                                tab_payload, pt_path, min_free_gb=min_free_gb
-                            )
-                            counts["ehr_tab"] += 1
-                            wrote_subj = True
-                if wrote_subj and not dry_run:
-                    _sync_subject_timeline_paths(
-                        dataset=dataset,
-                        sid=sid,
-                        tier2_root=tier2_root,
-                        tier3_root=tier3_root,
-                        active_modalities={"ehr_tab"},
-                        fallback_t0_iso=t2_t0,
-                    )
-        else:
-            all_visit_sids = [
-                d.name
-                for d in all_subj_dirs
-                if (d / "ehr_tab" / "visits.npz").is_file()
-            ]
-            if all_visit_sids:
-                counts["ehr_tab"] += _compile_visits_only_npz_ehr_tab(
-                    dataset=dataset,
-                    tier2_root=tier2_root,
-                    tier3_root=tier3_root,
-                    target_sids=target_sids,
-                    all_visit_sids=all_visit_sids,
-                    seed=seed,
-                    z_clip=z_clip,
-                    out_dtype=eff_tab_dt,
-                    min_free_gb=min_free_gb,
-                    overwrite=overwrite,
-                    dry_run=dry_run,
-                )
-
-    if "ehr_txt" in req_mods:
-        txt_dirs = [
-            d
-            for d in target_dirs
-            if (d / "ehr_txt").is_dir() and any((d / "ehr_txt").glob("*.json"))
+    else:
+        all_visit_sids = [
+            d.name
+            for d in all_subj_dirs
+            if (d / "ehr_tab" / "visits.npz").is_file()
         ]
-        if txt_dirs:
-            encode_fn: Callable[[str], tuple[torch.Tensor, torch.Tensor]] | None = None
-            tokenizer_id = ""
-            if not dry_run:
-                encode_fn, tokenizer_id = build_text_tokenizer(tokenizer, max_seq_len)
-
-            for subj_dir in txt_dirs:
-                sid = subj_dir.name
-                tl_data = _read_timeline_file(subj_dir)
-                t2_t0 = str(tl_data["t0_iso"]) if tl_data.get("t0_iso") else None
-                covs = tl_data.get("static_covariates") or {}
-                raw_age = (
-                    covs.get("anchor_age")
-                    if covs.get("anchor_age") is not None
-                    else covs.get("age_years")
-                )
-                try:
-                    baseline_age = float(raw_age) if raw_age is not None else None
-                except (TypeError, ValueError):
-                    baseline_age = None
-
-                out_txt_dir = tier3_root / sid / "ehr_txt"
-                wrote_txt = False
-                for j_path in sorted((subj_dir / "ehr_txt").glob("*.json")):
-                    if j_path.name.startswith((".", ".tmp_")):
-                        continue
-                    require_tier2_temporal_name(j_path, "ehr_txt")
-                    pt_path = out_txt_dir / f"{j_path.stem}.pt"
-                    if (
-                        not overwrite
-                        and pt_path.is_file()
-                        and TEMPORAL_PREFIX_RE.match(pt_path.name)
-                    ):
-                        continue
-                    if dry_run:
-                        counts["ehr_txt"] += 1
-                        wrote_txt = True
-                    else:
-                        assert encode_fn is not None
-                        note_payload = note_json_to_tensor_dict(
-                            j_path,
-                            encode_fn,
-                            tokenizer_id,
-                            t2_t0,
-                            baseline_age_years=baseline_age,
-                            age_prefix=age_prefix,
-                        )
-                        save_tensor_atomic(
-                            note_payload, pt_path, min_free_gb=min_free_gb
-                        )
-                        counts["ehr_txt"] += 1
-                        wrote_txt = True
-
-                if wrote_txt and not dry_run:
-                    _sync_subject_timeline_paths(
-                        dataset=dataset,
-                        sid=sid,
-                        tier2_root=tier2_root,
-                        tier3_root=tier3_root,
-                        active_modalities={"ehr_txt"},
-                        fallback_t0_iso=t2_t0,
-                    )
-
-    if "gen" in req_mods:
-        has_gen = any(
-            (d / "gen" / "static_variants.npz").is_file() for d in target_dirs
-        )
-        if has_gen:
-            eff_rebuild_grammar = bool(rebuild_grammar)
-            if grammar_from:
-                ref_grammar = _resolve_reference_grammar(grammar_from)
-                dst_grammar = tier2_root / "gen_haplotype_grammar.json"
-                if not dry_run and ref_grammar != dst_grammar.resolve():
-                    shutil.copy2(ref_grammar, dst_grammar)
-                    print(
-                        f"[GRAMMAR:{dataset}] Copied shared haplotype grammar: {ref_grammar} -> {dst_grammar}"
-                    )
-                eff_rebuild_grammar = False
-
-            gen_subjects = (
-                list(subjects) if subjects else (target_sids if prefixes else None)
-            )
-            gen_written = run_genomics_tensorize(
+        if all_visit_sids:
+            written += _compile_visits_only_npz_ehr_tab(
                 dataset=dataset,
-                subjects=gen_subjects,
-                max_subjects=(
-                    0 if (gen_subjects is not None) else int(max_subjects or 0)
-                ),
+                tier2_root=tier2_root,
+                tier3_root=tier3_root,
+                target_sids=target_sids,
+                all_visit_sids=all_visit_sids,
                 seed=seed,
-                window_bp=window_bp,
-                min_common_count=min_common_count,
-                max_merges_per_window=max_merges_per_window,
-                ntv3_dim=ntv3_dim,
-                genomic_window_size=genomic_window_size,
-                log_every_subjects=log_every_subjects,
-                rebuild_grammar=eff_rebuild_grammar,
+                z_clip=z_clip,
+                out_dtype=eff_tab_dt,
                 min_free_gb=min_free_gb,
                 overwrite=overwrite,
                 dry_run=dry_run,
             )
-            counts["gen"] += gen_written
-            if not dry_run and tier3_root.is_dir():
-                for s_dir in sorted(tier3_root.iterdir()):
-                    if (
-                        s_dir.is_dir()
-                        and not s_dir.name.startswith(".")
-                        and (s_dir / "gen").is_dir()
-                    ):
-                        _sync_subject_timeline_paths(
-                            dataset=dataset,
-                            sid=s_dir.name,
-                            tier2_root=tier2_root,
-                            tier3_root=tier3_root,
-                            active_modalities={"gen"},
-                        )
+    return written
 
+def _tensorize_ehr_txt(
+    *,
+    dataset: str,
+    tier2_root: Path,
+    tier3_root: Path,
+    target_dirs: Sequence[Path],
+    tokenizer: str,
+    max_seq_len: int,
+    age_prefix: bool,
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> int:
+    """Tokenize each subject's Tier-2 notes into Tier-3 tensors.
+
+    The tokenizer is built once for the whole cohort rather than per subject: it
+    is the expensive part, and mixing two tokenizers within a cohort produces
+    notes whose id spaces are unrelated. Returns the number of tensors written.
+    """
+    written = 0
+    txt_dirs = [
+        d
+        for d in target_dirs
+        if (d / "ehr_txt").is_dir() and any((d / "ehr_txt").glob("*.json"))
+    ]
+    if txt_dirs:
+        encode_fn: Callable[[str], tuple[torch.Tensor, torch.Tensor]] | None = None
+        tokenizer_id = ""
+        if not dry_run:
+            encode_fn, tokenizer_id = build_text_tokenizer(tokenizer, max_seq_len)
+
+        for subj_dir in txt_dirs:
+            sid = subj_dir.name
+            tl_data = _read_timeline_file(subj_dir)
+            t2_t0 = str(tl_data["t0_iso"]) if tl_data.get("t0_iso") else None
+            covs = tl_data.get("static_covariates") or {}
+            raw_age = (
+                covs.get("anchor_age")
+                if covs.get("anchor_age") is not None
+                else covs.get("age_years")
+            )
+            try:
+                baseline_age = float(raw_age) if raw_age is not None else None
+            except (TypeError, ValueError):
+                baseline_age = None
+
+            out_txt_dir = tier3_root / sid / "ehr_txt"
+            wrote_txt = False
+            for j_path in sorted((subj_dir / "ehr_txt").glob("*.json")):
+                if j_path.name.startswith((".", ".tmp_")):
+                    continue
+                require_tier2_temporal_name(j_path, "ehr_txt")
+                pt_path = out_txt_dir / f"{j_path.stem}.pt"
+                if (
+                    not overwrite
+                    and pt_path.is_file()
+                    and TEMPORAL_PREFIX_RE.match(pt_path.name)
+                ):
+                    continue
+                if dry_run:
+                    written += 1
+                    wrote_txt = True
+                else:
+                    assert encode_fn is not None
+                    note_payload = note_json_to_tensor_dict(
+                        j_path,
+                        encode_fn,
+                        tokenizer_id,
+                        t2_t0,
+                        baseline_age_years=baseline_age,
+                        age_prefix=age_prefix,
+                    )
+                    save_tensor_atomic(
+                        note_payload, pt_path, min_free_gb=min_free_gb
+                    )
+                    written += 1
+                    wrote_txt = True
+
+            if wrote_txt and not dry_run:
+                _sync_subject_timeline_paths(
+                    dataset=dataset,
+                    sid=sid,
+                    tier2_root=tier2_root,
+                    tier3_root=tier3_root,
+                    active_modalities={"ehr_txt"},
+                    fallback_t0_iso=t2_t0,
+                )
+    return written
+
+def _tensorize_gen(
+    *,
+    dataset: str,
+    tier2_root: Path,
+    tier3_root: Path,
+    target_dirs: Sequence[Path],
+    target_sids: list[str],
+    subjects: Sequence[str] | None,
+    prefixes: tuple[str, ...],
+    max_subjects: int | None,
+    seed: int,
+    window_bp: int,
+    min_common_count: int,
+    max_merges_per_window: int,
+    ntv3_dim: int,
+    genomic_window_size: int,
+    log_every_subjects: int,
+    grammar_from: str | None,
+    rebuild_grammar: bool,
+    min_free_gb: float,
+    overwrite: bool,
+    dry_run: bool,
+) -> int:
+    """Fit or adopt the Set-BPE grammar, then encode each subject's variants.
+
+    Unlike the other three, this delegates to `run_genomics_tensorize`, which
+    resolves its own cohort paths; what happens here is grammar selection and the
+    Tier-3 timeline sync afterwards. Returns the number of tensors written.
+    """
+    written = 0
+    has_gen = any(
+        (d / "gen" / "static_variants.npz").is_file() for d in target_dirs
+    )
+    if has_gen:
+        eff_rebuild_grammar = bool(rebuild_grammar)
+        if grammar_from:
+            ref_grammar = _resolve_reference_grammar(grammar_from)
+            dst_grammar = tier2_root / "gen_haplotype_grammar.json"
+            if not dry_run and ref_grammar != dst_grammar.resolve():
+                shutil.copy2(ref_grammar, dst_grammar)
+                print(
+                    f"[GRAMMAR:{dataset}] Copied shared haplotype grammar: {ref_grammar} -> {dst_grammar}"
+                )
+            eff_rebuild_grammar = False
+
+        gen_subjects = (
+            list(subjects) if subjects else (target_sids if prefixes else None)
+        )
+        gen_written = run_genomics_tensorize(
+            dataset=dataset,
+            subjects=gen_subjects,
+            max_subjects=(
+                0 if (gen_subjects is not None) else int(max_subjects or 0)
+            ),
+            seed=seed,
+            window_bp=window_bp,
+            min_common_count=min_common_count,
+            max_merges_per_window=max_merges_per_window,
+            ntv3_dim=ntv3_dim,
+            genomic_window_size=genomic_window_size,
+            log_every_subjects=log_every_subjects,
+            rebuild_grammar=eff_rebuild_grammar,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+        written += gen_written
+        if not dry_run and tier3_root.is_dir():
+            for s_dir in sorted(tier3_root.iterdir()):
+                if (
+                    s_dir.is_dir()
+                    and not s_dir.name.startswith(".")
+                    and (s_dir / "gen").is_dir()
+                ):
+                    _sync_subject_timeline_paths(
+                        dataset=dataset,
+                        sid=s_dir.name,
+                        tier2_root=tier2_root,
+                        tier3_root=tier3_root,
+                        active_modalities={"gen"},
+                    )
+    return written
+
+def _finalize_cohort_run(
+    *,
+    dataset: str,
+    tier3_root: Path,
+    counts: dict[str, int],
+    skip_manifest: bool,
+    dry_run: bool,
+) -> None:
+    """Rebuild the Tier-3 manifest where one is due, then report the run.
+
+    The manifest is only rebuilt when Tier-3 is the cohort's default location: a
+    run redirected elsewhere with `out_dir` must not overwrite the real cohort's
+    index with a partial one.
+    """
     default_t3 = get_tier_dir(dataset, "3_tensor")
     if (
         not dry_run
@@ -1781,6 +1991,141 @@ def run_cohort_tensorize(
     )
     print(
         f"[DONE:{dataset}] {action} Tier-3 tensors in {tier3_root} | {active_summary}"
+    )
+
+def run_cohort_tensorize(
+    *,
+    dataset: str,
+    preproc_dir: Path | None = None,
+    out_dir: Path | None = None,
+    modalities: Sequence[str] | None = None,
+    subjects: Sequence[str] | None = None,
+    subject_prefixes: Sequence[str] | None = None,
+    max_subjects: int | None = 0,
+    seed: int = 42,
+    dtype: str = "float16",
+    tab_dtype: str | None = None,
+    grid_size: int = 128,
+    target_shape: tuple[int, int, int] | None = None,
+    body_part: str = "all",
+    cxr_size: tuple[int, int] = (512, 512),
+    shard_mode: str = "bin",
+    bin_hours: float = 1.0,
+    max_time_bins: int = 128,
+    z_clip: float = 10.0,
+    rebuild_scaler: bool = False,
+    tokenizer: str = "emilyalsentzer/Bio_ClinicalBERT",
+    max_seq_len: int = 512,
+    age_prefix: bool = True,
+    window_bp: int = 50_000,
+    min_common_count: int = 3,
+    max_merges_per_window: int = 32,
+    ntv3_dim: int = 64,
+    genomic_window_size: int = 1024,
+    log_every_subjects: int = 100,
+    grammar_from: str | None = None,
+    rebuild_grammar: bool = False,
+    min_free_gb: float = MIN_LOCAL_FREE_GB_DEFAULT,
+    skip_manifest: bool = False,
+    overwrite: bool = False,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    plan = _resolve_cohort_plan(
+        dataset=dataset,
+        preproc_dir=preproc_dir,
+        out_dir=out_dir,
+        modalities=modalities,
+        subjects=subjects,
+        subject_prefixes=subject_prefixes,
+        max_subjects=max_subjects,
+        dtype=dtype,
+        tab_dtype=tab_dtype,
+        grid_size=grid_size,
+        target_shape=target_shape,
+        body_part=body_part,
+    )
+
+    counts: dict[str, int] = {"im": 0, "ehr_tab": 0, "ehr_txt": 0, "gen": 0}
+
+    if "im" in plan.req_mods:
+        counts["im"] += _tensorize_imaging(
+            dataset=dataset,
+            tier2_root=plan.tier2_root,
+            tier3_root=plan.tier3_root,
+            target_dirs=plan.target_dirs,
+            filter_bp=plan.filter_bp,
+            vol_shape=plan.vol_shape,
+            out_dt=plan.out_dt,
+            cxr_size=cxr_size,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+
+    if "ehr_tab" in plan.req_mods:
+        counts["ehr_tab"] += _tensorize_ehr_tab(
+            dataset=dataset,
+            tier2_root=plan.tier2_root,
+            tier3_root=plan.tier3_root,
+            target_dirs=plan.target_dirs,
+            target_sids=plan.target_sids,
+            all_subj_dirs=plan.all_subj_dirs,
+            seed=seed,
+            shard_mode=shard_mode,
+            bin_hours=bin_hours,
+            max_time_bins=max_time_bins,
+            z_clip=z_clip,
+            eff_tab_dt=plan.eff_tab_dt,
+            rebuild_scaler=rebuild_scaler,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+
+    if "ehr_txt" in plan.req_mods:
+        counts["ehr_txt"] += _tensorize_ehr_txt(
+            dataset=dataset,
+            tier2_root=plan.tier2_root,
+            tier3_root=plan.tier3_root,
+            target_dirs=plan.target_dirs,
+            tokenizer=tokenizer,
+            max_seq_len=max_seq_len,
+            age_prefix=age_prefix,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+
+    if "gen" in plan.req_mods:
+        counts["gen"] += _tensorize_gen(
+            dataset=dataset,
+            tier2_root=plan.tier2_root,
+            tier3_root=plan.tier3_root,
+            target_dirs=plan.target_dirs,
+            target_sids=plan.target_sids,
+            subjects=subjects,
+            prefixes=plan.prefixes,
+            max_subjects=max_subjects,
+            seed=seed,
+            window_bp=window_bp,
+            min_common_count=min_common_count,
+            max_merges_per_window=max_merges_per_window,
+            ntv3_dim=ntv3_dim,
+            genomic_window_size=genomic_window_size,
+            log_every_subjects=log_every_subjects,
+            grammar_from=grammar_from,
+            rebuild_grammar=rebuild_grammar,
+            min_free_gb=min_free_gb,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+
+    _finalize_cohort_run(
+        dataset=dataset,
+        tier3_root=plan.tier3_root,
+        counts=counts,
+        skip_manifest=skip_manifest,
+        dry_run=dry_run,
     )
     return counts
 
