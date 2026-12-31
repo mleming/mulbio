@@ -499,7 +499,7 @@ def _convert_dicom_files_to_nifti(
     except ImportError as exc:
         raise RuntimeError(
             f"Converting CPTAC DICOM series requires either `dcm2niix` on PATH or `pydicom`.\n"
-            f"{install_hint('mulbio[imaging]')}"
+            f"{install_hint('mulbio')}"
         ) from exc
 
     slices: list[tuple[float, np.ndarray, Any]] = []

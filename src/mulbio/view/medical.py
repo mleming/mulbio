@@ -133,7 +133,7 @@ def _load_dicom_path(path: Path) -> tuple[np.ndarray, str]:
         import pydicom
     except ImportError as exc:
         raise RuntimeError(
-            f"Viewing DICOM files needs `pydicom`.\n{install_hint('mulbio[imaging]')}"
+            f"Viewing DICOM files needs `pydicom`.\n{install_hint('mulbio')}"
         ) from exc
 
     if path.is_file():

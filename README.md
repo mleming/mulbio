@@ -178,7 +178,7 @@ You can verify the codebase and run a single encoder on synthetic inputs on CPU 
 ```bash
 git clone https://github.com/mleming/mulbio && cd mulbio
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,imaging,api,pages]"
+pip install -e ".[dev,api,pages]"
 
 pytest                                           # run test suite (~2 min on CPU)
 python3 trainer.py configs/smoke_gen_1000g.json  # smoke-train a single JEPA trunk
@@ -266,7 +266,7 @@ Every benchmark run in [`src/mulbio/eval/benchmarks.py`](src/mulbio/eval/benchma
 ### Local development & CI checks
 
 ```bash
-pip install -e ".[dev,imaging,api,pages]"
+pip install -e ".[dev,api,pages]"
 
 pytest                                                  # unit & integration tests
 ruff check src/ tests/ cloud_api/                       # linter

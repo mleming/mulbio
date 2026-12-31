@@ -52,7 +52,7 @@ Thin wrapper around `mulbio.data.tensorize.run_tensorize_cli` that compiles all 
 `1_download.py` requires only Python's standard library. For `2_preprocess.py` and `3_tensorize.py`, install the optional imaging, text, and PDF dependencies in your virtual environment:
 
 ```bash
-pip install -e ".[imaging,text]" pypdf
+pip install -e .
 ```
 
 *(If [`dcm2niix`](https://github.com/rordenlab/dcm2niix) is available on `PATH`, Stage 2 prefers it automatically for DICOM conversion; otherwise `pydicom` handles 3D volume assembly directly.)*
