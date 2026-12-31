@@ -15,23 +15,24 @@ binary hash buckets and writes inspectable, un-normalized physiological arrays:
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import csv
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 import gzip
 import inspect
-from io import BufferedWriter
 import json
 import math
-from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import time
-from typing import Iterator, TextIO
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from io import BufferedWriter
+from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 
@@ -130,7 +131,7 @@ except ImportError:
             ) as gz_fh:
                 yield gz_fh
             return
-        with open(path, mode="r", encoding="utf-8", errors="replace", newline="") as fh:
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
             yield fh
 
     def upsert_subject_timeline(**_: object) -> None:
@@ -921,14 +922,14 @@ def commit_buckets_to_tier2(
             recs["sid_idx"], return_index=True, return_counts=True
         )
         for s_idx_val, st_i, cnt_i in zip(
-            uniq_sids.tolist(), starts.tolist(), counts.tolist()
+            uniq_sids.tolist(), starts.tolist(), counts.tolist(), strict=False
         ):
             meta = subjects_meta[int(s_idx_val)]
             sub = recs[st_i : st_i + cnt_i]
 
             bin_pairs: list[tuple[int, int]] = []
             pair_to_row: dict[tuple[int, int], int] = {}
-            for b_v, u_v in zip(sub["bin_idx"].tolist(), sub["stay_id"].tolist()):
+            for b_v, u_v in zip(sub["bin_idx"].tolist(), sub["stay_id"].tolist(), strict=False):
                 pk = (int(b_v), int(u_v))
                 if pk not in pair_to_row:
                     pair_to_row[pk] = len(bin_pairs)
@@ -946,7 +947,7 @@ def commit_buckets_to_tier2(
                 sub["stay_id"].tolist(),
                 sub["feat_idx"].tolist(),
                 sub["count"].tolist(),
-                sub["sum_val"].tolist(),
+                sub["sum_val"].tolist(), strict=False,
             ):
                 r_i = pair_to_row[(int(b_v), int(u_v))]
                 f_i = int(f_v)
@@ -1100,7 +1101,7 @@ def _eicu_open_csv(path: Path):
         with gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
             yield from csv.DictReader(fh)
     else:
-        with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
             yield from csv.DictReader(fh)
 
 
