@@ -243,11 +243,26 @@ class PreprocessedDirectoryDataset(Dataset[dict[str, Any]]):
         )
 
     def __len__(self) -> int:
-        """Return total discovered subjects across selected cohorts."""
+        """Return total discovered subjects across selected cohorts.
+
+        Returns:
+            Number of indexed subject artifacts, summed over every cohort
+            selected by `datasets`.
+        """
         return len(self.records)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        """Load standardized batchable tensors for subject `idx`."""
+        """Load standardized batchable tensors for subject `idx`.
+
+        Args:
+            idx: Record index in `[0, len(self))`, across all selected cohorts.
+
+        Returns:
+            A mapping of this modality's tensors plus the `subject_id` and
+            cohort name, so a batch can be traced back to its source. For `gen`
+            the window is sampled per call unless `deterministic_window` was set,
+            so two reads of the same index can differ.
+        """
         return _load_single_artifact(
             self.records[idx],
             genomic_window_size=self.genomic_window_size,
@@ -300,11 +315,27 @@ class PairedMultimodalDataset(Dataset[dict[str, Any]]):
         ]
 
     def __len__(self) -> int:
-        """Return number of subjects having at least `min_modalities` preprocessed artifacts."""
+        """Return number of subjects having at least `min_modalities` preprocessed artifacts.
+
+        Returns:
+            Number of indexed subjects. This is the complete-case count under
+            `min_modalities`, not the cohort's total subject count.
+        """
         return len(self.paired_subjects)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        """Return a nested dictionary containing all available modalities for subject `idx`."""
+        """Return a nested dictionary containing all available modalities for subject `idx`.
+
+        Args:
+            idx: Record index in `[0, len(self))`.
+
+        Returns:
+            A mapping keyed by modality code, each holding that modality's
+            tensors, plus the shared `subject_id`. A subject missing one of the
+            requested modalities simply lacks that key -- it is not padded with
+            an empty tensor -- so a consumer must check before indexing. Only
+            subjects with at least `min_modalities` present are indexed at all.
+        """
         sid, mod_map = self.paired_subjects[idx]
         item: dict[str, Any] = {
             "subject_id": sid,

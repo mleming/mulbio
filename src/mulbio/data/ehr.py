@@ -37,6 +37,15 @@ class EHRSequenceDataset(Dataset[dict[str, torch.Tensor]]):
     def __init__(
         self, patients: Sequence[Sequence[EHRVisitEvent]], max_events: int = 128
     ) -> None:
+        """Wrap per-patient event sequences as a padded tensor dataset.
+
+        Args:
+            patients: One sequence of `EHRVisitEvent` per patient, in
+                chronological order. Order is preserved, not sorted here.
+            max_events: Events kept per patient. Longer records are truncated and
+                shorter ones padded to this length, so it fixes the second
+                dimension of every tensor this dataset yields.
+        """
         self.patients = list(patients)
         self.max_events = max_events
 
@@ -45,6 +54,18 @@ class EHRSequenceDataset(Dataset[dict[str, torch.Tensor]]):
         return len(self.patients)
 
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        """Return one patient's padded event sequence.
+
+        Args:
+            idx: Patient index in `[0, len(self))`.
+
+        Returns:
+            A mapping with `code_ids` `(max_events,)` long, `values`
+            `(max_events,)` float, `timestamps` `(max_events,)` float days, and
+            `padding_mask` `(max_events,)` bool, True at padded positions. The
+            keys match the arguments of `EHRJEPA.encode`, so a batch collated
+            from these can be passed straight through.
+        """
         """Encode a single patient's clinical event history into padded tensors.
 
         Returns:

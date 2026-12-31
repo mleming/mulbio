@@ -23,10 +23,38 @@ plugins:
             docstring_style: google
             signature_crossrefs: true
             separate_signature: true
+            # Without this the rendered signature carries no types at all, which
+            # is most of what an API reference is for.
+            show_signature_annotations: true
+            unwrap_annotated: true
+            # `brief` keeps long annotations readable; they stay cross-linked.
+            annotations_path: brief
+            line_length: 80
+            # Render Args/Returns/Raises as tables rather than run-on prose, so a
+            # parameter's name, type and description line up.
+            docstring_section_style: table
+            show_docstring_attributes: true
+            show_docstring_raises: true
+            show_docstring_returns: true
+            # Each parameter gets an anchor, so a cross-reference can point at one.
+            parameter_headings: true
+            # Constructor arguments belong on the class, not a nested __init__.
+            merge_init_into_class: true
+            show_bases: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            group_by_category: true
+            # Drop private helpers but keep dunders: `__getitem__` and `__len__`
+            # are the Dataset protocol, and their return shapes are precisely what
+            # a caller needs from this reference.
+            filters:
+              - "!^_[^_]"
 
 nav:
   - Overview: index.md
   - Datasets & Governance: datasets.md
+  - Benchmarks: benchmarks.md
   - Python API Reference:
       - Model Hub & Downloads: api/hub.md
       - JEPA Models & Shared Latent Space: api/models.md

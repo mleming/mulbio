@@ -131,6 +131,17 @@ class TypedSetTokenEmbedder(nn.Module):
     """
 
     def __init__(self, vocab_size: int, ntv3_dim: int, embed_dim: int) -> None:
+        """Build the two-stream element embedder.
+
+        Args:
+            vocab_size: Size of the learned grammar-token table. A variant seen
+                often enough across the cohort earns an id here; id 0 is padding.
+            ntv3_dim: Width of the per-variant functional vector. This is the
+                only channel through which a variant with no learned id carries
+                identity, so a zero vector makes all such variants
+                indistinguishable.
+            embed_dim: Output width per set element.
+        """
         super().__init__()
         self.vocab_size = vocab_size
         self.ntv3_dim = ntv3_dim
@@ -273,6 +284,16 @@ class WindowSetPooler(nn.Module):
     def __init__(
         self, embed_dim: int, num_heads: int = 4, num_set_queries: int = 4
     ) -> None:
+        """Build the permutation-invariant window pooler.
+
+        Args:
+            embed_dim: Width of the element tokens and of the pooled output.
+            num_heads: Attention heads. Must divide `embed_dim`.
+            num_set_queries: Learned pooling queries per window. Each attends
+                over the window independently, so this is how many distinct
+                summaries a window can express; 1 collapses it to a single
+                aspect.
+        """
         super().__init__()
         self.embed_dim = embed_dim
         self.num_set_queries = num_set_queries
@@ -533,6 +554,33 @@ class GenomicJEPA(nn.Module):
         decomp_weight: float = 0.5,
         good_view_weight: float = 0.5,
     ) -> None:
+        """Build the hierarchical set-token genomic trunk.
+
+        Args:
+            embed_dim: Latent width, shared with the other trunks so the common
+                patient latent space is defined.
+            block_size: Maximum variants retained per genomic window. Denser
+                windows are truncated, so this bounds how much of a dense locus
+                survives.
+            num_heads: Attention heads per layer. Must divide `embed_dim`.
+            depth: Transformer layers in the across-window trunk.
+            predictor_depth: Layers in the latent predictor used by the masked
+                objectives.
+            vocab_size: Size of the learned grammar-token table. Variants without
+                an id fall back to the functional-vector stream rather than being
+                hashed into this table.
+            ntv3_dim: Width of the per-variant functional vector
+                (`ntv3_deltas`). This carries identity for variants with no
+                learned token, so passing zeros collapses every such variant onto
+                one representation -- measured at a maximum pairwise distance of
+                0.0 across four distinct rare variants.
+            num_window_set_queries: Pooling queries per window.
+            num_global_set_tokens: Learned set tokens summarising the whole
+                genome across windows.
+            decomp_weight: Weight on the set-decomposition alignment term, which
+                ties the two streams to a common space.
+            good_view_weight: Weight on the multi-view agreement term.
+        """
         super().__init__()
         self.embed_dim = embed_dim
         self.block_size = block_size
@@ -706,7 +754,32 @@ class GenomicJEPA(nn.Module):
         *,
         return_set_tokens: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Encode compiled 50 kb genomic window sets into `z_g` (plus optional set token states)."""
+        """Encode compiled 50 kb genomic window sets into `z_g` (plus optional set token states).
+
+        The real inference path. Expects window sets as compiled at Tier-3, with
+        both streams populated.
+
+        Args:
+            window_coords: Window start coordinates `(B, W)`, used as continuous
+                genomic position rather than an index.
+            window_valid_mask: Bool `(B, W)`, True for windows holding data.
+            token_ids: Grammar-token ids `(B, W, block_size)`, long; 0 is padding.
+                A variant with no learned id carries 0 here and is represented
+                through `ntv3_deltas` instead.
+            dosages: Allele dosages `(B, W, block_size)`, float.
+            ntv3_deltas: Per-variant functional vectors
+                `(B, W, block_size, ntv3_dim)`, float. The sole identity channel
+                for variants with no learned id.
+            is_ntv3_only: Bool `(B, W, block_size)`, True where a variant is
+                represented only by its functional vector.
+            token_mask: Bool `(B, W, block_size)`, True at real variants.
+            return_set_tokens: When True, also return per-window and global
+                set-token states, which the training objectives consume.
+
+        Returns:
+            Genome-level embeddings `(B, embed_dim)`, or those plus the window
+            set tokens and global set tokens when `return_set_tokens` is True.
+        """
         pooled, global_tokens, window_tokens, _ = self.context_encoder(
             window_coords=window_coords,
             window_valid_mask=window_valid_mask,
@@ -725,7 +798,30 @@ class GenomicJEPA(nn.Module):
         positions: torch.Tensor,
         dosages: torch.Tensor,
     ) -> torch.Tensor:
-        """Encode flat `(positions, dosages)` variant sequences into `z_g` `(batch, embed_dim)`."""
+        """Encode flat `(positions, dosages)` variant sequences into `z_g` `(batch, embed_dim)`.
+
+        Legacy convenience path, kept for callers holding only positions and
+        dosages.
+
+        Warning:
+            This is **not** equivalent to `encode_windows`. It fabricates the
+            missing fields: token ids become `(|position| % (vocab_size - 1)) + 1`
+            and `ntv3_deltas` is filled with zeros. Both are wrong for a model
+            trained through the window path -- the hashed ids do not correspond
+            to the learned grammar, and zeroed functional vectors make every
+            variant lacking a learned id identical. Evaluating a window-trained
+            trunk through here yields latents with almost no variance. Use
+            `encode_windows` with compiled window sets whenever the output is
+            compared against training.
+
+        Args:
+            positions: Variant coordinates `(B, L)` or `(L,)`. Padded to at least
+                two entries.
+            dosages: Allele dosages matching `positions`.
+
+        Returns:
+            Genome-level embeddings `(B, embed_dim)`.
+        """
         packed = self._flat_to_window_sets(positions, dosages)
         out = self.encode_windows(**packed, return_set_tokens=False)
         assert isinstance(out, torch.Tensor)
@@ -747,7 +843,34 @@ class GenomicJEPA(nn.Module):
         view2_token_mask: torch.Tensor,
         trim_scale: tuple[float, float] = (0.50, 0.90),
     ) -> JEPAForwardOutput:
-        """Pure multi-view set-decomposition invariance objective with chromosomal span trimming."""
+        """Pure multi-view set-decomposition invariance objective with chromosomal span trimming.
+
+        Two independently compiled views of the same genome are each trimmed to a
+        contiguous chromosomal span and required to agree. Trimming is contiguous
+        rather than a random subset, so each view stays a coherent stretch.
+
+        Args:
+            window_coords: Window start coordinates `(B, W)`, shared by both
+                views.
+            window_valid_mask: Bool `(B, W)`, True for windows holding data.
+            view1_token_ids: First view grammar ids `(B, W, block_size)`.
+            view1_dosages: First view dosages `(B, W, block_size)`.
+            view1_ntv3_deltas: First view functional vectors
+                `(B, W, block_size, ntv3_dim)`.
+            view1_is_ntv3_only: First view functional-only flags.
+            view1_token_mask: First view real-variant mask.
+            view2_token_ids: Second view grammar ids, same shapes as view 1.
+            view2_dosages: Second view dosages.
+            view2_ntv3_deltas: Second view functional vectors.
+            view2_is_ntv3_only: Second view functional-only flags.
+            view2_token_mask: Second view real-variant mask.
+            trim_scale: `(low, high)` bounds on the fraction of windows each
+                trimmed span covers, sampled per example.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` combines the view-agreement and
+            set-decomposition terms under `good_view_weight` and `decomp_weight`.
+        """
         w1, _ = self.context_encoder.pool_windows(
             window_coords,
             window_valid_mask,
@@ -808,7 +931,38 @@ class GenomicJEPA(nn.Module):
         teacher_token_mask: torch.Tensor,
         mask_ratio: float = 0.25,
     ) -> JEPAForwardOutput:
-        """Train learned set tokens via masked locus prediction + cross-view decomposition alignment."""
+        """Train learned set tokens via masked locus prediction + cross-view decomposition alignment.
+
+        The primary training objective. Loci are masked in the student view and
+        predicted from context against the stop-gradient EMA teacher, while the
+        decomposition term aligns the two streams. Keyword-only, because the
+        student and teacher argument groups are otherwise easy to transpose --
+        which trains the trunk against itself with no error raised.
+
+        Call `step_ema` after each optimizer step.
+
+        Args:
+            window_coords: Window start coordinates `(B, W)`.
+            window_valid_mask: Bool `(B, W)`, True for windows holding data.
+            student_token_ids: Student grammar ids `(B, W, block_size)`.
+            student_dosages: Student dosages `(B, W, block_size)`.
+            student_ntv3_deltas: Student functional vectors
+                `(B, W, block_size, ntv3_dim)`.
+            student_is_ntv3_only: Student functional-only flags.
+            student_token_mask: Student real-variant mask.
+            teacher_token_ids: Teacher grammar ids, same shapes as the student.
+            teacher_dosages: Teacher dosages.
+            teacher_ntv3_deltas: Teacher functional vectors.
+            teacher_is_ntv3_only: Teacher functional-only flags.
+            teacher_token_mask: Teacher real-variant mask.
+            mask_ratio: Fraction of loci masked in the student view.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` is the masked-locus prediction
+            term plus the decomposition alignment term weighted by
+            `decomp_weight`, with `pooled_embedding` the student genome-level
+            embedding `(B, embed_dim)`.
+        """
         ctx_idx, ctx_valid, tgt_idx, tgt_valid = self._partition_valid_windows(
             window_valid_mask, mask_ratio=mask_ratio
         )
@@ -931,7 +1085,21 @@ class GenomicJEPA(nn.Module):
         dosages: torch.Tensor,
         mask_ratio: float = 0.25,
     ) -> JEPAForwardOutput:
-        """Legacy flat `(positions, dosages)` entry point routed through the set-token hierarchy."""
+        """Legacy flat `(positions, dosages)` entry point routed through the set-token hierarchy.
+
+        Warning:
+            Shares the fabrication described on `encode`: ids are hashed from
+            positions and functional vectors are zeroed, so training through here
+            optimises a different input distribution from `forward_window_jepa`.
+
+        Args:
+            positions: Variant coordinates `(B, L)` or `(L,)`.
+            dosages: Allele dosages matching `positions`.
+            mask_ratio: Fraction of loci held out as prediction targets.
+
+        Returns:
+            A `JEPAForwardOutput` as described on `forward_window_jepa`.
+        """
         packed = self._flat_to_window_sets(positions, dosages)
         # Synthesize a stochastic sub-sampled student view so flat smoke tests exercise dual-view paths
         if self.training:
@@ -957,5 +1125,13 @@ class GenomicJEPA(nn.Module):
         )
 
     def step_ema(self, momentum: float = 0.996) -> None:
-        """Update the stop-gradient EMA genomic set-token target encoder."""
+        """Update the stop-gradient EMA genomic set-token target encoder.
+
+        Call once per optimizer step, or the teacher stays at its initialization
+        and the masked objective regresses onto a frozen random trunk.
+
+        Args:
+            momentum: Retention of the existing target weights per call, in
+                `[0, 1)`.
+        """
         update_ema_encoder(self.context_encoder, self.target_encoder, momentum=momentum)

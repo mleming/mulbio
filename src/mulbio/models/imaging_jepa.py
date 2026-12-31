@@ -67,7 +67,39 @@ class _ViTPatchEncoder(nn.Module):
 
 
 class ImagingJEPA(nn.Module):
-    """Modality-specific JEPA for 3D structural/functional brain MRI and radiological volumes."""
+    """Modality-specific JEPA for 3D structural/functional brain MRI and radiological volumes.
+
+    Patches a volume on a regular 3D grid, encodes the patches with a ViT trunk,
+    and learns by predicting the latent representation of held-out patches from
+    the visible ones. Targets come from a stop-gradient EMA copy of the context
+    encoder, so there is no pixel-space reconstruction and no contrastive
+    negatives.
+
+    Every entry point accepts either a raw volume or a pre-patched tensor, so a
+    cohort whose patches were extracted at Tier-3 time does not pay for patching
+    twice.
+
+    Attributes:
+        in_channels: Channel count the trunk was built for.
+        patch_size: Cube edge length in voxels.
+        patch_dim: Flattened patch length, `in_channels * patch_size ** 3`. The
+            input projection is sized from this, so it fixes the volumes this
+            instance accepts.
+        embed_dim: Width of the latent space, and of the vector `encode` returns.
+
+    Args:
+        in_channels: Channels per voxel. 1 for a single structural contrast;
+            raise it only for a genuinely multi-channel volume, since it widens
+            `patch_dim` and therefore the input projection.
+        patch_size: Cube edge in voxels. Patch count scales as the inverse cube,
+            so halving this multiplies sequence length by eight and attention
+            cost by sixty-four.
+        embed_dim: Latent width shared with the other trunks. It must match
+            across modalities for the shared patient latent space to be defined.
+        num_heads: Attention heads per Transformer layer. Must divide
+            `embed_dim`.
+        depth: Number of Transformer encoder layers in the trunk.
+    """
 
     def __init__(
         self,
@@ -183,7 +215,25 @@ class ImagingJEPA(nn.Module):
         return kept_patches, kept_idx
 
     def encode(self, volume_or_patches: torch.Tensor) -> torch.Tensor:
-        """Encode a 3D MRI volume or patch sequence into scan-level latent vector `z_i`."""
+        """Encode a 3D MRI volume or patch sequence into scan-level latent vector `z_i`.
+
+        This is the inference path: the whole scan is encoded, with no cropping,
+        masking or dropout, so the result is deterministic for a given input and
+        a given set of weights.
+
+        Args:
+            volume_or_patches: Either a volume `(B, C, D, H, W)`, which is patched
+                on a regular grid with this trunk's `patch_size`, or an already
+                patched tensor `(B, N, patch_dim)`. Float.
+
+        Returns:
+            Scan-level embeddings `(B, embed_dim)`, mean-pooled over patch tokens.
+
+        Raises:
+            ValueError: If the input is neither 5D nor 3D. A 4D tensor is the
+                usual mistake -- a 2D image batch `(B, C, H, W)` needs a singleton
+                depth axis to be read as a volume.
+        """
         patches = self._to_patches(volume_or_patches)
         tokens = self.context_encoder(patches)
         return tokens.mean(dim=1)
@@ -195,7 +245,34 @@ class ImagingJEPA(nn.Module):
         crop_scale: tuple[float, float] = (0.40, 0.90),
         mask_ratio: float = 0.15,
     ) -> JEPAForwardOutput:
-        """Train on two co-occurring visit views with 3D sub-volume trimming and light patch masking."""
+        """Train on two co-occurring visit views with 3D sub-volume trimming and light patch masking.
+
+        The multi-view objective: two scans of the same subject are each cropped
+        to a contiguous sub-volume and lightly masked, and the trunk is trained to
+        agree on them. Use this when a subject has two scans that should share a
+        representation; use `forward_jepa` for a single scan.
+
+        Cropping is contiguous on the patch grid, not a random subset, so each
+        view remains an anatomically coherent block rather than scattered voxels.
+        Outside `training` mode the sampling is seeded per view slot, so
+        evaluation is reproducible.
+
+        Args:
+            view1_volume_or_patches: First view, `(B, C, D, H, W)` or
+                `(B, N, patch_dim)`.
+            view2_volume_or_patches: Second view, same accepted shapes. Must share
+                the batch dimension with the first.
+            crop_scale: `(low, high)` bounds on the fraction of the patch grid
+                each crop spans, sampled per example. Narrowing this toward 1.0
+                makes the two views more similar and the task easier.
+            mask_ratio: Fraction of patches dropped from each crop after cropping.
+                At least two patches always survive.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` is the good-view agreement loss,
+            `predicted_targets` and `ground_truth_targets` are the two projected
+            views, and `pooled_embedding` is their mean `(B, embed_dim)`.
+        """
         patches1 = self._to_patches(view1_volume_or_patches)
         patches2 = self._to_patches(view2_volume_or_patches)
 
@@ -223,7 +300,29 @@ class ImagingJEPA(nn.Module):
         volume_or_patches: torch.Tensor,
         mask_ratio: float = 0.30,
     ) -> JEPAForwardOutput:
-        """Compute self-supervised spatial masked-patch JEPA loss on 3D medical scans."""
+        """Compute self-supervised spatial masked-patch JEPA loss on 3D medical scans.
+
+        The single-scan objective. Patches are split at random into a context set
+        and a target set; the context is encoded by the trainable trunk, the
+        targets by the stop-gradient EMA trunk, and the predictor maps one to the
+        other. Call `step_ema` after each optimizer step or the target encoder
+        never moves.
+
+        Args:
+            volume_or_patches: `(B, C, D, H, W)` or `(B, N, patch_dim)`.
+            mask_ratio: Fraction of patches held out as prediction targets. Note
+                that the target count is `max(1, int(N * mask_ratio))`, so passing
+                0.0 still masks a single patch rather than disabling masking --
+                there is no "unmasked" mode here.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` is a smooth L1 term between
+            predicted and EMA target latents plus a variance floor weighted 0.05,
+            which is what keeps the trunk off a constant solution.
+            `predicted_targets` and `ground_truth_targets` are
+            `(B, num_targets, embed_dim)`, and `pooled_embedding` is the
+            context-only mean `(B, embed_dim)`.
+        """
         patches = self._to_patches(volume_or_patches)
         bsz, num_patches, _ = patches.shape
         num_tgt = max(1, int(num_patches * mask_ratio))
@@ -257,5 +356,14 @@ class ImagingJEPA(nn.Module):
         )
 
     def step_ema(self, momentum: float = 0.996) -> None:
-        """Update the stop-gradient EMA imaging target encoder."""
+        """Update the stop-gradient EMA imaging target encoder.
+
+        Call once per optimizer step. Without it the target encoder stays at its
+        initialization and `forward_jepa` regresses onto a frozen random trunk.
+
+        Args:
+            momentum: Retention of the existing target weights per call, in
+                `[0, 1)`. Higher is slower and more stable; 1.0 would freeze the
+                target permanently.
+        """
         update_ema_encoder(self.context_encoder, self.target_encoder, momentum=momentum)

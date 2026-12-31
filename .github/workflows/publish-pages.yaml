@@ -68,7 +68,9 @@ jobs:
           export PYTHONPATH="${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}/src:${PYTHONPATH:-}"
           mkdir -p web/api
           pip install --no-cache-dir mkdocs mkdocs-material "mkdocstrings[python]"
-          mkdocs build -d web/api
+          # --strict turns a broken reference or an unparseable docstring into a
+          # build failure rather than a page that silently drops a symbol.
+          mkdocs build --strict -d web/api
           test -f web/api/index.html
 
       - name: Export sanitized runs from Cloud Run MLflow

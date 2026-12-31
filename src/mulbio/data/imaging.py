@@ -47,6 +47,16 @@ class VolumePatchDataset(Dataset[torch.Tensor]):
     """
 
     def __init__(self, volumes: Sequence[torch.Tensor], patch_size: int = 16) -> None:
+        """Wrap 3D volumes as a dataset of flattened patch sequences.
+
+        Args:
+            volumes: One tensor per scan, each `(C, D, H, W)`. They need not share
+                spatial dimensions, but every volume's dimensions should be
+                divisible by `patch_size` or the trailing voxels are dropped.
+            patch_size: Cube edge in voxels. Must match the `patch_size` of the
+                `ImagingJEPA` these patches are fed to, since it determines the
+                flattened patch length the trunk's input projection expects.
+        """
         self.volumes = list(volumes)
         self.patch_size = patch_size
 
@@ -55,6 +65,16 @@ class VolumePatchDataset(Dataset[torch.Tensor]):
         return len(self.volumes)
 
     def __getitem__(self, idx: int) -> torch.Tensor:
+        """Return one scan as a patch sequence.
+
+        Args:
+            idx: Scan index in `[0, len(self))`.
+
+        Returns:
+            Patches `(num_patches, C * patch_size ** 3)`. `num_patches` depends on
+            the volume's own dimensions, so batching scans of different sizes
+            needs a collate function that pads or groups by shape.
+        """
         """Return z-score intensity normalized 3D patch tokens `(num_patches, patch_dim)`."""
         vol = self.volumes[idx].float()
         std = vol.std().clamp(min=1e-6)

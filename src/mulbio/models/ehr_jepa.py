@@ -85,7 +85,44 @@ class _TemporalEHREncoder(nn.Module):
 
 
 class EHRJEPA(nn.Module):
-    """Modality-specific JEPA for longitudinal electronic health record (EHR) trajectories."""
+    """Modality-specific JEPA for longitudinal electronic health record (EHR) trajectories.
+
+    A patient visit is a sequence of `(code, value, timestamp)` events rather than
+    a grid, so this trunk embeds each event, attends over the sequence in
+    continuous time, and pools with the padding mask respected. It backs both the
+    tabular (`ehr_tab`) and note (`ehr_txt`) streams; the difference is what the
+    code ids mean and whether `text_embedder` is supplied.
+
+    Unlike the imaging trunk, whose pretext task is masking in space, this one
+    forecasts: `forward_jepa` splits each sequence in time and predicts the
+    latents of the later events from the earlier ones.
+
+    Token id 0 is reserved for padding throughout. When `padding_mask` is not
+    given it is derived as `code_ids == 0`, so a real feature that resolved to
+    id 0 would be silently dropped as padding -- the tabular vocabulary never
+    emits it for that reason.
+
+    Attributes:
+        vocab_size: Size of the event-code embedding table.
+        embed_dim: Width of the latent space and of the vector `encode` returns.
+        text_embedder: The optional pretrained text trunk, held here rather than
+            inside the encoder so the EMA clone does not duplicate it.
+
+    Args:
+        vocab_size: Number of distinct event codes. For `ehr_tab` this must be at
+            least `DEFAULT_EHR_TAB_VOCAB_SIZE`, because the tensorizer resolves
+            feature ids against that constant and the trainer clamps anything
+            above this value onto the boundary -- quietly folding many features
+            onto one embedding.
+        embed_dim: Latent width, shared with the other trunks so the common
+            patient latent space is defined.
+        num_heads: Attention heads per layer. Must divide `embed_dim`.
+        depth: Number of Transformer layers in the temporal stack.
+        text_embedder: Optional pretrained trunk producing contextual embeddings
+            from `code_ids` for the note stream. When None, the learned lookup
+            table is used. Only the temporal stack is EMA-cloned, so passing a
+            large frozen trunk here does not double its memory.
+    """
 
     def __init__(
         self,
@@ -129,7 +166,28 @@ class EHRJEPA(nn.Module):
         timestamps: torch.Tensor,
         padding_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Encode a batch of patient EHR sequences into mask-aware pooled embeddings `z_e`."""
+        """Encode a batch of patient EHR sequences into mask-aware pooled embeddings `z_e`.
+
+        The inference path: no trimming, masking or dropout, so the result is
+        deterministic given the input and weights. Pooling divides by the number
+        of valid events, so a short sequence is not diluted by its padding.
+
+        Args:
+            code_ids: Event code ids `(B, L)`, long. Id 0 means padding.
+            values: Numeric value per event `(B, L)`, float. Use 0.0 where an
+                event carries no value, such as a diagnosis code.
+            timestamps: Event times `(B, L)`, float, as offsets from the start of
+                each sequence in days. These are attended over as continuous
+                time, not as positions, so irregular spacing is represented.
+            padding_mask: Optional bool `(B, L)`, True at padded positions.
+                Derived from `code_ids == 0` when omitted. A row that is entirely
+                padding is forced to keep one valid position, since pooling would
+                otherwise divide by zero.
+
+        Returns:
+            Patient-level embeddings `(B, embed_dim)`, mean-pooled over valid
+            events only.
+        """
         if padding_mask is None:
             padding_mask = code_ids == 0
         safe_mask = _ensure_at_least_one_valid(padding_mask)
@@ -236,7 +294,37 @@ class EHRJEPA(nn.Module):
         trim_scale: tuple[float, float] = (0.50, 1.0),
         mask_ratio: float = 0.15,
     ) -> JEPAForwardOutput:
-        """Train on two co-occurring EHR/note views with contiguous span trimming and light masking."""
+        """Train on two co-occurring EHR/note views with contiguous span trimming and light masking.
+
+        The multi-view objective: two records of the same patient -- typically the
+        tabular stream and the notes of one encounter -- are each trimmed to a
+        contiguous time span and lightly masked, and the trunk is trained to agree
+        on them.
+
+        Trimming is contiguous in time rather than a random subset, so each view
+        stays a coherent stretch of the record. Each trimmed span is re-based so
+        its first event sits at t=0, which keeps the two views comparable when
+        they start at different times. Outside `training` mode the sampling is
+        seeded per view slot, so evaluation is reproducible.
+
+        Args:
+            code_ids_1: First view event codes `(B, L1)`, long; 0 is padding.
+            values_1: First view values `(B, L1)`, float.
+            timestamps_1: First view times `(B, L1)`, float days.
+            code_ids_2: Second view event codes `(B, L2)`. `L2` need not equal
+                `L1`, but the batch dimension must match.
+            values_2: Second view values `(B, L2)`, float.
+            timestamps_2: Second view times `(B, L2)`, float days.
+            trim_scale: `(low, high)` bounds on the fraction of each record's
+                valid events the trimmed span covers, sampled per example.
+            mask_ratio: Fraction of events dropped from each span after trimming.
+                At least one event always survives.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` is the good-view agreement loss,
+            `predicted_targets` and `ground_truth_targets` are the two projected
+            views, and `pooled_embedding` is their mean `(B, embed_dim)`.
+        """
         z1 = self._encode_trimmed_view(
             code_ids_1,
             values_1,
@@ -269,7 +357,41 @@ class EHRJEPA(nn.Module):
         timestamps: torch.Tensor,
         forecast_horizon_ratio: float = 0.25,
     ) -> JEPAForwardOutput:
-        """Predict future horizon clinical latent states from non-padded earlier visit history."""
+        """Predict future horizon clinical latent states from non-padded earlier visit history.
+
+        The single-record objective, and a forecasting one: each sequence is split
+        in time at `split = n_valid - round(n_valid * forecast_horizon_ratio)`,
+        the prefix is encoded by the trainable trunk, the whole sequence by the
+        stop-gradient EMA trunk, and the predictor maps prefix latents onto the
+        EMA latents of the suffix. Nothing is reconstructed in event space -- the
+        target is a representation of the patient's future.
+
+        The split is per example, computed from each row's valid-event count, so a
+        short record is not forced to forecast from one event. At least one event
+        stays in the context and at least one in the target.
+
+        Call `step_ema` after each optimizer step or the target encoder never
+        moves and this regresses onto a frozen random trunk.
+
+        Args:
+            code_ids: Event codes `(B, L)`, long; 0 is padding. The padding mask
+                is derived from this, so the sequence must be padded on the right.
+            values: Values `(B, L)`, float.
+            timestamps: Times `(B, L)`, float days from the start of the record.
+            forecast_horizon_ratio: Fraction of each record's valid events held
+                out as the forecast target. The target length is clamped to leave
+                at least one context event, so a value near 1.0 does not leave the
+                context empty.
+
+        Returns:
+            A `JEPAForwardOutput` whose `loss` is a padding-weighted smooth L1
+            term between predicted and EMA target latents plus a variance floor
+            weighted 0.05, which is what keeps the trunk off a constant solution.
+            `predicted_targets` and `ground_truth_targets` are
+            `(B, max_target_len, embed_dim)`, with positions past a row's own
+            target length excluded from the loss rather than merely zeroed.
+            `pooled_embedding` is the context-only mean `(B, embed_dim)`.
+        """
         bsz, seq_len = code_ids.shape
         device = code_ids.device
 
@@ -341,5 +463,15 @@ class EHRJEPA(nn.Module):
         )
 
     def step_ema(self, momentum: float = 0.996) -> None:
-        """Update the stop-gradient EMA EHR target encoder."""
+        """Update the stop-gradient EMA EHR target encoder.
+
+        Call once per optimizer step. Only the temporal stack is updated; a
+        `text_embedder` passed to the constructor is shared, not cloned, and is
+        left alone.
+
+        Args:
+            momentum: Retention of the existing target weights per call, in
+                `[0, 1)`. Higher is slower and more stable; 1.0 would freeze the
+                target permanently.
+        """
         update_ema_encoder(self.context_encoder, self.target_encoder, momentum=momentum)
