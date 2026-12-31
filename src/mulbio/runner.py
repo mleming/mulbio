@@ -82,9 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     src.add_argument(
         "--cadd",
-        type=Path,
+        type=str,
         default=None,
-        help="Optional CADD TSV table for rare/novel VCF variants (defaults to ~/.cache/mulbio/cadd/).",
+        help="Optional CADD TSV path or Hugging Face spec ('hf', 'hf:<org>/<repo>[:<file>]').",
     )
 
     tgt = p.add_argument_group("output modality (choose one)")
@@ -270,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                 grammar_path=args.grammar,
                 cadd_path=args.cadd,
                 weights_dir=args.weights,
+                cache_dir=args.cache_dir,
+                offline=args.offline,
                 ntv3_dim=enc_ntv3_dim,
             )
         elif source_mod == "im":

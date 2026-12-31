@@ -231,3 +231,102 @@ def load_pretrained(
     state_dict = load_file(str(ckpt_path), device=str(device))
     model.load_state_dict(state_dict, strict=strict)
     return model.to(device).eval()
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face Hub CADD lookup table mirror (download & upload)
+# ---------------------------------------------------------------------------
+
+DEFAULT_CADD_HF_REPO = "mulbio/cadd-grch38-v1.7"
+DEFAULT_CADD_HF_FILENAME = "cached_lookup_SNVs.tsv.gz"
+
+
+def parse_cadd_hf_spec(spec: str) -> tuple[str, str]:
+    """Parse `'hf'`, `'hf:<org>/<repo>'`, or `'hf:<org>/<repo>:<filename>'` into `(repo_id, filename)`."""
+    import os
+
+    s = spec.strip()
+    if s.lower() == "hf":
+        repo = os.environ.get("MULBIO_CADD_HF_REPO", "").strip() or DEFAULT_CADD_HF_REPO
+        fname = os.environ.get("MULBIO_CADD_HF_FILENAME", "").strip() or DEFAULT_CADD_HF_FILENAME
+        return repo, fname
+    if not s.lower().startswith("hf:"):
+        raise ValueError(f"Not a Hugging Face CADD spec: {spec!r}")
+    rest = s[3:].strip()
+    if ":" in rest:
+        repo_part, fname_part = rest.split(":", 1)
+        return repo_part.strip(), fname_part.strip() or DEFAULT_CADD_HF_FILENAME
+    return rest, os.environ.get("MULBIO_CADD_HF_FILENAME", "").strip() or DEFAULT_CADD_HF_FILENAME
+
+
+def download_cadd_from_hf(
+    spec: str = "hf",
+    *,
+    revision: str = "main",
+    cache_dir: Path | str | None = None,
+    token: str | None = None,
+    local_files_only: bool = False,
+) -> Path:
+    """Download and cache a CADD lookup TSV from Hugging Face Hub (tries dataset repo, then model repo)."""
+    repo_id, filename = parse_cadd_hf_spec(spec)
+    last_err: Exception | None = None
+    for repo_type in ("dataset", "model"):
+        try:
+            downloaded = hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                repo_type=repo_type,
+                revision=revision,
+                cache_dir=str(cache_dir) if cache_dir is not None else None,
+                token=token,
+                local_files_only=local_files_only,
+            )
+            return Path(downloaded)
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+    raise RuntimeError(
+        f"Failed to fetch CADD table {filename!r} from Hugging Face repo {repo_id!r}: {last_err}"
+    ) from last_err
+
+
+def upload_cadd_to_hf(
+    local_path: Path | str,
+    repo_id: str | None = None,
+    *,
+    filename: str | None = None,
+    repo_type: str = "dataset",
+    private: bool = True,
+    token: str | None = None,
+) -> str:
+    """Upload a local CADD lookup TSV (and optional `.tbi` index) to Hugging Face Hub."""
+    import os
+    from huggingface_hub import HfApi
+
+    src = Path(local_path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Local CADD file not found: {src}")
+
+    target_repo = (
+        (repo_id or os.environ.get("MULBIO_CADD_HF_REPO", "")).strip()
+        or DEFAULT_CADD_HF_REPO
+    )
+    target_name = (filename or src.name).strip()
+    api = HfApi(token=token)
+    api.create_repo(repo_id=target_repo, repo_type=repo_type, private=private, exist_ok=True)
+    api.upload_file(
+        path_or_fileobj=str(src),
+        path_in_repo=target_name,
+        repo_id=target_repo,
+        repo_type=repo_type,
+        commit_message=f"Upload CADD lookup table {target_name}",
+    )
+    tbi = Path(f"{src}.tbi")
+    if tbi.is_file():
+        api.upload_file(
+            path_or_fileobj=str(tbi),
+            path_in_repo=f"{target_name}.tbi",
+            repo_id=target_repo,
+            repo_type=repo_type,
+            commit_message=f"Upload CADD tabix index {target_name}.tbi",
+        )
+    return f"hf:{target_repo}:{target_name}"

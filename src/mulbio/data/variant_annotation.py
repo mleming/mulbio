@@ -650,7 +650,8 @@ CADD_AUTO_SPECS = frozenset({"auto", "auto:snv", "auto:indel", "auto:subset", "a
 def is_cadd_auto_spec(spec: str | Path | None) -> bool:
     if spec is None:
         return False
-    return str(spec).strip().lower() in CADD_AUTO_SPECS
+    s = str(spec).strip().lower()
+    return s in CADD_AUTO_SPECS or s == "hf" or s.startswith("hf:")
 
 
 def default_cadd_cache_dir() -> Path:
@@ -934,6 +935,11 @@ def ensure_cadd_table(
     """
     raw_spec = str(spec).strip()
     low_spec = raw_spec.lower()
+    if low_spec == "hf" or low_spec.startswith("hf:"):
+        from mulbio.hub import download_cadd_from_hf
+
+        hf_path = download_cadd_from_hf(raw_spec, cache_dir=cache_dir)
+        return cadd_source(hf_path)
     if low_spec not in CADD_AUTO_SPECS:
         local_p = Path(raw_spec).expanduser()
         return cadd_source(local_p)

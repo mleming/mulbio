@@ -214,7 +214,7 @@ def _resolve_rare_cadd_vectors(
                 not ref_s
                 or not alt_s
                 or (len(ref_s) == 1 and len(alt_s) == 1)
-                or cadd_path is not None
+                or resolved_cadd is not None
             ):
                 missing_by_chrom_pos.setdefault((c_id, pos_i), set()).add(vh)
 
@@ -441,8 +441,10 @@ def read_genomics(
     sample: str | None = None,
     *,
     grammar_path: Path | None = None,
-    cadd_path: Path | None = None,
+    cadd_path: Path | str | None = None,
     weights_dir: Path | None = None,
+    cache_dir: Path | None = None,
+    offline: bool = False,
     ntv3_dim: int | None = None,
     num_windows: int = 256,
     max_tokens_per_window: int = 16,
@@ -461,6 +463,27 @@ def read_genomics(
                 break
 
     name = path.name.lower()
+    resolved_cadd: Path | None = None
+    if cadd_path is not None:
+        cadd_s = str(cadd_path).strip()
+        if cadd_s.lower() == "hf" or cadd_s.lower().startswith("hf:"):
+            from mulbio.hub import download_cadd_from_hf
+
+            resolved_cadd = download_cadd_from_hf(
+                cadd_s, cache_dir=cache_dir, local_files_only=offline
+            )
+        else:
+            resolved_cadd = Path(cadd_s).expanduser()
+    elif os.environ.get("MULBIO_CADD_HF_REPO"):
+        from mulbio.hub import download_cadd_from_hf
+
+        try:
+            resolved_cadd = download_cadd_from_hf(
+                "hf", cache_dir=cache_dir, local_files_only=offline
+            )
+        except Exception:
+            resolved_cadd = None
+
     comp_pt, gram_json, deltas_pt = _discover_genomic_companions(
         path, weights_dir=weights_dir, explicit_grammar=grammar_path
     )
@@ -564,7 +587,7 @@ def read_genomics(
             comp_pt=comp_pt,
             gram_json=gram_json,
             deltas_pt=deltas_pt,
-            cadd_path=cadd_path,
+            cadd_path=resolved_cadd,
             ntv3_dim=ntv3_dim,
             num_windows=num_windows,
             max_tokens_per_window=max_tokens_per_window,
