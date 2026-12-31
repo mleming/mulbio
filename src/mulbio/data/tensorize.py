@@ -964,7 +964,14 @@ def encounter_csv_to_tensor_dict(
     )
     bin_timestamps: dict[int, list[float]] = defaultdict(list)
     for _, d_val, f_idx, val in parsed_rows:
-        b_id = int(max(0.0, (d_val - enc_start_day)) // bin_days)
+        # Floor with a tolerance, not bare `//`. Day offsets come from parsed ISO
+        # timestamps, so an exact bin boundary lands a few ulp below it: at
+        # `bin_hours=1.0`, `0.08333333333333326 // 0.041666666666666664` is 1, not
+        # 2. That silently averaged readings an hour apart into one bin and left
+        # the bin after it empty, which showed up as nothing worse than a slightly
+        # shorter series. 1e-6 of a bin is 3.6 ms at hourly resolution -- far below
+        # any real charting interval, and well above double-precision drift.
+        b_id = int(math.floor(max(0.0, d_val - enc_start_day) / bin_days + 1e-6))
         bins_accum[b_id][f_idx].append(val)
         bin_timestamps[b_id].append(d_val)
 
