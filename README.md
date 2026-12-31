@@ -39,7 +39,7 @@ MulBio distributes code and pretrained model weights only. No real patient recor
 
 ## Quick start (CLI & Python inference)
 
-Requires **Python 3.10 – 3.13** (3.14 is tested but not yet gated). We recommend installing inside a virtual environment (Homebrew and Linux system Pythons block global `pip install` under [PEP 668](https://peps.python.org/pep-0668/)):
+We recommend installing inside a virtual environment (Homebrew and Linux system Pythons block global `pip install` under [PEP 668](https://peps.python.org/pep-0668/)):
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -275,14 +275,7 @@ mkdocs serve                                            # preview API docs local
 python3 scripts/build_pages_assets.py --validate-only   # verify web/data/ manifests & figures
 ```
 
-CI runs on every push and pull request across:
-
-| Python | Status |
-| --- | --- |
-| 3.10, 3.11, 3.12, 3.13 | Supported — these gate a merge |
-| 3.14 | Tested for early warning; failures do not block |
-
-Each leg runs Ruff, Mypy and the full test suite.
+CI runs Ruff, Mypy and the full test suite on every push and pull request.
 
 ### GitHub Pages leaderboard
 
