@@ -202,7 +202,14 @@ def index_tier3_subjects(
     if not data_dir.is_dir():
         return records
 
-    allow = set(cohorts) if cohorts else None
+    is_auto_spec = (
+        isinstance(cohorts, str) and cohorts.strip().lower() == "auto"
+    ) or (
+        isinstance(cohorts, Sequence)
+        and len(cohorts) == 1
+        and str(cohorts[0]).strip().lower() == "auto"
+    )
+    allow = None if (not cohorts or is_auto_spec) else set(cohorts)
     for c_dir in sorted(data_dir.iterdir()):
         if not c_dir.is_dir() or c_dir.name.startswith((".", "_", "__")):
             continue

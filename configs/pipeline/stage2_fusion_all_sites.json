@@ -10,18 +10,9 @@
   },
   "_note_head_ckpts": "A mapping here becomes the `head=path` strings the flag expects. These four paths are the outputs of the four stage-1 configs; the stage fails loudly if one is missing rather than fusing a subset in silence.",
   "cohorts": [
-    "1000_genomes",
-    "abide",
-    "adni",
-    "eicu",
-    "hgdp",
-    "hirid",
-    "ixi",
-    "mimic_iv",
-    "oasis",
-    "openneuro"
+    "auto"
   ],
-  "_note_cohorts": "Named explicitly, not \"auto\". Discovery resolves the *intersection* of the requested modalities, which is the right rule for a stage-1 trunk but the wrong one here: fusion wants subjects holding at least one modality, and no cohort holds all four, so \"auto\" would correctly raise. Listing cohorts is therefore the honest mechanism for this stage.",
+  "_note_cohorts": "[\"auto\"] indexes the union of every tensorized cohort under datasets/*/3_tensor. Pass explicit cohort names (or --cohorts on the CLI) only when restricting a run.",
   "max_subjects_per_cohort": 0,
   "im_grid": 128,
   "_note_im_grid": "128, against the flag's default of 64. At 64 the stage discards 87.5% of every stored 128-cubed volume before the trunk sees it.",

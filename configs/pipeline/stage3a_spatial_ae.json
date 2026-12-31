@@ -4,13 +4,7 @@
   "stage": "stage3a_spatial_autoencoder",
   "branches": {
     "brain_3d": {
-      "cohorts": [
-        "adni",
-        "oasis",
-        "abide",
-        "openneuro",
-        "ixi"
-      ],
+      "cohorts": "auto",
       "modality": "im/brain",
       "spatial_dims": 3,
       "base_grid": 128,
@@ -37,9 +31,7 @@
       "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_brain_3d.safetensors"
     },
     "chest_2d": {
-      "cohorts": [
-        "mimic_iv"
-      ],
+      "cohorts": "auto",
       "modality": "im/chest",
       "spatial_dims": 2,
       "base_grid": 512,

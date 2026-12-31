@@ -238,8 +238,15 @@ def run_stage3a(
     for branch_name, b_cfg in cfg.get("branches", {}).items():
         s_dims = int(b_cfg.get("spatial_dims", 3))
         grid = int(grid_override or b_cfg.get("base_grid", 128 if s_dims == 3 else 512))
-        cohorts = list(b_cfg.get("cohorts", []))
+        from mulbio.data.discovery import discover_cohorts, is_auto
+
         modality = str(b_cfg.get("modality", "im/brain"))
+        raw_cohorts = b_cfg.get("cohorts")
+        cohorts = (
+            discover_cohorts(modality, REPO_ROOT / "datasets")
+            if (not raw_cohorts or is_auto(raw_cohorts))
+            else list(raw_cohorts)
+        )
 
         train_v, val_v = _discover_tier3_volumes(cohorts, modality, s_dims, grid)
         if train_v.numel() == 0:
@@ -363,13 +370,21 @@ def run_stage3b(
     out_dir = REPO_ROOT / str(tr_cfg.get("output_dir", "checkpoints/stage3_decoders"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    for branch_name, s_dims, default_down, modality, cohorts in (
-        ("brain_3d", 3, 4, "im/brain", ["adni", "oasis", "abide", "openneuro", "ixi"]),
-        ("chest_2d", 2, 8, "im/chest", ["mimic_iv"]),
+    from mulbio.data.discovery import discover_cohorts, is_auto
+
+    for branch_name, s_dims, default_down, modality in (
+        ("brain_3d", 3, 4, "im/brain"),
+        ("chest_2d", 2, 8, "im/chest"),
     ):
         if branch_name not in rf_cfg:
             continue
         b_cfg = rf_cfg[branch_name]
+        raw_cohorts = b_cfg.get("cohorts", cfg.get("cohorts"))
+        cohorts = (
+            discover_cohorts(modality, REPO_ROOT / "datasets")
+            if (not raw_cohorts or is_auto(raw_cohorts))
+            else list(raw_cohorts)
+        )
         ae_ckpt = REPO_ROOT / str(b_cfg["spatial_ae_ckpt"])
 
         try:

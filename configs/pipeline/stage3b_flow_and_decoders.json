@@ -4,16 +4,7 @@
   "stage": "stage3b_multimodal_decoders",
   "_fusion_ckpt": "checkpoints/stage2_fusion_all_sites/fusion_predictor.pt",
   "cohorts": [
-    "1000_genomes",
-    "abide",
-    "adni",
-    "eicu",
-    "hgdp",
-    "hirid",
-    "ixi",
-    "mimic_iv",
-    "oasis",
-    "openneuro"
+    "auto"
   ],
   "imaging_rectified_flow": {
     "enabled": true,
