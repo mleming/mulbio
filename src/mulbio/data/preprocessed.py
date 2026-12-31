@@ -41,6 +41,24 @@ class SubjectArtifact:
     body_part: str | None = None
 
 
+def _zarr_array(group: zarr.Group, name: str, subject_id: str) -> zarr.Array:
+    """Fetch one array out of a Zarr group, refusing a nested group.
+
+    Zarr 3 types `Group.__getitem__` as `Array | Group`, because a path inside a
+    store may hold either. The code below indexes and reads `.shape`, so a group
+    there would fail somewhere less obvious -- and a store built with the wrong
+    layout is a real way to arrive at one. Checking turns that into a named
+    subject and a named path.
+    """
+    node = group[name]
+    if not isinstance(node, zarr.Array):
+        raise ValueError(
+            f"Subject {subject_id}: {name!r} in the Zarr store is a group, not an "
+            "array. The store was built with an unexpected layout."
+        )
+    return node
+
+
 def _iter_cohort_dirs(
     mod_dir: Path, expected_name: str
 ) -> Iterator[tuple[str | None, Path]]:
@@ -126,8 +144,8 @@ def _load_single_artifact(
     """Load and standardize a single subject artifact for batching."""
     if rec.modality == "gen":
         callset = zarr.open_group(str(rec.artifact_path), mode="r")
-        gt_arr = callset["calldata/GT"]
-        pos_arr = callset["variants/POS"]
+        gt_arr = _zarr_array(callset, "calldata/GT", rec.subject_id)
+        pos_arr = _zarr_array(callset, "variants/POS", rec.subject_id)
         total = int(gt_arr.shape[0])
         if total < genomic_window_size:
             raise ValueError(

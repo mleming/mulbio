@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 import zarr
 from tests.conftest import zarr_write_array
@@ -98,3 +99,18 @@ def test_paired_multimodal_bridge_dataset(tmp_path: Path) -> None:
     assert sample["gen"]["dosages"].shape == (64,)
     assert sample["im"]["patches"].shape == (8, 512)
     assert sample["ehr"]["code_ids"].shape == (16,)
+
+
+def test_a_group_where_an_array_belongs_names_the_subject(tmp_path: Path) -> None:
+    """Zarr 3 types `Group.__getitem__` as `Array | Group`, because a path in a
+    store may hold either. A store built with the wrong layout would otherwise
+    fail later, on an attribute access, without saying which subject or path.
+    """
+    import zarr
+
+    from mulbio.data.preprocessed import _zarr_array
+
+    grp = zarr.open_group(str(tmp_path / "w.zarr"), mode="w")
+    grp.create_group("calldata/GT")
+    with pytest.raises(ValueError, match="SUBJ01"):
+        _zarr_array(grp, "calldata/GT", "SUBJ01")
