@@ -339,7 +339,7 @@ def build_real_stage1(
     """
     import torch
 
-    from mulbio.eval.real_data import encode_gen_payload, prepare_im_payload
+    from mulbio.eval.real_data import prepare_im_payload
 
     per_modality: dict[str, Any] = {}
     subset = list(records)[:max_subjects]

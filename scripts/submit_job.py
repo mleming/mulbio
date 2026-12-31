@@ -22,13 +22,13 @@ import argparse
 import ast
 import curses
 import getpass
-import netrc
-import stat
 import json
+import netrc
 import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
