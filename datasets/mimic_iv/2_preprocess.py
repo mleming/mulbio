@@ -19,24 +19,25 @@ Run from repo root:
 """
 from __future__ import annotations
 
-from mulbio.data.ehr_tab_vocab import normalize_icd_to_icd10_cat3
-
 import argparse
-from collections import Counter, defaultdict
 import csv
-from dataclasses import dataclass
 import gzip
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
 import resource
 import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Iterator, TextIO
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TextIO
+
+from mulbio.data.ehr_tab_vocab import normalize_icd_to_icd10_cat3
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
@@ -46,8 +47,8 @@ if __package__ in (None, ""):
             sys.path.insert(0, str(p_entry))
 
 from mulbio.data.utils import (  # noqa: E402
-    DiskSpaceError,
     TEMPORAL_PREFIX_RE,
+    DiskSpaceError,
     atomic_subject_dir,
     compute_days_from_t0,
     ensure_free_space,
@@ -321,7 +322,7 @@ def open_csv_reader(path: Path) -> Iterator[tuple[list[str], Iterator[list[str]]
             )
             reader = csv.reader(fh)
         else:
-            fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
+            fh = open(path, encoding="utf-8", errors="replace", newline="")
             reader = csv.reader(fh)
 
         header = next(reader, [])
@@ -344,7 +345,7 @@ def open_csv_dicts(path: Path) -> Iterator[dict[str, str]]:
         n_cols = len(header)
         for r in rows:
             if len(r) == n_cols:
-                yield dict(zip(header, r))
+                yield dict(zip(header, r, strict=False))
             else:
                 yield {header[i]: (r[i] if i < len(r) else "") for i in range(n_cols)}
 
@@ -1616,7 +1617,7 @@ def commit_spill_buckets_to_tier2(
         active_sids: set[str] = set()
 
         if txt_file.is_file():
-            with open(txt_file, "r", encoding="utf-8") as fh:
+            with open(txt_file, encoding="utf-8") as fh:
                 for line in fh:
                     if not line.strip():
                         continue
@@ -1626,7 +1627,7 @@ def commit_spill_buckets_to_tier2(
                     active_sids.add(sid)
 
         if tab_file.is_file():
-            with open(tab_file, "r", encoding="utf-8") as fh:
+            with open(tab_file, encoding="utf-8") as fh:
                 for line in fh:
                     parts = line.rstrip("\n").split("\t")
                     if len(parts) < 5:
@@ -1646,7 +1647,7 @@ def commit_spill_buckets_to_tier2(
                     active_sids.add(sid)
 
         if im_file.is_file():
-            with open(im_file, "r", encoding="utf-8") as fh:
+            with open(im_file, encoding="utf-8") as fh:
                 for line in fh:
                     if not line.strip():
                         continue

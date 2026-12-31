@@ -18,24 +18,26 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import json
 import logging
 import math
-from pathlib import Path
 import random
 import sys
 import time
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel
-from torch.utils.data import DataLoader, Dataset, DistributedSampler
+from torch.utils.data import DataLoader, DistributedSampler
 
-
+from mulbio.data.utils import format_dataset_label as _tr_format_dataset_label
+from mulbio.data.utils import parse_dataset_list as _tr_parse_dataset_list
 from mulbio.device import configure_backend, describe_device, maybe_compile
+from mulbio.device import resolve_device as _resolve_device
 from mulbio.distributed import (
     DistributedContext,
     JEPADispatch,
@@ -44,14 +46,6 @@ from mulbio.distributed import (
     shutdown_distributed,
     unwrap,
 )
-from mulbio.device import resolve_device as _resolve_device
-from mulbio.data.utils import (
-    discover_tier3_modalities as _tr_discover_tier3_modalities,
-    format_dataset_label as _tr_format_dataset_label,
-    has_tier3_tensors as _tr_has_tier3_tensors,
-    parse_dataset_list as _tr_parse_dataset_list,
-)
-
 
 try:
     from safetensors.torch import save_file as _save_safetensors  # type: ignore[import-not-found]
@@ -95,28 +89,28 @@ for _p in (SRC_DIR, REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.provenance import make_provenance  # noqa: E402
-from mulbio.data.utils import (  # noqa: E402
-    get_tier_dir,
-    verify_age_prefix_consistency,
-    verify_text_tokenizer_consistency,
-)
 from mulbio.config_schema import validate_trainer_config  # noqa: E402
-from mulbio.data.discovery import is_auto, resolve_datasets  # noqa: E402
 from mulbio.data.collate import (  # noqa: E402
     collate_longitudinal_pairs,
     collate_longitudinal_subjects,
     collate_visit_views,
 )
+from mulbio.data.dataset import VisitViewDataset
+from mulbio.data.discovery import is_auto, resolve_datasets  # noqa: E402
 from mulbio.data.splits import (  # noqa: E402
     SubjectSplitAssignment,
     build_pair_dataset_splits,
     build_subject_dataset_splits,
 )
-from mulbio.data.dataset import VisitViewDataset
+from mulbio.data.utils import (  # noqa: E402
+    get_tier_dir,
+    verify_age_prefix_consistency,
+    verify_text_tokenizer_consistency,
+)
 from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
+from mulbio.provenance import make_provenance  # noqa: E402
 from mulbio.training.loops import cosine_ema_momentum  # noqa: E402
 
 try:
