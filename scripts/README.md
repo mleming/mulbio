@@ -136,9 +136,24 @@ python3 scripts/upload_hf.py --push --private --namespace mulbio
 
 ---
 
-## 5. `score_variants_ntv3.py` *(Planned Phase-2 Offline Enricher)*
+## 5. `annotate_variants.py` — the per-variant functional slot
 
-Offline GPU batch scorer that reads `data/<dataset>/2_preprocessed/unique_variants.tsv.gz`, computes *in silico* functional track deltas ($\Delta f(v) = \text{NTv3}(S_{\text{alt}}) - \text{NTv3}(S_{\text{ref}})$), and writes `data/<dataset>/2_preprocessed/ntv3_deltas.pt` for automatic attachment during `3_tensorize.py`.
+Fills `data/<dataset>/2_preprocessed/ntv3_deltas.pt`, the `{allele_hash: vector}` mapping `3_tensorize.py` attaches to the compiled grammar.
+
+**Why it matters.** The genomic trunk gives a variant seen often enough a learned token id and routes a rarer one to the ID-free stream, to be carried by a functional vector instead. That stream is `rare_set_token + ntv3_proj(delta)`, and `ntv3_proj` opens with a LayerNorm — so a zero delta yields the layer's own bias, the same constant for every variant. Without this file every rare variant in the cohort shares one embedding and the ID-free stream carries no per-variant information at all.
+
+**What it reads.** Coordinate-sorted annotation tables other people have already computed — CADD, conservation, VEP consequence, allele frequency — matched against `unique_variants.tsv.gz` on the full allele, never on position alone. CADD has a shorthand (`--cadd`); anything else is described in a small JSON spec (`--spec`). Run `--help` for the format.
+
+```bash
+python3 scripts/annotate_variants.py --dataset adni \
+    --build GRCh38 --cadd /refs/whole_genome_SNVs.tsv.gz
+```
+
+**Guards worth knowing about.** Annotation tables are genome-build specific and a mismatch produces plausible, wrong scores rather than an error, so the run refuses to write when a source matches implausibly little of the catalog (`--min-hit-rate`, override with `--allow-low-hit-rate`). Each catalog row's `allele_hash` is recomputed and checked, since that hash is the only key tying this table to what the trunk reads. Every source contributes an explicit presence dimension, so a variant whose annotations are genuinely near zero stays distinguishable from one that was never looked up — the trunk tests `deltas.abs().amax() > 1e-6`.
+
+A sidecar `ntv3_deltas.json` records the build, the feature names, per-source hit rates and the scaling statistics. It is written beside the tensor rather than inside it: the grammar compiler reads `k_dim` from the first value of the mapping, so a metadata entry sharing that dict would be read as a variant's feature vector.
+
+**On NTv3 itself.** The file keeps its name for compatibility with the loader. Model-derived deltas ($\Delta f(v) = \text{NTv3}(S_{\text{alt}}) - \text{NTv3}(S_{\text{ref}})$) would fill the same slot, but need a reference genome and two forward passes per variant, and the variants that most need a vector are the rare, cohort-specific ones that cannot be amortised across cohorts. Annotation tables are precomputed genome-wide and cost a lookup. Measure with `probe_genomic_streams.py` before paying for inference.
 
 ---
 

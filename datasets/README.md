@@ -71,7 +71,7 @@ datasets/<cohort>/
 │   ├── ehr_tab_feature_spec.json    # Dataset-level feature list
 │   ├── gen_haplotype_grammar.json   # Dataset-level fitted Set-BPE grammar
 │   ├── unique_variants.tsv.gz       # Dataset-level variant dictionary
-│   └── ntv3_deltas.pt               # Optional NTv3 embedding deltas
+│   └── ntv3_deltas.pt               # Optional per-variant functional vectors (scripts/annotate_variants.py)
 │
 └── 3_tensor/
     ├── <subject_id>/
