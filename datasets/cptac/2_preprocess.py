@@ -788,10 +788,125 @@ def preprocess_cptac_imaging(
 # ---------------------------------------------------------------------------
 # 3. Genomics: Controlled VCFs + Open-Access Somatic `.maf[.gz]` -> `static_variants.npz`
 # ---------------------------------------------------------------------------
+GDC_UUID_ALIQUOT_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{6,12}(?:_[A-Za-z0-9]+)*$"
+)
+UUID_PREFIX_IN_FILENAME_RE = re.compile(
+    r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})_"
+)
+
+
+def _build_gdc_id_maps(
+    raw_dir: Path, clinical_records: dict[str, SubjectClinicalRecord]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build `(file_id -> submitter_id, case_uuid_or_prefix -> submitter_id)` from GDC manifests."""
+    file_to_sid: dict[str, str] = {}
+    uuid_to_sid: dict[str, str] = {}
+
+    cases_p = raw_dir / "gdc" / "cases_clinical.json"
+    if cases_p.is_file():
+        try:
+            raw_cases = json.loads(cases_p.read_text(encoding="utf-8"))
+            if isinstance(raw_cases, dict):
+                raw_cases = raw_cases.get("cases", raw_cases.get("data", {}).get("hits", []))
+            for item in raw_cases:
+                if not isinstance(item, dict):
+                    continue
+                sub = canonicalize_cptac_sid(str(item.get("submitter_id") or ""))
+                cid = str(item.get("case_id") or item.get("id") or "").strip().lower()
+                if sub and cid:
+                    uuid_to_sid[cid] = sub
+                    uuid_to_sid[cid[:30]] = sub
+        except Exception:
+            pass
+
+    man_p = raw_dir / "gdc" / "files_manifest.json"
+    if man_p.is_file():
+        try:
+            raw_files = json.loads(man_p.read_text(encoding="utf-8"))
+            if isinstance(raw_files, dict):
+                raw_files = raw_files.get("files", raw_files.get("data", {}).get("hits", []))
+            for gf in raw_files:
+                if not isinstance(gf, dict):
+                    continue
+                fid = str(gf.get("file_id") or "").strip().lower()
+                f_cases = [
+                    canonicalize_cptac_sid(str(c.get("submitter_id") or ""))
+                    for c in (gf.get("cases") or [])
+                    if isinstance(c, dict) and c.get("submitter_id")
+                ]
+                f_cases = [s for s in dict.fromkeys(f_cases) if s]
+                if fid and len(f_cases) == 1:
+                    file_to_sid[fid] = f_cases[0]
+                for c in (gf.get("cases") or []):
+                    if isinstance(c, dict) and c.get("case_id") and c.get("submitter_id"):
+                        cid = str(c["case_id"]).strip().lower()
+                        sub = canonicalize_cptac_sid(str(c["submitter_id"]))
+                        if cid and sub:
+                            uuid_to_sid[cid] = sub
+                            uuid_to_sid[cid[:30]] = sub
+        except Exception:
+            pass
+
+    for sid in clinical_records:
+        uuid_to_sid.setdefault(sid.lower(), sid)
+    return file_to_sid, uuid_to_sid
+
+
+def _resolve_maf_row_sid(
+    parts: list[str],
+    col_idx: dict[str, int],
+    *,
+    file_sid: str,
+    uuid_to_sid: dict[str, str],
+) -> str:
+    for col in ("case_submitter_id", "Tumor_Sample_Barcode", "Matched_Norm_Sample_Barcode"):
+        if col in col_idx and col_idx[col] < len(parts):
+            raw_val = parts[col_idx[col]].strip()
+            if not raw_val:
+                continue
+            if CPTAC_CASE_ID_RE.match(raw_val):
+                return canonicalize_cptac_sid(raw_val)
+            low_base = raw_val.split("_", 1)[0].lower()
+            if low_base in uuid_to_sid:
+                return uuid_to_sid[low_base]
+
+    if "case_id" in col_idx and col_idx["case_id"] < len(parts):
+        cid = parts[col_idx["case_id"]].strip().lower()
+        if cid and (cid in uuid_to_sid or cid[:30] in uuid_to_sid):
+            return uuid_to_sid.get(cid) or uuid_to_sid[cid[:30]]
+
+    if file_sid:
+        return file_sid
+
+    for col in ("case_submitter_id", "Tumor_Sample_Barcode", "Matched_Norm_Sample_Barcode"):
+        if col in col_idx and col_idx[col] < len(parts):
+            raw_val = parts[col_idx[col]].strip()
+            if raw_val and not GDC_UUID_ALIQUOT_RE.match(raw_val):
+                return canonicalize_cptac_sid(raw_val)
+    return ""
+
+
+def cleanup_orphan_uuid_subject_dirs(tier_root: Path) -> int:
+    if not tier_root.is_dir():
+        return 0
+    removed = 0
+    for sub in sorted(tier_root.iterdir()):
+        if not sub.is_dir() or sub.name.startswith("."):
+            continue
+        if GDC_UUID_ALIQUOT_RE.match(sub.name):
+            children = {p.name for p in sub.iterdir()}
+            if children <= {"gen", "subject_timeline.json"}:
+                shutil.rmtree(sub)
+                removed += 1
+    return removed
+
+
 def preprocess_cptac_mafs(
     *,
     raw_dir: Path,
     tier2_root: Path,
+    clinical_records: dict[str, SubjectClinicalRecord] | None = None,
     allowed_sids: set[str] | None,
     max_subjects: int | None,
     min_free_gb: float,
@@ -807,11 +922,28 @@ def preprocess_cptac_mafs(
     if not maf_files:
         return 0
 
-    # sid -> {(chrom_id, pos, allele_hash): dosage}
+    file_to_sid, uuid_to_sid = _build_gdc_id_maps(raw_dir, clinical_records or {})
+
+    if not dry_run:
+        cleaned_t2 = cleanup_orphan_uuid_subject_dirs(tier2_root)
+        cleaned_t3 = cleanup_orphan_uuid_subject_dirs(get_tier_dir(DATASET_NAME, "3_tensor"))
+        if cleaned_t2 or cleaned_t3:
+            print(
+                f"[2_preprocess:cptac:gen] Cleaned {cleaned_t2:,} Tier-2 and {cleaned_t3:,} Tier-3 "
+                "orphaned GDC aliquot-UUID folder(s)."
+            )
+
     calls_by_sid: dict[str, dict[tuple[int, int, int], int]] = defaultdict(dict)
-    catalog_meta: dict[int, tuple[str, int, str, str, set[str]]] = {}
+    catalog_meta: dict[int, tuple[str, int, str, str, set[str], str, str]] = {}
 
     for mf in maf_files:
+        m_uuid = UUID_PREFIX_IN_FILENAME_RE.match(mf.name)
+        file_sid = file_to_sid.get(m_uuid.group(1).lower(), "") if m_uuid else ""
+        if not file_sid and mf.parent.name not in ("maf", "gdc", "1_raw"):
+            cand_parent = canonicalize_cptac_sid(mf.parent.name)
+            if cand_parent and not GDC_UUID_ALIQUOT_RE.match(cand_parent):
+                file_sid = cand_parent
+
         with open_text_stream(mf) as fh:
             header: list[str] | None = None
             col_idx: dict[str, int] = {}
@@ -826,14 +958,9 @@ def preprocess_cptac_mafs(
                 if len(parts) < 6:
                     continue
 
-                raw_sid = ""
-                for id_col in ("case_submitter_id", "Tumor_Sample_Barcode", "Matched_Norm_Sample_Barcode"):
-                    if id_col in col_idx and col_idx[id_col] < len(parts):
-                        val_id = parts[col_idx[id_col]].strip()
-                        if val_id:
-                            raw_sid = val_id
-                            break
-                sid = canonicalize_cptac_sid(raw_sid)
+                sid = _resolve_maf_row_sid(
+                    parts, col_idx, file_sid=file_sid, uuid_to_sid=uuid_to_sid
+                )
                 if not sid or (allowed_sids is not None and sid not in allowed_sids):
                     continue
 
@@ -864,22 +991,43 @@ def preprocess_cptac_mafs(
                 )
                 alt = a2 if (a2 and a2 != ref) else (a1 if (a1 and a1 != ref) else "")
                 if not ref or not alt or ref == "-" or alt == "-":
-                    # Keep normalized indels non-empty so allele_hash stays bijective
                     ref = ref if ref and ref != "-" else "N"
                     alt = alt if alt and alt != "-" else "DEL"
                 if ref == alt:
                     continue
 
+                gene_sym = (
+                    parts[col_idx["Hugo_Symbol"]].strip()
+                    if "Hugo_Symbol" in col_idx and col_idx["Hugo_Symbol"] < len(parts)
+                    else ""
+                )
+                if gene_sym.lower() in {"unknown", ".", "na", "--"}:
+                    gene_sym = ""
+                hgvsp = ""
+                for p_col in ("HGVSp_Short", "HGVSp", "Variant_Classification"):
+                    if p_col in col_idx and col_idx[p_col] < len(parts):
+                        val_p = parts[col_idx[p_col]].strip()
+                        if val_p and val_p not in {".", "NA", "--"}:
+                            hgvsp = val_p
+                            break
+
                 dosage = 2 if (a1 == alt and a2 == alt) else 1
                 v_hash = hash_variant_id(c_id, pos_i, ref, alt)
                 key = (c_id, pos_i, v_hash)
-                prev = calls_by_sid[sid].get(key, 0)
-                if dosage > prev:
+                if dosage > calls_by_sid[sid].get(key, 0):
                     calls_by_sid[sid][key] = dosage
 
                 cat_entry = catalog_meta.get(v_hash)
                 if cat_entry is None:
-                    catalog_meta[v_hash] = (ID_TO_CHROM.get(c_id, f"chr{c_id}"), pos_i, ref, alt, {sid})
+                    catalog_meta[v_hash] = (
+                        ID_TO_CHROM.get(c_id, f"chr{c_id}"),
+                        pos_i,
+                        ref,
+                        alt,
+                        {sid},
+                        gene_sym,
+                        hgvsp,
+                    )
                 else:
                     cat_entry[4].add(sid)
 
@@ -888,7 +1036,14 @@ def preprocess_cptac_mafs(
 
     target_sids = sorted(calls_by_sid.keys())
     if max_subjects is not None:
-        target_sids = target_sids[:max_subjects]
+        existing_t2 = (
+            {p.name for p in tier2_root.iterdir() if p.is_dir() and not p.name.startswith(".")}
+            if tier2_root.is_dir()
+            else set()
+        )
+        known_clin = set(clinical_records or {})
+        target_sids.sort(key=lambda s: (0 if (s in existing_t2 or s in known_clin) else 1, s))
+        target_sids = sorted(target_sids[:max_subjects])
 
     if dry_run:
         print(f"[DRY-RUN:cptac:gen-maf] Would write `static_variants.npz` for {len(target_sids):,} subject(s).")
@@ -901,33 +1056,26 @@ def preprocess_cptac_mafs(
         npz_path = gen_dir / "static_variants.npz"
         merged_calls = dict(calls_by_sid[sid])
 
-        # Merge cleanly if controlled germline VCF already wrote `static_variants.npz`
-        if npz_path.is_file():
-            if not overwrite:
-                with np.load(npz_path) as existing:
-                    for c_v, p_v, h_v, d_v in zip(
-                        existing["chrom_id"].tolist(),
-                        existing["pos"].tolist(),
-                        existing["allele_hash"].tolist(),
-                        existing["dosage"].tolist(),
-                        strict=True,
-                    ):
-                        k = (int(c_v), int(p_v), int(h_v))
-                        merged_calls[k] = max(int(d_v), merged_calls.get(k, 0))
+        if npz_path.is_file() and not overwrite:
+            with np.load(npz_path) as existing:
+                for c_v, p_v, h_v, d_v in zip(
+                    existing["chrom_id"].tolist(),
+                    existing["pos"].tolist(),
+                    existing["allele_hash"].tolist(),
+                    existing["dosage"].tolist(),
+                    strict=True,
+                ):
+                    k = (int(c_v), int(p_v), int(h_v))
+                    merged_calls[k] = max(int(d_v), merged_calls.get(k, 0))
 
         ordered = sorted(merged_calls.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2]))
-        chrom_arr = np.array([k[0] for k, _ in ordered], dtype=np.uint8)
-        pos_arr = np.array([k[1] for k, _ in ordered], dtype=np.int32)
-        hash_arr = np.array([k[2] for k, _ in ordered], dtype=np.uint64)
-        dos_arr = np.array([v for _, v in ordered], dtype=np.uint8)
-
         with atomic_subject_dir(gen_dir) as staging:
             np.savez_compressed(
                 staging / "static_variants.npz",
-                chrom_id=chrom_arr,
-                pos=pos_arr,
-                allele_hash=hash_arr,
-                dosage=dos_arr,
+                chrom_id=np.array([k[0] for k, _ in ordered], dtype=np.uint8),
+                pos=np.array([k[1] for k, _ in ordered], dtype=np.int32),
+                allele_hash=np.array([k[2] for k, _ in ordered], dtype=np.uint64),
+                dosage=np.array([v for _, v in ordered], dtype=np.uint8),
             )
 
         upsert_subject_timeline(
@@ -939,9 +1087,8 @@ def preprocess_cptac_mafs(
         )
         written += 1
 
-    # Write or merge cohort-level `unique_variants.tsv.gz`
     cat_path = tier2_root / "unique_variants.tsv.gz"
-    existing_cat: dict[int, tuple[str, int, str, str, int]] = {}
+    existing_cat: dict[int, tuple[str, int, str, str, int, str, str]] = {}
     if cat_path.is_file():
         with gzip.open(cat_path, "rt", encoding="utf-8") as gzf:
             for line in gzf:
@@ -949,23 +1096,38 @@ def preprocess_cptac_mafs(
                     continue
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) >= 6:
-                    existing_cat[int(cols[0])] = (cols[1], int(cols[2]), cols[3], cols[4], int(cols[5]))
+                    existing_cat[int(cols[0])] = (
+                        cols[1],
+                        int(cols[2]),
+                        cols[3],
+                        cols[4],
+                        int(cols[5]),
+                        cols[6] if len(cols) >= 7 else "",
+                        cols[7] if len(cols) >= 8 else "",
+                    )
 
-    for vh, (c_str, pos_i, ref, alt, carriers) in catalog_meta.items():
+    for vh, (c_str, pos_i, ref, alt, carriers, g_sym, hgvsp) in catalog_meta.items():
         if vh in existing_cat:
             prev_c = existing_cat[vh]
-            existing_cat[vh] = (prev_c[0], prev_c[1], prev_c[2], prev_c[3], max(prev_c[4], len(carriers)))
+            existing_cat[vh] = (
+                prev_c[0],
+                prev_c[1],
+                prev_c[2],
+                prev_c[3],
+                max(prev_c[4], len(carriers)),
+                g_sym or prev_c[5],
+                hgvsp or prev_c[6],
+            )
         else:
-            existing_cat[vh] = (c_str, pos_i, ref, alt, len(carriers))
+            existing_cat[vh] = (c_str, pos_i, ref, alt, len(carriers), g_sym, hgvsp)
 
     tmp_cat = tier2_root / ".tmp_unique_variants.tsv.gz"
     with gzip.open(tmp_cat, "wt", encoding="utf-8") as gz_out:
-        gz_out.write("allele_hash\tchrom\tpos\tref\talt\tcarrier_count\n")
+        gz_out.write("allele_hash\tchrom\tpos\tref\talt\tcarrier_count\tgene\thgvsp\n")
         for vh in sorted(existing_cat.keys()):
-            c_str, pos_i, ref, alt, cnt = existing_cat[vh]
-            gz_out.write(f"{vh}\t{c_str}\t{pos_i}\t{ref}\t{alt}\t{cnt}\n")
+            c_str, pos_i, ref, alt, cnt, g_sym, hgvsp = existing_cat[vh]
+            gz_out.write(f"{vh}\t{c_str}\t{pos_i}\t{ref}\t{alt}\t{cnt}\t{g_sym}\t{hgvsp}\n")
     tmp_cat.replace(cat_path)
-
     return written
 
 
@@ -1285,6 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
             n_gen_maf = preprocess_cptac_mafs(
                 raw_dir=raw_dir,
                 tier2_root=tier2_root,
+                clinical_records=clinical_records,
                 allowed_sids=allowed,
                 max_subjects=limit,
                 min_free_gb=args.min_free_gb,

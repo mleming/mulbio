@@ -847,6 +847,9 @@ class GenomicsExplorerState:
         self.win_idx = 0
         self.roll_seed = 1
         self.status_msg = ""
+        self.variant_table_mode = False
+        self.variant_query = ""
+        self.variant_cursor = 0
 
         # Lazy per-chromosome allele label cache (`(chrom_id, pos) -> "REF>ALT"`) from `unique_variants.tsv.gz`
         self._loaded_cat_chroms: set[int] = set()
@@ -919,6 +922,11 @@ class GenomicsExplorerState:
                             if len(ref) + len(alt) <= 10
                             else f"{ref[:4]}..>{alt[:4]}.."
                         )
+                        gene_s = cols[6].strip() if len(cols) >= 7 else ""
+                        prot_s = cols[7].strip() if len(cols) >= 8 else ""
+                        if gene_s:
+                            tag = f"{gene_s}:{prot_s}" if prot_s else gene_s
+                            lbl = f"{lbl} ({tag[:18]})"
                         self._pos_allele_cache[(win.chrom_id, pos_v)] = lbl
         except Exception:
             return
@@ -1362,9 +1370,33 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                     _safe_addstr(stdscr, r_y, r_x, entry, half_col, v_attr)
 
             # 3. Controls & Status Footer
+            if state.variant_table_mode:
+                flat_vars = collect_flat_variants(state, state.variant_query)
+                state.variant_cursor = max(0, min(state.variant_cursor, max(0, len(flat_vars) - 1)))
+                for r_clear in range(7, max_y - 2):
+                    _safe_addstr(stdscr, r_clear, 0, " " * w_usable, w_usable)
+                vt_hdr = (
+                    f" Individual Variant Explorer ({len(flat_vars):,} matching"
+                    + (f' query={state.variant_query!r}' if state.variant_query else '')
+                    + ") — Press [Enter] to jump Set-BPE view to variant, [v] to return"
+                )
+                _safe_addstr(stdscr, 7, 1, vt_hdr, w_usable, c_hdr)
+                col_h = f" {'Locus':<18} {'Allele / Gene Annotation':<28} {'Zygosity':<10} {'Tier':<8} {'Token'}"
+                _safe_addstr(stdscr, 8, 1, col_h, w_usable, c_yel)
+                v_rows = max(1, max_y - 11)
+                v_start = max(0, min(state.variant_cursor - v_rows // 2, max(0, len(flat_vars) - v_rows)))
+                for off_v in range(min(v_rows, len(flat_vars) - v_start)):
+                    vi = v_start + off_v
+                    _, vc_name, vit, vkind = flat_vars[vi]
+                    vzyg = '1/1 Hom' if vit.dosage >= 1.5 else '0/1 Het'
+                    vtok = f'tok#{vit.base_token_id}' if vit.base_token_id > 0 else 'ID-free'
+                    vline = f" {vc_name + ':' + format(vit.pos, ','):<18} {(vit.allele_label or '—')[:28]:<28} {vzyg:<10} {vkind:<8} {vtok}"
+                    vattr = c_sel if vi == state.variant_cursor else (c_mag if vkind == 'RARE' else curses.A_NORMAL)
+                    _safe_addstr(stdscr, 9 + off_v, 1, vline.ljust(w_usable - 1), w_usable - 1, vattr)
             help_bar = (
-                " [↑/↓] Window  [←/→] Chrom  [Space] Re-roll Views  [[/]] p_split  "
-                "[-/=] p_ntv3  [n] Sim-NTv3  [g] Goto  [s] VCF Sample  [q] Quit"
+                " [↑/↓] Select  [Enter] Open Window  [/] Filter Gene/Allele/Pos  [c] Clear  [v] Window View  [q] Quit"
+                if state.variant_table_mode
+                else " [↑/↓] Window  [←/→] Chrom  [v] Variants  [/] Search  [g] Goto  [Space] Re-roll  [q] Quit"
             )
             if state.status_msg:
                 _safe_addstr(
@@ -1384,14 +1416,46 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
 
             if key in (ord("q"), ord("Q"), 27):
                 break
+            elif key in (ord("v"), ord("V")):
+                state.variant_table_mode = not state.variant_table_mode
+                state.status_msg = (
+                    "Switched to Individual Variant Table"
+                    if state.variant_table_mode
+                    else "Switched to 50 kb Window Set-BPE View"
+                )
+            elif state.variant_table_mode and key in (10, 13, curses.KEY_ENTER):
+                flat_vars = collect_flat_variants(state, state.variant_query)
+                if flat_vars:
+                    state.win_idx = flat_vars[state.variant_cursor][0]
+                    state.variant_table_mode = False
+            elif state.variant_table_mode and key in (ord("c"), ord("C")):
+                state.variant_query = ""
+                state.variant_cursor = 0
+            elif key == ord("/"):
+                q = _prompt_bottom_line(stdscr, "Search variant (gene e.g. TP53, T>C, pos, or Enter=all):")
+                state.variant_query = q.strip()
+                state.variant_cursor = 0
+                state.variant_table_mode = True
             elif key in (curses.KEY_UP, ord("k")):
-                state.step_window(-1)
+                if state.variant_table_mode:
+                    state.variant_cursor = max(0, state.variant_cursor - 1)
+                else:
+                    state.step_window(-1)
             elif key in (curses.KEY_DOWN, ord("j")):
-                state.step_window(+1)
+                if state.variant_table_mode:
+                    state.variant_cursor += 1
+                else:
+                    state.step_window(+1)
             elif key in (curses.KEY_PPAGE, ord("K")):
-                state.step_window(-10)
+                if state.variant_table_mode:
+                    state.variant_cursor = max(0, state.variant_cursor - 15)
+                else:
+                    state.step_window(-10)
             elif key in (curses.KEY_NPAGE, ord("J")):
-                state.step_window(+10)
+                if state.variant_table_mode:
+                    state.variant_cursor += 15
+                else:
+                    state.step_window(+10)
             elif key in (curses.KEY_LEFT, ord("h")):
                 state.step_chrom(-1)
             elif key in (curses.KEY_RIGHT, ord("l")):
@@ -1415,7 +1479,7 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 state.simulate_ntv3 = not state.simulate_ntv3
                 state.roll_seed += 1
                 state.status_msg = f"Simulated NTv3 shattering: {'ON' if state.simulate_ntv3 else 'OFF'}"
-            elif key in (ord("g"), ord("G"), ord("/")):
+            elif key in (ord("g"), ord("G")):
                 q = _prompt_bottom_line(
                     stdscr, "Goto locus (e.g. chr19:44908684 or chr22):"
                 )
@@ -1425,6 +1489,69 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 state.cycle_vcf_sample()
 
     curses.wrapper(_loop)
+
+
+
+def enrich_all_chromosomes(state: GenomicsExplorerState) -> None:
+    """Load `REF>ALT` + optional `GENE:HGVSp` annotations across every present chromosome."""
+    cat = state.bundle.catalog_path
+    if cat is None or not cat.is_file():
+        return
+    unloaded = [c for c in state.present_chroms if c not in state._loaded_cat_chroms]
+    if not unloaded:
+        return
+    saved_idx = state.win_idx
+    for c_id in unloaded:
+        state.win_idx = state.chrom_first_win[c_id]
+        state.enrich_current_window_alleles()
+    state.win_idx = saved_idx
+
+
+def collect_flat_variants(
+    state: GenomicsExplorerState, query: str = ""
+) -> list[tuple[int, str, BaseVariantItem, str]]:
+    """Flatten `(win_idx, chrom_name, item, tier_kind)` across the genome, filtered by `query`."""
+    enrich_all_chromosomes(state)
+    q = query.strip().lower()
+    rows: list[tuple[int, str, BaseVariantItem, str]] = []
+    for w_idx, w in enumerate(state.bundle.windows):
+        c_name = ID_TO_CHROM.get(w.chrom_id, f"chr{w.chrom_id}")
+        merged = sorted(
+            [(it, "COMMON") for it in w.common_items] + [(it, "RARE") for it in w.rare_items],
+            key=lambda pair: pair[0].pos,
+        )
+        for it, kind in merged:
+            if q:
+                hay = (
+                    f"{c_name}:{it.pos} {c_name}:{it.pos:,} {it.allele_label} "
+                    f"tok#{it.base_token_id} {kind}"
+                ).lower()
+                if q not in hay:
+                    continue
+            rows.append((w_idx, c_name, it, kind))
+    return rows
+
+
+def print_variant_search_results(state: GenomicsExplorerState, query: str) -> None:
+    """Print all matching variants across the subject's genome to stdout."""
+    matches = collect_flat_variants(state, query="" if query.strip() in ("*", "all") else query)
+    print("=" * 92)
+    print(
+        f"Subject : {state.bundle.title}  |  Variant Query: {query!r}  |  "
+        f"Matches: {len(matches):,} / {state.total_common + state.total_rare:,}"
+    )
+    print("-" * 92)
+    print(f"{'Locus':<20} {'Allele / Gene':<28} {'Zygosity':<10} {'Tier':<8} {'Token'}")
+    print("-" * 92)
+    for _, c_name, it, kind in matches[:200]:
+        locus = f"{c_name}:{it.pos:,}"
+        zyg = "1/1 Hom" if it.dosage >= 1.5 else "0/1 Het"
+        tok = f"tok#{it.base_token_id}" if it.base_token_id > 0 else "ID-free"
+        lbl = it.allele_label or "—"
+        print(f"{locus:<20} {lbl:<28} {zyg:<10} {kind:<8} {tok}")
+    if len(matches) > 200:
+        print(f"  ... ({len(matches) - 200:,} more matching variants; refine --variant or use --region)")
+    print("=" * 92)
 
 
 def print_stdout_summary(state: GenomicsExplorerState) -> None:
@@ -1495,6 +1622,12 @@ def build_parser(prog: str = "mulbio-view gen") -> argparse.ArgumentParser:
         help="Sample ID to inspect in a multi-sample VCF.",
     )
     parser.add_argument(
+        "--variant",
+        type=str,
+        default=None,
+        help="Search/list specific variants by gene (e.g. EGFR, TP53), allele (T>C), position, or 'all'.",
+    )
+    parser.add_argument(
         "--region",
         type=str,
         default=None,
@@ -1539,6 +1672,9 @@ def main(argv: Sequence[str] | None = None, prog: str = "mulbio-view gen") -> in
         student_p_ntv3=args.student_p_ntv3,
     )
 
+    if args.variant:
+        print_variant_search_results(state, args.variant)
+        return 0
     if args.summary or not (sys.stdin.isatty() and sys.stdout.isatty()):
         print_stdout_summary(state)
     else:
