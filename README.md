@@ -1,77 +1,107 @@
-# MulBio
+<p align="center">
+  <img src="docs/assets/logo.png" alt="MulBio mascot" width="160" />
+</p>
 
-**A multimodal biomedical world model: four JEPA encoders, one patient latent space.**
+<h1 align="center">MulBio</h1>
 
-[![CI](https://github.com/mleming/mulbio/actions/workflows/ci.yml/badge.svg)](https://github.com/mleming/mulbio/actions/workflows/ci.yml)
-[![Pages](https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml/badge.svg)](https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml)
-[![PyPI](https://img.shields.io/pypi/v/mulbio.svg)](https://pypi.org/project/mulbio/)
-[![Python](https://img.shields.io/pypi/pyversions/mulbio.svg)](https://pypi.org/project/mulbio/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+<p align="center">
+  <strong>Connect genomics, medical scans, lab results, and clinical notes in one shared patient model.</strong>
+</p>
 
-[**Live results**](https://mleming.github.io/mulbio/experiments/) ·
-[**API reference**](https://mleming.github.io/mulbio/api/) ·
-[**Data pipeline**](datasets/README.md) ·
-[**Scripts**](scripts/README.md)
+<p align="center">
+  <a href="https://github.com/mleming/mulbio/actions/workflows/ci.yml"><img src="https://github.com/mleming/mulbio/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml"><img src="https://github.com/mleming/mulbio/actions/workflows/publish-pages.yaml/badge.svg" alt="Pages" /></a>
+  <a href="https://pypi.org/project/mulbio/"><img src="https://img.shields.io/pypi/v/mulbio.svg" alt="PyPI" /></a>
+  <a href="https://pypi.org/project/mulbio/"><img src="https://img.shields.io/pypi/pyversions/mulbio.svg" alt="Python" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://mleming.github.io/mulbio/experiments/"><strong>Live results</strong></a> ·
+  <a href="https://mleming.github.io/mulbio/api/"><strong>API reference</strong></a> ·
+  <a href="datasets/README.md"><strong>Datasets</strong></a> ·
+  <a href="scripts/README.md"><strong>Scripts</strong></a>
+</p>
 
 > [!NOTE]
-> Early development. Interfaces, checkpoints and schemas are still moving.
+> MulBio is under active development. CLI flags, Python APIs, and checkpoint schemas may still change between releases.
 
-MulBio trains four modality-specific **Joint-Embedding Predictive Architectures (JEPAs)** — over
-whole-genome sequencing (`gen`), medical imaging (`im`), clinical notes (`ehr_txt`) and structured
-longitudinal EHR (`ehr_tab`) — and projects all four onto a shared, time-anchored patient latent
-space $Z$. Two things follow from putting heterogeneous records on one manifold:
+Patient health records rarely come in a single format. One hospital visit might produce a 3D brain MRI, a blood panel, and a discharge note, while another study only has whole-genome sequencing. Most machine learning tools process one of those data types in isolation.
 
-1. **Cross-modal synthesis.** Decode a point in $Z$ into a modality the patient never had measured —
-   synthetic imaging conditioned on genomics and clinical history, or missing-modality imputation
-   grounded in real patient geometry.
-2. **Longitudinal and counterfactual modelling.** Roll the latent forward in continuous time
-   ($\Delta z$ over elapsed $\Delta t$), perturb it, and read out right-censored survival — with a
-   Mahalanobis check flagging trajectories that have drifted off the training manifold.
+**MulBio** trains four specialized encoders — for **whole-genome variants** (`gen`), **medical imaging** (`im`), **clinical text** (`ehr_txt`), and **structured lab/vital tables** (`ehr_tab`) — using self-supervised Joint-Embedding Predictive Architectures (JEPAs), and maps them into a single time-aware patient representation $Z$. Putting different clinical records into one shared space lets you do two practical things:
 
-MulBio ships code and weights only. Every cohort it trains on is access-controlled by its own
-custodian; this repository contains the ETL to process them once you have access.
+1. **Cross-modal generation & imputation.** Estimate what an unmeasured modality looks like from the records you *do* have — for example, generating synthetic brain scans or expected lab values conditioned on a patient's genome and clinical history, or building privacy-safe synthetic cohorts.
+2. **Forecasting over time.** Step a patient's representation forward across elapsed time ($\Delta t$) to model aging, disease progression, or right-censored survival, with built-in distance checks (Mahalanobis drift) that flag when a simulated trajectory strays outside realistic training data.
+
+MulBio distributes code and pretrained model weights only. No real patient records are included in this repository or pip package; see [`datasets/README.md`](datasets/README.md) if you have access to clinical cohorts and want to run the data pipelines yourself.
 
 ---
 
-## Quick start
+## Quick start (CLI & Python inference)
 
-No data or GPU required — this trains every stage end to end on a simulated cohort in about a minute:
+Requires **Python 3.10+**. We recommend installing inside a virtual environment (Homebrew and Linux system Pythons block global `pip install` under [PEP 668](https://peps.python.org/pep-0668/)):
 
 ```bash
-git clone https://github.com/mleming/mulbio && cd mulbio
-
-python3 -m venv .venv && source .venv/bin/activate   # see the note below
-pip install -e ".[dev,api,pages]"
-
-pytest                                           # ~2 min on CPU
-python3 scripts/build_pages_assets.py            # all 5 stages + held-out metrics -> web/data/
-python3 trainer.py configs/smoke_gen_1000g.json  # a single JEPA trunk on synthetic input
+python3 -m venv .venv && source .venv/bin/activate
+pip install "mulbio[genomics,imaging]"
 ```
 
-> **Use a virtual environment.** Python installed by Homebrew, or by a Linux package
-> manager, is marked externally managed under [PEP 668](https://peps.python.org/pep-0668/):
-> `pip install` into it fails with `externally-managed-environment`. The `venv` line
-> above avoids that. If you hit it anyway, that is what it means — prefer a venv over
-> `--break-system-packages`, which can damage the system Python.
+### 1. Browse and download pretrained weights
 
+Checkpoints are hosted as `.safetensors` on the Hugging Face Hub and cached automatically on first use:
 
-Then open [`web/index.html`](web/index.html) locally, or browse the published build at
-[mleming.github.io/mulbio/experiments](https://mleming.github.io/mulbio/experiments/).
+```bash
+mulbio list
+mulbio download --model mulbio-genomic-jepa-base
+```
 
-## Repository layout
+### 2. Run inference from the command line
 
-| Path | What lives there |
-| ----- | ----- |
-| [`src/mulbio/models/`](src/mulbio/models) | The four JEPA trunks, `SharedLatentSpace`, fusion block, CVAE decoders, survival head |
-| [`src/mulbio/data/`](src/mulbio/data) | Tier-3 loaders, subject-level splits, collation, genomic/EHR feature utilities |
-| [`src/mulbio/eval/`](src/mulbio/eval) | Leaderboard and [clinical readout metrics](src/mulbio/eval/clinical.py) (probes, C-index, Brier, PSNR/SSIM) |
-| [`datasets/<cohort>/`](datasets) | Per-cohort ETL: `1_download.py` → `2_preprocess.py` → `3_tensorize.py` |
-| [`configs/`](configs) | Training configs consumed by [`trainer.py`](trainer.py) |
-| [`scripts/`](scripts) | [Job launcher](scripts/submit_job.py), [HF Hub publisher](scripts/upload_hf.py), [TUI viewers](scripts/README.md), Pages asset builder |
-| [`web/`](web) | GitHub Pages site; [`web/data/`](web/data) holds committed per-stage metrics and figures |
-| [`cloud_api/`](cloud_api) | FastAPI inference service for Cloud Run |
+`mulbio` reads common scientific formats directly — `.vcf` / `.vcf.gz` or `.npz` for genomics, and `.nii.gz` / `.npy` / `.pt` for imaging:
 
-## Architecture
+```bash
+# Generate a synthetic 3D brain volume rolled to age 5
+mulbio --seed 42 --out-age 5 --image -o brain.nii.gz
+
+# Cross-modal translation: encode a genome and decode a brain scan or lab panel
+mulbio --genomics sample.vcf.gz --image --out-age 60 -o brain_60.nii.gz
+mulbio --genomics sample.vcf.gz --ehr-tab -o labs.json
+
+# Age an existing brain MRI from 40 to 55, or export the shared patient vector Z
+mulbio --input scan.nii.gz --age 40 --out-age 55 -o aged_55.nii.gz
+mulbio --genomics sample.vcf.gz --latent -o patient_z.pt
+```
+
+> [!IMPORTANT]
+> **No silent random outputs.** If a requested encoder or decoder has no trained weights available locally (`--weights DIR`) or on the Hub, `mulbio` refuses to run rather than writing random noise shaped like a brain scan. Passing `--allow-untrained` overrides this for smoke-testing and stamps `UNTRAINED-WEIGHTS` / `"is_real_prediction": false` into the NIfTI header and `.meta.json` sidecar.
+
+### 3. Inspect scans and genomes in your terminal
+
+Installing `mulbio` also gives you `mulbio-view`, an interactive terminal viewer that renders 3D NIfTI/DICOM volumes, 2D chest X-rays, and VCF variant windows directly over SSH (no X11 forwarding needed), or open `.nii.gz` outputs in [FSLeyes](https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FSLeyes), [ITK-SNAP](http://www.itksnap.org/), or [3D Slicer](https://www.slicer.org/):
+
+```bash
+mulbio-view brain.nii.gz
+mulbio-view scan.nii.gz aged_55.nii.gz --rg   # red/green overlay to inspect longitudinal change
+mulbio-view sample.vcf.gz --region chr19:44850000-44950000
+```
+
+### 4. Use MulBio from Python
+
+```python
+from mulbio import load_pretrained
+
+genomic_jepa = load_pretrained("mulbio-genomic-jepa-base", device="cpu")
+imaging_jepa = load_pretrained("mulbio-imaging-jepa-base", device="cpu")
+ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base",     device="cpu")  # ehr_tab and ehr_txt
+shared_space = load_pretrained("mulbio-shared-latent-v1",  device="cpu")
+survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")
+```
+
+*(Other optional install extras: `pip install "mulbio[text,api,pages]"` adds Hugging Face clinical text backbones, the FastAPI server, and figure rendering.)*
+
+---
+
+## Architecture overview
 
 ```mermaid
 flowchart LR
@@ -85,604 +115,180 @@ flowchart LR
 
     subgraph Shared_Manifold ["2. Time-Anchored Patient Latent Space (Z)"]
         direction TB
-        G_ENC -- "Proj_G(z_g)" --> Z(("Shared Latent<br/>Manifold Z(t)<br/>(R^d)"))
+        G_ENC -- "Proj_G(z_g)" --> Z(("Shared Latent<br/>Space Z(t)<br/>(R^d)"))
         I_ENC -- "Proj_I(z_i, Δt)" --> Z
         T_ENC -- "Proj_T(z_txt, Δt)" --> Z
         E_ENC -- "Proj_E(z_tab, Δt)" --> Z
     end
 
-    subgraph Outcomes ["3. Primary Downstream Outcomes"]
+    subgraph Outcomes ["3. Downstream Capabilities"]
         direction TB
-        Z -- "Cross-Modal Latent Translation" --> SYNTH["Synthetic Data Generation<br/>(Decode Z -> Target Modality)"]
-        Z -- "Direct JEPA Latent Modification (z + Δz)" --> LONG["Longitudinal Outcome Modeling<br/>(Trajectory Rollout, Survival & Reality Check)"]
+        Z -- "Cross-Modal Translation" --> SYNTH["Synthetic Data & Imputation<br/>(Decode Z -> Target Modality)"]
+        Z -- "Continuous-Time Rollout (z + Δz)" --> LONG["Longitudinal Outcomes<br/>(Progression, Survival & Drift Check)"]
     end
 ```
 
-### Design principles
+### Core design choices
 
-1. **Four modality-specific trunks.** Separating structured event streams (`ehr_tab`) from
-   unstructured narratives (`ehr_txt`), alongside `im` and `gen`, lets each encoder pretrain on its
-   largest native corpus. All four use masked latent prediction against a stop-gradient EMA target
-   encoder, plus a VICReg variance floor to prevent collapse. `ehr_tab` and `ehr_txt` share the
-   [`EHRJEPA`](src/mulbio/models/ehr_jepa.py) implementation with separate weights and vocabularies.
+1. **Separate encoders per data type.** Structured lab/vital streams (`ehr_tab`), clinical narratives (`ehr_txt`), radiology volumes (`im`), and variant sets (`gen`) have very different statistics. Keeping four separate trunks lets each encoder pretrain on large single-modality datasets before learning cross-modal alignment. All four predict masked or future representations in latent space against a stop-gradient exponential-moving-average (EMA) teacher, with a VICReg variance floor to prevent representation collapse.
+2. **Works with partial records.** Projection adapters in [`SharedLatentSpace`](src/mulbio/models/latent_space.py) map any available subset of 1 to 4 modalities into $Z$, so inference does not require every patient to have every test.
+3. **Decoders conditioned on frozen latents.** Conditional generative decoders ([`cvae_decoders.py`](src/mulbio/models/cvae_decoders.py), [`spatial_flow_decoder.py`](src/mulbio/models/spatial_flow_decoder.py), [`text_decoder.py`](src/mulbio/models/text_decoder.py)) translate points in $Z$ back into target modalities without altering the pretrained encoders.
+4. **Latent dynamics instead of token-by-token simulation.** Longitudinal rollouts operate directly on $z \in Z$ ($z_{t+\Delta t} = f(z_t, \Delta t, a_t)$), paired with Mahalanobis out-of-distribution checks and discrete-time right-censored survival heads ([`heads.py`](src/mulbio/models/heads.py)).
 
-   Tokenisation, value handling, positional encoding and the self-supervised objective differ
-   per modality — see [Modality encoders](#modality-encoders) for the comparison.
+---
 
-2. **Graceful missing modalities.** Projection adapters in
-   [`SharedLatentSpace`](src/mulbio/models/latent_space.py) align every trunk onto $Z$, so a patient
-   with any subset of 1 to 4 modalities maps into the same manifold. The published
-   [Stage 2 figure](https://mleming.github.io/mulbio/experiments/) quantifies what each missing
-   modality costs.
+## Repository layout
 
-3. **Synthesis by cross-modal translation.** Frozen-JEPA-conditioned decoders
-   ([`cvae_decoders.py`](src/mulbio/models/cvae_decoders.py)) map $Z$ back into a target modality,
-   enabling privacy-aware synthetic cohorts and missing-modality imputation.
-
-4. **Latent-space world modelling.** Rather than autoregressively simulating raw pixels or tokens,
-   MulBio applies continuous-time dynamics directly to $z \in Z$
-   ($z_{t+\Delta t} = f_{\text{JEPA}}(z_t, \Delta t, a_t)$), pairing rollouts with Mahalanobis
-   drift checks and discrete-time right-censored survival heads $h(t_k \mid z)$.
-
-## Data pipeline and storage schema
-
-Every cohort follows the same three-tier layout under `datasets/<cohort>/`, documented in full in
-[`datasets/README.md`](datasets/README.md):
-
-| Tier | Contents |
+| Path | Contents |
 | ----- | ----- |
-| `1_raw/` | Untouched upstream downloads — `.zip` archives, multi-sample `.vcf.gz`, bulk `.csv.gz`, BIDS trees |
-| `2_preprocessed/` | Canonical-orientation NIfTI, extracted event tables, sparse variant calls |
-| `3_tensor/` | Batchable `.pt` tensors, one directory per subject |
+| [`src/mulbio/models/`](src/mulbio/models) | The four JEPA encoders, `SharedLatentSpace`, fusion block, generative decoders, survival head |
+| [`src/mulbio/data/`](src/mulbio/data) | Tensor loaders, leak-checked subject splits, collation, genomic and EHR feature utilities |
+| [`src/mulbio/eval/`](src/mulbio/eval) | Benchmark controls and [clinical readout metrics](src/mulbio/eval/clinical.py) (ridge probes, C-index, Brier, PSNR/SSIM) |
+| [`src/mulbio/view/`](src/mulbio/view) | `mulbio-view` terminal and Matplotlib viewers for medical scans and genomics |
+| [`datasets/<cohort>/`](datasets) | Per-dataset pipelines: `1_download.py` → `2_preprocess.py` → `3_tensorize.py` |
+| [`configs/`](configs) | Stage 1–4 JSON configs for [`trainer.py`](trainer.py) and pipeline runners |
+| [`scripts/`](scripts) | `mulbio-submit` ([`submit_job.py`](scripts/submit_job.py)), [HF Hub uploader](scripts/upload_hf.py), evaluation and Pages asset builders |
+| [`web/`](web) | Static GitHub Pages portal and [experiment leaderboard](https://mleming.github.io/mulbio/experiments/) |
+| [`cloud_api/`](cloud_api) | FastAPI inference service for Cloud Run |
 
-Tiers 2 and 3 both partition a patient into
-`<subject_id>/{im/<body_part>,ehr_txt,ehr_tab,gen}/`, with chronologically sortable filenames
-anchored to that subject's baseline $t_0$ (recorded in `subject_timeline.json`):
+---
 
-- **Episodic encounters** (`im/brain/`, `im/chest/`, `ehr_txt/`) —
-  `YYYY-MM-DD[THHMM]_d+NNNNN_<desc>.pt`, e.g. `2008-05-08_d+00737_ses-m24_t1-mprage.pt`.
-  Trajectories stay obvious in `ls`, while exact fractional `days_from_t0` lives inside every `.pt`,
-  so HIPAA date-shifted cohorts (MIMIC-IV) align with real-date cohorts (ADNI).
-- **Dense tabular streams** (`ehr_tab/`) — `YYYY-MM-DD_to_YYYY-MM-DD_trajectory.pt`, packing
-  irregular event sequences with per-event `days_from_t0` vectors.
-- **Time-invariant germline priors** (`gen/`) — `static_gen.pt`, conditioning both baseline
-  synthesis and longitudinal transitions at every $t$.
+## Datasets
 
-Splits are **subject-level and stratified**, so no patient's visits can straddle train and test.
-Subjects used to fit vocabularies, Set-BPE grammars and feature scalers during ETL are recorded in
-`preprocessing_fit_manifest.json` and pinned to the training split, keeping those artifacts out of
-the evaluation set.
+> [!IMPORTANT]
+> **Data governance.** MulBio distributes source code and model weights only. No raw patient records or credentialed DUA datasets are hosted in this repository, bundled into the pip package, or served by the web demo. All committed test fixtures and [`web/data/`](web/data) artifacts are mathematically simulated synthetic data.
 
-### Published splits
+MulBio includes ETL pipelines for **11 biomedical cohorts** spanning genomics (`gen`), medical imaging (`im`), structured EHR (`ehr_tab`), and clinical notes (`ehr_txt`):
 
-A locally derived split is reproducible but private: no published baseline ever used it, so a
-number computed on it is not directly comparable to a paper. Where a cohort publishes its own
-split, MulBio honours it **by default**.
+- **Open / public access:** `1000_genomes`, `hgdp`, `openneuro`, `ixi`, and `cptac` (open NCI GDC + TCIA radiology/clinical/somatic MAF/pathology, optional controlled germline VCFs)
+- **Credentialed / DUA cohorts:** `mimic_iv`, `eicu` (also supports `--demo`), `hirid`, `adni`, `oasis`, and `abide`
 
-| | |
-| --- | --- |
-| Cohorts with a published split | `mimic_iv` — MIMIC-CXR-JPG `mimic-cxr-2.0.0-split.csv.gz`, already fetched by [`1_download.py`](datasets/mimic_iv/1_download.py) |
-| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `ixi`, `eicu`, `hirid`, `1000_genomes`, `hgdp` — unchanged stratified hash split |
-| Turn it off | `"data": {"use_official_split": false}` |
+See **[`datasets/README.md`](datasets/README.md)** for the full dataset table, access-difficulty ratings (Levels 1–4), synthetic data disclosure, three-tier storage layout, and download instructions.
 
-The published fold (`validate` is renamed `val`) is applied verbatim to every subject it names;
-`data.ratios` then applies **only to the remainder**. This matters because coverage is partial —
-MIMIC-IV holds far more EHR subjects than there are radiographs — so the subjects the published
-split does not mention stay balanced among themselves:
+---
 
-```text
-200 MIMIC subjects, 60 of them with radiographs, ratios 0.8/0.1/0.1
-  published : 48 train / 6 val / 6 test   (placed verbatim)
-  remaining : 112 train / 14 val / 14 test  (0.8/0.1/0.1 of the other 140)
-```
+## For researchers: training, architecture & evaluation
 
-Which split produced a file is recorded in it as `split_source`, and **verified on load**. A split
-file written under one source is refused under another rather than silently reused, so switching
-this setting cannot leave a stale partition in place:
+If you only want to run pretrained models, the sections above are all you need. Everything below covers how the encoders, data splits, multi-stage training pipeline, and evaluation controls work under the hood.
 
-```text
-ValueError: Split file datasets/mimic_iv/3_tensor/splits_seed42.json does not match the
-requested configuration (split_source: file='hash' requested='mimic_cxr_2.0.0').
-```
+### Training quick start (synthetic smoke run)
 
-Two further cases fail loudly rather than degrading to a local split, because a run that merely
-*looks* comparable is worse than one that admits it is not: a cohort that publishes a split whose
-file is absent, and a published file whose subject identifiers do not join the cohort's.
-
-Multi-cohort pooling works across all loaders and [`trainer.py`](trainer.py) via a list:
-
-```jsonc
-// configs/pooled_brain_im.json
-"dataset": ["adni", "oasis", "abide", "openneuro"]
-```
-
-## Modality encoders
-
-Each modality has its own trunk, its own tokenisation and its own self-supervised objective.
-They meet only in the shared latent space `Z` — nothing is concatenated upstream of it.
-
-| | `im` | `gen` | `ehr_tab` | `ehr_txt` |
-| :--- | :--- | :--- | :--- | :--- |
-| **Tier-3 input** | `volume [1, D, H, W]`, 128³ grid | `static_gen.pt` — common variants tokenised against the fitted Set-BPE grammar, rare variants kept positionally | `values [T_bins, F]` + `obs_mask` | `input_ids` + `attention_mask`, pre-tokenised at Tier 3 |
-| **Tokenisation** | Cubic patches (`patch_size=8`), flattened to `C·p³` vectors | `nn.Embedding` over grammar tokens, plus set-type and zygosity embeddings; learned prototypes for rare and reference windows; optional NTv3 projection | Flattened to events: `nn.Embedding` on the feature index | Default: `nn.Embedding(32768)` learned from scratch. Opt-in: a frozen pretrained trunk |
-| **Value channel** | — (intensity is in the patch) | Dosage and zygosity carried as typed set elements | `nn.Linear(1, D)` on the **raw scalar** — no binning or one-hot | `attention_mask` (padding indicator only) |
-| **Position / time** | Learned `pos_embed`, `max_patches=1024` | Fourier features over genomic coordinates, log-spaced from ~50 kb to ~250 Mb | `time_mlp(log1p(days_from_t0))` | `time_mlp(log1p(sequence position))`; clinical time enters as an `[age N y]` prefix in the text |
-| **Trunk** | 4-layer transformer | Hierarchical set encoder: intra-window sets → window tokens → genome-wide summary registers | 3-layer transformer (`EHRJEPA`) | 3-layer transformer (`EHRJEPA`, separate weights) |
-| **Objective** | Spatial masked-patch, 30% masked; or two co-occurring views with 3D crops (40–90%) and 15% masking | Masked window sets, 25% masked | Temporal forecasting: predict the final 25% of the horizon from earlier history | Same forecasting objective |
-
-Four things in that table are worth reading twice, because they are easy to assume otherwise:
-
-- **`ehr_tab` values are not binned.** A continuous lab value goes through a single
-  `nn.Linear(1, D)` and is *added* to its feature embedding. Histogram or one-hot encoding of
-  continuous values is a common alternative and was measured against this on a task built to
-  favour it (feature-specific reference ranges, which is where binning should win): the scalar
-  projection scored 0.771 AUROC against 0.741 at 16 bins and 0.693 at 64, with more bins
-  monotonically worse. At these cohort sizes each bin embedding simply sees too little data.
-- **`ehr_tab` and `ehr_txt` share the `EHRJEPA` class but not its weights**, and they are
-  trained with separate vocabularies.
-- **`ehr_txt` has no value channel.** The `attention_mask` occupies that slot, so the value
-  pathway carries only a padding indicator for text.
-- **A note's age is carried in its text, not its time channel.** `3_tensorize.py` prepends
-  `[age N y] ` before tokenization, so the age reaches the encoder through the one channel it
-  actually reads — and in the idiom clinical notes already use, which a pretrained clinical
-  trunk has seen. Top-coded ages become `[age 90+ y]` rather than a literal 91, an unknown age
-  yields no prefix rather than a fabricated one, and the mode is recorded per payload so a
-  cohort cannot silently mix prefixed and unprefixed notes. Disable with `--no-age-prefix`.
-- **The objectives differ in kind.** `im` and `gen` mask and reconstruct in latent space;
-  `ehr_tab` and `ehr_txt` forecast forward in time. A number from one is not comparable to a
-  number from another.
-
-### Pretrained trunk for `ehr_txt`
-
-By default `ehr_txt` is modelled by a randomly initialised embedding table feeding a 3-layer
-transformer. At `embed_dim=256` and `vocab_size=32768` roughly 77% of that encoder's parameters
-are the embedding table, leaving about 2.4M parameters of actual transformer to learn clinical
-language from the cohort's own notes.
-
-Tier-3 notes are already tokenised by a named HF tokenizer (MIMIC-IV defaults to
-`emilyalsentzer/Bio_ClinicalBERT`) and every payload records which one under `tokenizer`. The ids
-on disk are therefore exactly what the matching pretrained model expects, so its weights can be
-adopted without re-running `3_tensorize.py`:
-
-```jsonc
-"model": {
-  "modality": "ehr_txt",
-  "embed_dim": 256,
-  "text_encoder": "emilyalsentzer/Bio_ClinicalBERT",  // omit to keep the from-scratch trunk
-  "text_encoder_trainable": false                     // true to fine-tune the backbone
-}
-```
-
-A ready-made config is at [`configs/mimic_ehr_txt_pretrained.json`](configs/mimic_ehr_txt_pretrained.json).
-Requires the `text` extra: `pip install "mulbio[text]"`.
-
-- **Opt-in.** Omitting `model.text_encoder` leaves the from-scratch path exactly as it was, so
-  existing `ehr_txt` checkpoints keep loading and `transformers` stays out of the training path.
-- **One frozen copy.** The backbone is owned by `EHRJEPA`, not by the context encoder, because
-  the EMA target is built with `copy.deepcopy` — a trunk held inside the encoder would be
-  duplicated. Both encoders share the single frozen instance; only the trainable temporal stack
-  is cloned.
-- **Tokenizer agreement is enforced.** Training refuses to start if `model.text_encoder`
-  disagrees with the `tokenizer` recorded in the cohort's tensors, since embeddings from one
-  model over another's id space are meaningless.
-- **Only the embedding source changes.** The value projection, time MLP, temporal transformer,
-  JEPA masking and EMA target are untouched.
-
-## Hardware
-
-`--device auto` (the default everywhere) picks CUDA, then Apple MPS, then CPU.
-Mixed precision, pinned host memory and TF32 matmuls switch on by themselves on
-CUDA and stay off elsewhere. Pass `--device cpu` to force it.
-
-Multi-GPU training runs under `torchrun`, which shards each epoch with a
-`DistributedSampler` and all-reduces gradients; rank 0 alone writes checkpoints,
-split snapshots and MLflow records:
+You can verify the codebase and run a single encoder on synthetic inputs on CPU in a couple of minutes without downloading any clinical datasets:
 
 ```bash
-torchrun --nproc_per_node=4 trainer.py configs/stage1_im_brain_auto.json
+git clone https://github.com/mleming/mulbio && cd mulbio
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,imaging,api,pages]"
+
+pytest                                           # run test suite (~2 min on CPU)
+python3 trainer.py configs/smoke_gen_1000g.json  # smoke-train a single JEPA trunk
 ```
 
-Optional `training` config keys: `matmul_precision` (`"high"` by default,
-`"highest"` to keep strict fp32), `compile` (`torch.compile`, off by default --
-it costs a warmup of minutes and recompiles on every new input shape), and
-`ddp_find_unused_parameters`.
+### Multi-stage training pipeline
 
-Stage-4 evaluation encodes `--encode-batch-size` subjects per forward pass (8 by
-default); the result does not depend on it.
-
-## Training stages
-
-`mulbio-submit` ([`scripts/submit_job.py`](scripts/submit_job.py)) is an arrow-key `curses` launcher and live `PGID`
-tracker for detached `nohup` jobs, showing rough disk and runtime estimates per menu entry:
+`mulbio-submit` ([`scripts/submit_job.py`](scripts/submit_job.py)) provides an interactive `curses` menu for launching and monitoring detached background jobs (including pre-detach login prompts for credentialed dataset downloads):
 
 ```bash
 mulbio-submit
 ```
 
-| Stage | What it does | Typical cost | Direct command |
+| Stage | Purpose | Typical cost | Direct command |
 | ----- | ----- | ----- | ----- |
-| **ETL** | Download, preprocess and tensorize a cohort | Varies by cohort | `python3 datasets/<cohort>/{1_download,2_preprocess,3_tensorize}.py` |
-| **1 — JEPA trunks** | Pretrain one or more modality encoders | Cohort-dependent | `python3 trainer.py configs/oasis_im.json` |
-| **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock` and the continuous-time predictor, under [`FusionObjective`](src/mulbio/models/fusion_objective.py) | 200 MB–1 GB, 5–30 min GPU | `mulbio-submit --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.safetensors` |
-| **3 — Decoders** | Train frozen-JEPA-conditioned CVAE decoders per modality | 500 MB–2 GB, 15–60 min GPU | `mulbio-submit --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
-| **4 — Evaluation** | Load the real held-out test sets and the trained checkpoints, run the batteries, write `results/<model-id>/` | ~1 min CPU | `python3 scripts/run_stage4_eval.py --head-ckpts im=<ckpt> --fusion-ckpt <ckpt> --out results` |
-| **5 — Pages** | Render `results/<model-id>/` into the site. Loads no model and needs no torch | seconds | `python3 scripts/build_pages_assets.py --results results/<model-id> --model-id <id>` |
+| **ETL** | Download, preprocess, and tensorize a dataset | Varies by dataset | `python3 datasets/<cohort>/{1_download,2_preprocess,3_tensorize}.py` |
+| **1 — JEPA trunks** | Pretrain each modality encoder independently | Dataset-dependent | `python3 trainer.py configs/stage1_im_brain_auto.json` |
+| **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock`, and temporal rollout under [`FusionObjective`](src/mulbio/models/fusion_objective.py) | 200 MB–1 GB, 5–30 min GPU | `mulbio-submit --stage2-only --head-ckpts im=checkpoints/stage1_im_brain_auto/jepa_im.safetensors` |
+| **3 — Decoders** | Train frozen-latent generative decoders (CVAE, 3D spatial AE / rectified flow, clinical text decoder) | 500 MB–2 GB, 15–60 min GPU | `mulbio-submit --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
+| **4 — Evaluation** | Score trained checkpoints on real held-out test splits and write JSON metrics to `results/<model-id>/` | ~1 min CPU/GPU | `python3 scripts/run_stage4_eval.py --head-ckpts im=<ckpt> --fusion-ckpt <ckpt> --out results` |
+| **5 — Pages** | Render `results/<model-id>/` into SVG/PNG/PDF figures for the website (needs no PyTorch or model weights) | Seconds | `python3 scripts/build_pages_assets.py --results results/<model-id> --model-id <id>` |
 
-Stage 1 writes `jepa_<head>.safetensors` into its configured `training.output_dir`, which is the
-name stages 2 and 3 discover.
+Stage 1 writes `jepa_<head>.safetensors` into its `training.output_dir`, which Stages 2–4 consume. Inside Stage 1, each trunk maintains a trainable **student** (`context_encoder`) and a stop-gradient **teacher** (`target_encoder`, updated via cosine-annealed EMA from `0.996` to `1.0` in [`clone_as_ema_target`](src/mulbio/models/base.py)) — there is no separate teacher pretraining or distillation phase.
 
-Stages 4 and 5 are separate programs that communicate only through a results folder.
-Stage 4 is the only step that touches a model or a tensor; stage 5 reads the JSON it
-wrote and renders it. A figure on the site can therefore only ever depict a number that
-stage 4 measured on real held-out data. There is no synthetic cohort and no simulated
-fallback anywhere in either: when the data is missing, both fail with a message naming
-the directory they looked in.
+#### Hardware & multi-GPU
 
-### What Stage 1 does internally
-
-The four trunks are trained **independently** — there is no ordering between them, and no trunk
-consumes another's output. Each is a separate run of `trainer.py` with its own config.
-
-Within a trunk there are two encoders, and only one of them is trained:
-
-| | role | trained? | how it changes |
-| :--- | :--- | :--- | :--- |
-| `context_encoder` | **student** — sees the masked or earlier view | yes, by backprop | the optimizer step |
-| `target_encoder` | **teacher** — sees the full or later view, stop-gradient | **no** | an EMA of the student |
-
-[`clone_as_ema_target`](src/mulbio/models/base.py) deep-copies the context encoder and sets
-`requires_grad = False` on every parameter, so no gradient ever reaches the teacher. It is updated
-immediately after each optimizer step:
-
-```python
-scaler.step(optimizer)
-scheduler.step()
-ema_m = cosine_ema_momentum(global_step, total_steps, base_momentum=base_ema)
-model.step_ema(momentum=ema_m)
-```
-
-Momentum is cosine-annealed from `training.ema_momentum` (default `0.996`) toward `1.0`, so the
-teacher tracks the student closely at first and freezes as training converges — at `1.0` it stops
-moving entirely.
-
-**There is no separate teacher-training phase.** Student and teacher co-evolve in a single pass,
-the teacher being a temporally smoothed copy of the student. This is the standard JEPA / BYOL /
-DINO arrangement, and it is what distinguishes the method from **knowledge distillation**, where a
-teacher genuinely is trained first, frozen, and then distilled from. The distinction matters for
-reading the loss: the prediction target here is non-stationary by design, so Stage 1 loss curves
-are not comparable across runs with different EMA schedules.
-
-## Evaluation
-
-### Controls
-
-Two comparisons run on every build, in [`src/mulbio/eval/benchmarks.py`](src/mulbio/eval/benchmarks.py),
-because each can invalidate every other number on the page and neither costs anything extra:
-
-| Control | Compares | Fails when |
-| --- | --- | --- |
-| `random_encoder_control` | the trained stack against **architecturally identical, freshly initialised** weights, same probe and same split | training buys less than `margin` over an untrained encoder |
-| `unimodal_ablation` | the fused latent against **its own best single modality** | fusion does not beat the best modality it was built from |
-
-The random encoder is a demanding baseline rather than a formality: a random projection of a
-structured input preserves a great deal, and in the synthetic smoke build it reaches R² ≈ 0.34–0.88
-on its own. Self-supervised results have repeatedly collapsed when someone finally ran this.
-
-The ablation is stronger evidence than any external baseline for the multimodal claim, because both
-sides share the cohort, the split, the probe and the compute — there is no confound left to argue
-about. It is scored on `severity`, which is driven by `genetic` (carried by `gen`) *and* written into
-the imaging basis, so beating every single modality on it genuinely requires combining two. Scoring
-it on age or sex would be meaningless: both are planted in the imaging signal alone, so no fusion
-could win and the control would read red for a structural reason rather than a real one.
-
-### What stage 2 optimises
-
-The temporal terms in stage 2 constrain the *operator*: `rollout(z, 0)` is pinned to
-`z`, and the rollout is required to drift smoothly thereafter. With `z` on both sides,
-**none of them references the modality inputs**, so they are satisfied by any
-representation at all — a constant included — and gave the fusion block no reason to
-carry information. Measured on a planted probe, stage-2 training used to *degrade* the
-fused latent from R² 0.741 to 0.627 while imaging alone held 0.980.
-
-[`FusionObjective`](src/mulbio/models/fusion_objective.py) supplies the missing half:
-
-| Term | What it does |
-| --- | --- |
-| **Cross-modal reconstruction** | decodes `z_fused` back to each modality's latent **through that modality's own head**, so the shared latent carries the content (the anatomy) while modality-specific appearance — scanner, acquisition, coding idiom — is regenerated by the head instead of being memorised into the shared space. Targets are detached and standardised per modality, so a large-scale latent cannot dominate by magnitude alone. |
-| **VICReg floor** | a variance hinge and covariance penalty on `z_fused`, the same anti-collapse pair the JEPA trunks use. Reconstruction alone can still be gamed by a low-rank solution; the floor makes dimensional collapse costly. |
-
-`sample_input_masks` optionally drops modalities from the fusion *input* while still
-reconstructing all of them, so the fused latent has to infer a missing modality from
-the others. It is off by default.
-
-Measured effect on the synthetic build (220 subjects, 14 epochs), against the same
-untrained-encoder control:
-
-```text
-                          objective off      objective on
-random_encoder_age       0.561 vs 0.827    0.859 vs 0.827   <- loses to random, then beats it
-unimodal_ablation        0.584 vs 0.067    0.843 vs 0.067
-```
-
-### Imaging resolution
-
-`ImagingLatentCVAE` resamples every volume onto `base_grid`, and that single number
-decides what the model can represent at all. Structure finer than twice the new voxel
-size is not attenuated but **unrepresentable** — no decoder, however good, recovers
-it. Over a 192 mm field of view:
-
-| `base_grid` | mm/voxel | finest resolvable | voxels kept | resolves |
-| ---: | ---: | ---: | ---: | --- |
-| **128** (default, = ETL) | 1.50 | 3 mm | 100% | cortical thickness |
-| 64 | 3.00 | 6 mm | 12.5% | sulcal folding, not cortex |
-| 32 | 6.00 | 12 mm | 1.6% | neither |
-
-Measured detail retention through a 128³ → *N* → 128³ round trip: at 64 it keeps 52%
-of 12 mm features, 7% of 6 mm, and 2% of 3 mm.
-
-The stage-3 training default was 32, discarding 98.4% of every stored volume with no
-message, so a run could report a clean reconstruction loss while being physically
-unable to resolve the atrophy it was built to measure. It now defaults to 128 — the
-resolution the ETL already writes — and any downsample emits a one-off warning naming
-what it cost. Lower it only when VRAM forces it.
-
-Cost at `base_ch=32`, batch 2, measured: 128³ is 39.2 M parameters and ~537 MB of
-activations against 4.1 M and ~8 MB at 32³.
-
-**This raises the sampling ceiling, not the objective ceiling.** The loss is
-`val_mse + 0.25·mask_bce + β·KL` — a pixel-wise likelihood, which returns the
-conditional mean and therefore blurs, at any grid. For sharp high-resolution 3D
-medical generation the field uses latent diffusion (both BrLP and MAISI do); a VAE
-with a pixel loss is what latent diffusion was introduced to replace. Raising the
-grid is necessary but not sufficient.
-
-### Which latent to probe
-
-The fused latent and the modality trunks are good at different things, and the
-difference is large enough to pick between them deliberately. Measured on the
-synthetic build (220 subjects, mean of 3 seeds), R² of a ridge probe:
-
-| planted factor | where it lives | best single modality | fused latent |
-| --- | --- | ---: | ---: |
-| `inflammation` | split across `ehr_tab` + `ehr_txt`, in no imaging channel | 0.092 | **0.780** |
-| `chrono_age` | imaging basis | **0.960** | 0.814 |
-| `severity` | imaging basis + ventricle geometry | **0.983** | 0.898 |
-| `genetic` | genomics | **0.533** | 0.165 |
-
-The pattern is consistent: **the fused latent wins where no single modality carries
-the factor, and loses where one does.** That is what a shared representation is for —
-it encodes the common and complementary structure rather than modality-specific
-detail — but it means a modality-specific readout (a polygenic score, say) should be
-probed off that modality's trunk, not off `z_fused`.
-
-The `genetic` gap in particular is not a bug to be tuned away. Four plausible fixes
-were implemented and measured, and **none of them worked**:
-
-| attempted fix | `genetic` | cost elsewhere |
-| --- | ---: | --- |
-| none (current code) | 0.165 | — |
-| per-modality batch standardisation | 0.307 | `inflammation` 0.801 → 0.586 |
-| standardisation + learnable per-modality gain | 0.172 | `inflammation` 0.780 → 0.412; the gains never left ~0.99 |
-| reconstruct **only** `gen` (all capacity to it) | 0.013 | — |
-| linear reconstruction head instead of the MLP | 0.069 | — |
-
-Scale is not the cause: giving `gen` the whole reconstruction budget made it *worse*,
-not better, which also rules out capacity competition. Nor is it the head's
-non-linearity. A reconstruction objective preserves *information*, and that is not
-the same as preserving the *linear* structure a downstream probe reads.
-
-So the current configuration is the best of the five measured, and these are recorded
-here so the dead ends are not re-explored.
-
-### Baseline provenance
-
-Every `BenchmarkResult` baseline carries a tier, because a reviewer's first question about a
-comparison table is which cells were measured and which were copied:
-
-| Tier | Meaning | Rendering |
-| --- | --- | --- |
-| `TIER_ANALYTIC` | chance, majority class, predict-the-mean | solid marker |
-| `TIER_SAME_SPLIT` | computed here, on this same split | solid marker |
-| `TIER_EXTERNAL` | computed here, on a cohort the baseline never trained on | solid marker |
-| `TIER_LITERATURE` | reported in a paper, **not** computed here | dashed marker, labelled *published* |
-
-A `TIER_LITERATURE` baseline without a `baseline_source` raises at construction: an uncited
-published number cannot be checked, so it cannot be built. On the experiments page a published
-baseline is drawn with a dashed marker and a *published* label, so it can never be mistaken for a
-number this repository measured.
-
-Beyond the self-supervised objective, [`src/mulbio/eval/clinical.py`](src/mulbio/eval/clinical.py)
-scores the frozen representations the way a clinical reviewer would ask, always on held-out
-subjects:
-
-- **Cross-modal readout** — ridge probes from each modality latent onto each clinical variable, so
-  you can read off which variables genomics actually carries versus imaging or EHR. Each cell is
-  compared against a probe on that modality's *raw* inputs, which bounds what any representation of
-  it could contain.
-- **Generated image fidelity** — PSNR and SSIM against held-out volumes, with the worst case shown
-  rather than averaged away.
-- **Survival** — Harrell's C-index, censoring-aware Brier score by horizon, and a reliability curve
-  with its expected calibration error.
-- **Per-cohort breakdown** — the same probes scored within each cohort, which is where site effects
-  and acquisition differences surface.
-
-Results publish to [the experiments page](https://mleming.github.io/mulbio/experiments/) with
-provenance (source, commit, seed) stamped into every figure.
-
-## Datasets
-
-> [!IMPORTANT]
-> **Data governance.** MulBio distributes source code and model weights only. No raw patient
-> records or credentialed DUA datasets are hosted in this repository, bundled into the pip package,
-> or served by the web demo. All example inputs and evaluation artifacts committed to this
-> repository (`web/data/`, `web/samples/`, and `tests/`) are purely synthetic.
-
-MulBio currently ships ETL pipelines for **11 biomedical cohorts** spanning genomics (`gen`),
-medical imaging (`im`), structured EHR (`ehr_tab`), and clinical text (`ehr_txt`) — from open
-public repositories (`1000_genomes`, `hgdp`, `openneuro`, `ixi`, `cptac`) to credentialed clinical and
-multimodal bridge cohorts (`mimic_iv`, `eicu`, `hirid`, `adni`, `oasis`, `abide`).
-
-See **[`datasets/README.md`](datasets/README.md)** for the full integrated and candidate cohort
-catalog, access-difficulty levels, synthetic data disclosure, three-tier storage contract, and
-step-by-step ETL usage.
-
-## Inspecting data and outputs
-
-- **3D neuroimaging (`.nii.gz`)** — open canonical RAS+ volumes from
-  `datasets/<cohort>/2_preprocessed/<sid>/im/brain/`, or rollout outputs from
-  `mulbio --input ... --age ... --out-age ...`, in
-  [FSLeyes](https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FSLeyes),
-  [ITK-SNAP](http://www.itksnap.org/), [3D Slicer](https://www.slicer.org/), or any browser NIfTI
-  viewer.
-- **In-terminal viewer (`mulbio-view`)** — renders NIfTI, DICOM, Tier-3 `.pt` tensors, 2D
-  radiographs, VCFs, LD windows and live Set-BPE view re-rolling directly in an SSH session via
-  `curses`, with no X11 forwarding (`mulbio-view <path>`, or `mulbio-view im` / `mulbio-view gen`).
-  Controls are documented in [`scripts/README.md`](scripts/README.md).
-- **Chest radiographs** — Tier-2 scans and CheXpert sidecar JSONs under
-  `datasets/mimic_iv/2_preprocessed/<sid>/im/chest/`.
-- **Timelines and metrics** — each subject folder carries a readable `subject_timeline.json`;
-  training logs to MLflow, and [`scripts/build_pages_assets.py`](scripts/build_pages_assets.py)
-  renders per-stage metrics and figures into [`web/data/`](web/data).
-
-## Installation and pretrained weights
+`--device auto` (the default) selects CUDA, then Apple MPS, then CPU, enabling mixed precision, pinned memory, and TF32 matmuls automatically on CUDA. Multi-GPU training uses `torchrun`:
 
 ```bash
-pip install mulbio
-
-# Optional extras: VCF/Zarr ETL, NIfTI/DICOM imaging, the Cloud Run API, figure rendering
-pip install "mulbio[genomics,imaging,api,pages]"
+torchrun --nproc_per_node=4 trainer.py configs/stage1_im_brain_auto.json
 ```
 
-List and download `.safetensors` checkpoints from the Hugging Face Hub:
+Optional `training` config keys include `matmul_precision` (`"high"` default, `"highest"` for strict fp32), `compile` (`torch.compile`, off by default), and `ddp_find_unused_parameters`.
+
+### Modality encoders in detail
+
+Each modality uses its own tokenization and self-supervised objective; modalities only meet in $Z$:
+
+| | `im` | `gen` | `ehr_tab` | `ehr_txt` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tier-3 input** | `volume [1, D, H, W]`, $128^3$ grid | `static_gen.pt` — common variants tokenized via Set-BPE grammar, rare variants kept by coordinate | `values [T_bins, F]` + `obs_mask` | `input_ids` + `attention_mask`, pre-tokenized at Tier 3 |
+| **Tokenization** | Cubic patches (`patch_size=8`), flattened to $C \cdot p^3$ vectors | `nn.Embedding` over grammar tokens + set-type and zygosity embeddings; learned prototypes for rare/reference windows; optional NTv3 deltas | Flattened to events: `nn.Embedding` on feature index | Default: `nn.Embedding(32768)` from scratch. Opt-in: frozen Hugging Face clinical trunk |
+| **Value channel** | — (voxel intensity is in the patch) | Dosage and zygosity encoded as typed set elements | `nn.Linear(1, D)` on the **raw scalar** (no histogram binning) | `attention_mask` (padding indicator only) |
+| **Position / time** | Learned `pos_embed` (`max_patches=1024`) | Log-spaced Fourier features over genomic coordinates (~50 kb to ~250 Mb) | `time_mlp(log1p(days_from_t0))` | `time_mlp(log1p(sequence_pos))`; patient age enters as an `[age N y]` text prefix |
+| **Trunk** | 4-layer transformer ([`ImagingJEPA`](src/mulbio/models/imaging_jepa.py)) | Hierarchical set encoder: intra-window sets → window tokens → summary registers ([`GenomicJEPA`](src/mulbio/models/genomic_jepa.py)) | 3-layer transformer ([`EHRJEPA`](src/mulbio/models/ehr_jepa.py)) | 3-layer transformer ([`EHRJEPA`](src/mulbio/models/ehr_jepa.py), separate weights) |
+| **Objective** | Masked 3D/2D patches (30%), or dual 3D crops (40–90%) with 15% masking | Masked genomic windows (25%) | Forecast the final 25% of the timeline from earlier history | Same temporal forecasting objective |
+
+Key details worth noting:
+
+- **Continuous `ehr_tab` values are projected directly, not binned.** Adding `nn.Linear(1, D)` on the raw scalar outperformed 16-bin and 64-bin quantile histograms (0.771 vs. 0.741 and 0.693 AUROC) on reference-range benchmarks because fine-grained bins fragment sample counts at clinical cohort sizes.
+- **Patient age in `ehr_txt` is prepended to the note text.** `3_tensorize.py` adds `[age N y] ` (or `[age 90+ y]` for top-coded ages, omitted when age is unknown) before tokenization so pretrained clinical language models see age in natural text. Disable with `--no-age-prefix`.
+- **Opt-in pretrained clinical text backbone.** Because Tier-3 notes record the Hugging Face `tokenizer` used during ETL (default `emilyalsentzer/Bio_ClinicalBERT`), you can swap the from-scratch embedding table for the matching frozen or fine-tuned backbone (`pip install "mulbio[text]"`):
+  ```jsonc
+  "model": {
+    "modality": "ehr_txt",
+    "embed_dim": 256,
+    "text_encoder": "emilyalsentzer/Bio_ClinicalBERT",
+    "text_encoder_trainable": false
+  }
+  ```
+  Training verifies that `model.text_encoder` matches the tensor's recorded `tokenizer` and shares a single frozen backbone instance between student and EMA teacher.
+
+### Storage tiers & split integrity
+
+Every dataset under `datasets/<cohort>/` uses a three-tier directory contract (`1_raw/` → `2_preprocessed/` → `3_tensor/`), partitioned per subject into `<subject_id>/{im/<body_part>,ehr_txt,ehr_tab,gen}/` and anchored to baseline $t_0$ in `subject_timeline.json`.
+
+- **Zero subject leakage:** Splits are subject-level and stratified. Any subject used to fit scalers or Set-BPE vocabularies during ETL is recorded in `preprocessing_fit_manifest.json` and automatically pinned to `train`.
+- **Official splits honored by default:** Where a dataset publishes an official split (such as MIMIC-CXR-JPG `mimic-cxr-2.0.0-split.csv.gz` in `mimic_iv`, fetched by [`datasets/mimic_iv/1_download.py`](datasets/mimic_iv/1_download.py)), MulBio applies it verbatim and partitions only the remaining subjects by `data.ratios`. Each split file records its `split_source` and raises an error on mismatch rather than silently reusing a stale split. Set `"data": {"use_official_split": false}` to force a local hash split.
+- **Multi-cohort pooling:** Configs accept either `"dataset": "auto"` (discovers all tensorized cohorts with the requested modality on disk) or an explicit list such as `["adni", "oasis", "abide", "openneuro"]`.
+
+### Evaluation & scientific controls
+
+Every benchmark run in [`src/mulbio/eval/benchmarks.py`](src/mulbio/eval/benchmarks.py) and [`src/mulbio/eval/clinical.py`](src/mulbio/eval/clinical.py) includes built-in sanity checks on held-out test subjects:
+
+- **Sanity controls:** `random_encoder_control` compares trained weights against an identically structured, freshly initialized random network on the exact same split and ridge probe; `unimodal_ablation` tests whether `z_fused` actually beats its strongest individual input modality on cross-modal factors.
+- **Stage 2 anti-collapse ([`FusionObjective`](src/mulbio/models/fusion_objective.py)):** Pure temporal smoothness (`rollout(z, 0) == z`) can be trivially satisfied by a constant vector. Pairing temporal rollout with per-modality latent reconstruction heads and a VICReg variance/covariance floor prevents Stage 2 from washing out encoder signal.
+- **3D imaging resolution:** `ImagingLatentCVAE` defaults to `base_grid=128` ($1.5\text{ mm/voxel}$ over a $192\text{ mm}$ FOV, matching Tier-3 ETL) and warns whenever downsampling is requested; for sharp 3D synthesis beyond pixel-MSE VAEs, Stage 3 also includes [`spatial_autoencoder.py`](src/mulbio/models/spatial_autoencoder.py) and [`spatial_flow_decoder.py`](src/mulbio/models/spatial_flow_decoder.py).
+- **Choosing which latent to probe:** Across controlled probes, `z_fused` wins on factors split across multiple modalities (such as systemic inflammation across labs + notes), whereas single-modality trunks remain stronger for purely modality-specific signals (such as polygenic scores from `gen` alone). Probe the modality trunk for unimodal readouts and `z_fused` for multimodal state.
+- **Baseline provenance tiers:** Every comparison baseline is tagged as `TIER_ANALYTIC`, `TIER_SAME_SPLIT`, `TIER_EXTERNAL`, or `TIER_LITERATURE` (which requires a citation string and renders with a dashed *published* marker on the leaderboard so literature numbers are never confused with same-split measurements).
+
+---
+
+## Deployment & development
+
+### Local development & CI checks
 
 ```bash
-mulbio list
-mulbio download --model mulbio-genomic-jepa-base
+pip install -e ".[dev,imaging,api,pages]"
+
+pytest                                                  # unit & integration tests
+ruff check src/ tests/ cloud_api/                       # linter
+mypy src/mulbio                                         # static type checks
+mkdocs serve                                            # preview API docs locally
+python3 scripts/build_pages_assets.py --validate-only   # verify web/data/ manifests & figures
 ```
 
-`mulbio download` caches into the standard Hugging Face cache (override with `--cache-dir`),
-and `mulbio` resolves weights at run time — local `--weights DIR` first, then the Hub.
+CI runs across Python 3.10, 3.11, and 3.12 on every push and pull request.
 
-### Running inference
+### GitHub Pages leaderboard
+
+Pushes to `main` touching `web/`, `src/`, `docs/`, `mkdocs.yml`, or the build scripts trigger [`publish-pages.yaml`](.github/workflows/publish-pages.yaml), publishing the [landing portal](https://mleming.github.io/mulbio/), [experiments dashboard](https://mleming.github.io/mulbio/experiments/), and [API docs](https://mleming.github.io/mulbio/api/). Live MLflow metrics are layered in at deploy time by [`scripts/export_mlflow_public.py`](scripts/export_mlflow_public.py) when `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME`, and `MLFLOW_TRACKING_PASSWORD` are configured in repository Actions secrets.
+
+Every figure is exported simultaneously as `.svg` (web display), `.png` (slides/tooling), and `.pdf` (vector for LaTeX papers). To publish or update named model runs in the multi-model comparison tabs (`web/data/models.json`):
 
 ```bash
-# generate: sample a latent, roll it to a target age, decode a volume
-mulbio --seed 42 --out-age 5 --image -o brain.nii.gz
-
-# cross-modal: encode a genome, project into Z, decode another modality
-mulbio --genomics sample.vcf.gz --image --out-age 60 -o brain.nii.gz
-mulbio --genomics sample.vcf.gz --ehr-tab -o labs.json
-
-# age an existing scan, or export the shared latent itself
-mulbio --input scan.nii.gz --age 40 --out-age 55 -o aged.nii.gz
-mulbio --genomics sample.vcf.gz --latent -o z.pt
+python3 scripts/build_pages_assets.py --results results/baseline --model-id baseline --model-label "Baseline (d=128)" --make-default
+python3 scripts/build_pages_assets.py --validate-only
 ```
 
-Inputs are read directly: VCF (plain or bgzipped), Tier-3 `.pt`, sparse `.npz`, or a
-positions/dosages table for genomics; NIfTI, `.npy` or `.pt` for imaging.
-
-> [!IMPORTANT]
-> Components without pretrained weights are **refused by default**. A volume decoded from
-> randomly initialised weights is a file shaped exactly like a real result that carries no
-> information. `--allow-untrained` proceeds anyway, and then every output is labelled: the
-> NIfTI header carries `UNTRAINED-WEIGHTS`, and the sidecar `.meta.json` records
-> `is_real_prediction: false` alongside which components were real.
-
-Or load models directly in Python:
-
-```python
-from mulbio import load_pretrained
-
-genomic_jepa = load_pretrained("mulbio-genomic-jepa-base", device="cpu")
-imaging_jepa = load_pretrained("mulbio-imaging-jepa-base", device="cpu")
-ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base",     device="cpu")  # ehr_tab and ehr_txt
-shared_space = load_pretrained("mulbio-shared-latent-v1",  device="cpu")
-survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")
-```
-
-## Deployment
-
-### GitHub Pages
-
-In the repository, set **Settings → Pages → Source** to **GitHub Actions**, then add
-`MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` under
-**Settings → Secrets and variables → Actions**.
-
-Pushes to `main` touching `web/`, `src/`, `docs/`, `mkdocs.yml` or the build scripts trigger
-[`publish-pages.yaml`](.github/workflows/publish-pages.yaml), deploying the
-[portal](https://mleming.github.io/mulbio/),
-[experiments page](https://mleming.github.io/mulbio/experiments/) and
-[API reference](https://mleming.github.io/mulbio/api/).
-
-The site renders from artifacts committed under [`web/data/`](web/data), so it always shows real
-content. Live MLflow runs are layered on at deploy time by
-[`export_mlflow_public.py`](scripts/export_mlflow_public.py); when the tracking server is
-unreachable the dashboard reports that rather than substituting placeholder numbers.
-
-```bash
-pip install -e ".[pages]"                        # once: adds matplotlib for rendering (inside a venv)
-python3 scripts/build_pages_assets.py            # regenerate web/data/ metrics and figures
-git add web/data && git commit -m "Refresh Pages stage artifacts"
-git push origin main                             # the push triggers the deploy
-
-gh workflow run publish-pages.yaml --ref main    # or redeploy without a commit (re-pulls MLflow)
-gh api repos/mleming/mulbio/dispatches \
-  -f event_type=mlflow-run-completed             # or trigger from a training box after a run
-```
-
-#### Figures
-
-Every figure is written three times from a single draw, so the version a reader downloads
-is the version they were looking at:
-
-| | what it is for |
-| :--- | :--- |
-| `.svg` | what the page displays — vector, sharp at any zoom, and being text it gzips to roughly a third of the PNG transfer |
-| `.png` | the download most tooling accepts |
-| `.pdf` | vector for LaTeX — **this is the one to cite in a paper** |
-
-`--validate-only` checks that every declared format exists, so a missing sibling is caught
-rather than shipping as a broken image or a dead download link.
-
-#### Publishing several models
-
-Pass `--model-id` to publish into `web/data/models/<id>/` and register the run in
-`web/data/models.json`. The experiments page then shows a tab per model at the top of
-**Pipeline Stages**, plus a **Compare** tab once there is more than one.
-
-```bash
-python3 scripts/build_pages_assets.py \
-    --model-id baseline --model-label "Baseline (d=128)" --make-default
-
-python3 scripts/build_pages_assets.py --latent-dim 64 \
-    --model-id narrow-d64 --model-label "Narrow (d=64)"
-
-python3 scripts/build_pages_assets.py --validate-only   # checks every registered model
-```
-
-The index is read-modify-write, so publishing one model never drops another — models are
-usually built by separate invocations, sometimes on separate machines, and `models.json` is
-the only record that the others exist. Rebuilding an id replaces just that entry.
-
-The Compare tab reads the benchmark numbers denormalised into `models.json`, so it draws
-without fetching every manifest. "Best" is marked per row using that benchmark's own
-direction: for the adversarial site probe, the **lower** value wins. Mixed units are shown
-as a table rather than plotted on one axis, deliberately.
-
-Omitting `--model-id` keeps the original single-model layout (`web/data/manifest.json`), and
-the page falls back to it whenever `models.json` is absent — so nothing changes until you
-opt in.
-
-> **Once `models.json` exists, always build with `--model-id`.** The page then reads
-> `models/<id>/manifest.json` and ignores the root manifest, so a plain
-> `build_pages_assets.py` would write a file nothing displays — the build succeeds, the
-> Pages gate passes, and the site does not change. The builder refuses that case and names
-> the models to rebuild. `--validate-only` also reports when models were built from
-> different commits, since a model left behind after the others were rebuilt otherwise
-> looks identical to one that is current.
-
-
-### Inference backend on Cloud Run
+### Cloud Run inference API
 
 ```bash
 gcloud run deploy mulbio-api \
@@ -695,24 +301,8 @@ gcloud run deploy mulbio-api \
   --set-env-vars MULBIO_CORS_ORIGINS="https://mleming.github.io"
 ```
 
-Copy the resulting `https://mulbio-api-xxxxx.a.run.app` URL into [`web/index.html`](web/index.html),
-or paste it into the endpoint box on the page.
-
-## Development
-
-```bash
-pip install -e ".[dev,api,pages]"
-
-pytest                                       # data loaders, 4 JEPAs, latent space, metrics, configs, splits
-ruff check src/ tests/ cloud_api/            # linting
-mypy src/mulbio                              # static type checking
-mkdocs serve                                 # live-preview the API documentation
-python3 scripts/build_pages_assets.py --validate-only   # check web/data/ matches its manifest
-```
-
-CI runs the same checks across Python 3.10, 3.11 and 3.12 on every push and pull request.
+Paste the deployed `https://mulbio-api-xxxxx.a.run.app` URL into [`web/index.html`](web/index.html) or the endpoint field in the web UI.
 
 ## License
 
-[Apache-2.0](LICENSE). Model weights and source only — see the data governance note above for
-cohort access.
+[Apache-2.0](LICENSE). Distributes source code and model weights only — see [`datasets/README.md`](datasets/README.md) for dataset access and governance.
