@@ -403,22 +403,6 @@ def get_subject_dir(
     return get_subject_root(dataset, tier, subject_id) / modality
 
 
-def iter_subject_modality_dirs(
-    dataset: str,
-    tier: TierName,
-    modality: ModalityName,
-) -> Iterator[tuple[str, Path]]:
-    tier_root = get_tier_dir(dataset, tier)
-    if not tier_root.is_dir():
-        return
-    for subj_dir in sorted(tier_root.iterdir()):
-        if not subj_dir.is_dir() or subj_dir.name.startswith("."):
-            continue
-        mod_dir = subj_dir / modality
-        if mod_dir.is_dir():
-            yield subj_dir.name, mod_dir
-
-
 # ---------------------------------------------------------------------------
 # Disk Guardrails & Atomic Staging
 # ---------------------------------------------------------------------------
@@ -617,20 +601,6 @@ def format_temporal_filename(
     clean_ext = ext if ext.startswith(".") else f".{ext}"
     clean_desc = _sanitize_descriptor(descriptor)
     return f"{date_token}_{day_token}_{clean_desc}{clean_ext}"
-
-
-def format_span_filename(
-    start_iso: str,
-    end_iso: str,
-    descriptor: str,
-    ext: str,
-) -> str:
-    """Format `YYYY-MM-DD_to_YYYY-MM-DD_<descriptor><ext>` for trajectory tensors."""
-    d_start = parse_iso_timestamp(start_iso).strftime("%Y-%m-%d")
-    d_end = parse_iso_timestamp(end_iso).strftime("%Y-%m-%d")
-    clean_ext = ext if ext.startswith(".") else f".{ext}"
-    clean_desc = _sanitize_descriptor(descriptor)
-    return f"{d_start}_to_{d_end}_{clean_desc}{clean_ext}"
 
 
 def read_subject_timeline(

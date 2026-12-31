@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from mulbio.api import ConditioningBundle, MulbioConfig, MulbioPipeline
+from mulbio.api import MulbioConfig
 from mulbio.hub import (
     MODEL_REGISTRY,
     ModelID,
@@ -470,40 +470,3 @@ def decode_modality(
     if sample is None:
         raise RuntimeError(f"decoder for {modality!r} has no sample() method")
     return sample(z, u=u, temperature=temperature)
-
-
-def build_runtime_pipeline(models: LoadedModels) -> MulbioPipeline:
-    """Wire `LoadedModels` into the `MulbioPipeline` facade used by `mulbio.api`."""
-    im_enc = models.encoders.get("im")
-    im_dec = models.decoders.get("im")
-    tab_dec = models.decoders.get("ehr_tab")
-
-    def _predictor(z, t_in, t_out, **kwargs: Any):  # type: ignore[no-untyped-def]
-        months = (float(t_out[0]) - float(t_in[0])) * 12.0
-        if models.shared is None:
-            return z
-        return models.shared.rollout_trajectory(z, horizon_months=months)
-
-    def _prior(t_out, gen, context: ConditioningBundle | None = None):  # type: ignore[no-untyped-def]
-        seed = int(torch.randint(0, 2**31 - 1, (1,), generator=gen).item())
-        return sample_prior_latent(
-            models.shared, models.config.latent_dim, seed, models.device
-        )
-
-    def _tab(z, fields, context):  # type: ignore[no-untyped-def]
-        out = decode_modality(models, "ehr_tab", z, seed=0)
-        vals = out["values"].squeeze(0).tolist()
-        names = fields or [f"feature_{i:03d}" for i in range(len(vals))]
-        return {n: round(float(v), 6) for n, v in zip(names, vals, strict=False)}
-
-    im_encode = getattr(im_enc, "encode", None) if im_enc is not None else None
-    im_sample = getattr(im_dec, "sample", None) if im_dec is not None else None
-
-    return MulbioPipeline(
-        models.config,
-        im_encoder=im_encode,
-        im_decoder=im_sample,
-        predictor=_predictor,
-        prior_sampler=_prior,
-        tab_decoder=_tab if tab_dec is not None else None,
-    )

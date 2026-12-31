@@ -128,31 +128,6 @@ class TrackedJobStatus:
     last_log_line: str
 
 
-def _probe_tier3_tensors(max_files: int = 8) -> dict[str, int]:
-    """Scan `datasets/*/3_tensor` (or `data/*/3_tensor`) for `.pt` tensor files."""
-    counts: dict[str, int] = {}
-    if not DATA_DIR.is_dir():
-        return counts
-    for cohort in sorted(DATA_DIR.iterdir()):
-        if not cohort.is_dir() or cohort.name.startswith((".", "__", "_")):
-            continue
-        t3 = cohort / "3_tensor"
-        if not t3.is_dir():
-            continue
-        found = 0
-        for root, _, files in os.walk(t3):
-            for fn in files:
-                if fn.endswith(".pt"):
-                    found += 1
-                    if found >= max_files:
-                        break
-            if found >= max_files:
-                break
-        if found:
-            counts[cohort.name] = found
-    return counts
-
-
 def _update_pages_feed(
     pages_path: Path, metrics: dict[str, Any], max_entries: int = 50
 ) -> None:

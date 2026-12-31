@@ -14,7 +14,6 @@ function rather than by each remembering to.
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 import torch
@@ -122,15 +121,3 @@ def default_pin_memory(device: torch.device | str | None = None) -> bool:
     if device is None:
         return torch.cuda.is_available()
     return torch.device(device).type == "cuda"
-
-
-def distributed_env() -> tuple[int, int, int]:
-    """Return `(rank, world_size, local_rank)` from the torchrun environment.
-
-    All ones and zeros when not launched under `torchrun`, so a caller can treat
-    the single-process case as world size 1 without branching.
-    """
-    world_size = int(os.environ.get("WORLD_SIZE", "1"))
-    rank = int(os.environ.get("RANK", "0"))
-    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
-    return rank, world_size, local_rank

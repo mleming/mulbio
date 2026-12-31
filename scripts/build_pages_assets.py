@@ -84,32 +84,11 @@ STAGE_META = {
         "What the frozen representations are worth on subjects the model never saw: which clinical variables each modality can predict, how faithful generated images are, how well risk discriminates and whether it is calibrated, broken down by cohort.",
     ),
 }
-AGE0_TOLERANCE = 1e-4
-HEADS = ("im", "gen", "ehr_tab", "ehr_txt")
-
 # Display format first: the page shows FIGURE_FORMATS[0] and offers the rest as
 # downloads. PDF is included because that is what belongs in a paper.
 FIGURE_FORMATS: tuple[str, ...] = ("svg", "png", "pdf")
 
 # Muted, colour-blind-safe palette shared across every figure.
-PALETTE = {
-    "im": "#2563eb",
-    "gen": "#d97706",
-    "ehr_tab": "#059669",
-    "ehr_txt": "#7c3aed",
-    "accent": "#2563eb",
-    "warn": "#b45309",
-    "muted": "#64748b",
-    "grid": "#e2e8f0",
-}
-HEAD_LABELS = {
-    "im": "ImagingJEPA (im)",
-    "gen": "GenomicJEPA (gen)",
-    "ehr_tab": "EHRJEPA (ehr_tab)",
-    "ehr_txt": "EHRJEPA (ehr_txt)",
-}
-
-
 # ---------------------------------------------------------------------------
 # Provenance
 # ---------------------------------------------------------------------------
@@ -206,22 +185,6 @@ def build_provenance(source: str, seed: int, device: str) -> Provenance:
     )
 
 
-def probe_tier3_cohorts() -> dict[str, int]:
-    """Count Tier-3 subject directories per cohort under `datasets/<cohort>/3_tensor/`."""
-    counts: dict[str, int] = {}
-    data_dir = REPO_ROOT / "datasets"
-    if not data_dir.is_dir():
-        return counts
-    for cohort in sorted(p for p in data_dir.iterdir() if p.is_dir()):
-        tier3 = cohort / "3_tensor"
-        if not tier3.is_dir():
-            continue
-        n = sum(1 for p in tier3.iterdir() if p.is_dir() and not p.name.startswith("."))
-        if n:
-            counts[cohort.name] = n
-    return counts
-
-
 # ---------------------------------------------------------------------------
 # Synthetic cohort with known ground truth
 # ---------------------------------------------------------------------------
@@ -231,16 +194,6 @@ def probe_tier3_cohorts() -> dict[str, int]:
 # genomics should recover the polygenic factor and nothing else, imaging should recover
 # the age/atrophy factors, and the EHR trunks should recover the physiological ones.
 COHORT_LABELS = ("adni_like", "oasis_like", "mimic_like", "eicu_like")
-
-TARGET_VARIABLES: dict[str, str] = {
-    "polygenic_risk_score": "Standardised additive genetic risk",
-    "apoe4_carrier": "Binary high-genetic-risk carrier status",
-    "brain_age_gap": "Predicted minus chronological age (years)",
-    "cognitive_score": "Cognitive battery total (MMSE-like, 0-30)",
-    "creatinine": "Serum creatinine (mg/dL)",
-    "haemoglobin": "Haemoglobin (g/dL)",
-}
-
 
 def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]:
     if metrics.get("source") == "tier3_real" and stage_id == "stage1_jepa":
@@ -450,67 +403,6 @@ def _tabular_inventory() -> dict[str, Any]:
     return out
 
 
-def build_split_provenance(cohorts: dict[str, int], seed: int) -> dict[str, Any]:
-    """Which split each detected Tier-3 cohort is partitioned by.
-
-    The comparability claim lives or dies on this: a number computed on a locally
-    derived split cannot be set beside a published baseline, however well it scores.
-    Reporting it next to the numbers keeps the claim checkable instead of implied.
-    """
-    from mulbio.data.official_splits import has_official_split, official_split_source
-
-    per_cohort: dict[str, Any] = {}
-    for cohort in sorted(cohorts):
-        entry: dict[str, Any] = {
-            "publishes_a_split": has_official_split(cohort),
-            "published_source": official_split_source(cohort),
-            "split_source": None,
-            "comparable": False,
-            "note": "",
-        }
-        split_file = (
-            REPO_ROOT / "datasets" / cohort / "3_tensor" / f"splits_seed{seed}.json"
-        )
-        if not split_file.is_file():
-            entry["note"] = "no split file yet; written on the first training run"
-        else:
-            try:
-                raw = json.loads(split_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                entry["note"] = f"split file unreadable ({type(exc).__name__})"
-            else:
-                source = str(raw.get("split_source", "hash"))
-                prov = raw.get("split_provenance", {}) or {}
-                entry["split_source"] = source
-                entry["counts"] = raw.get("counts", {})
-                entry["comparable"] = source != "hash"
-                if entry["comparable"]:
-                    entry["published_subjects"] = prov.get("external_subjects")
-                    entry["local_subjects"] = prov.get("local_subjects")
-                    entry["note"] = (
-                        f"{prov.get('external_subjects', '?')} subject(s) placed by the "
-                        f"published split; {prov.get('local_subjects', '?')} assigned locally"
-                    )
-                elif entry["publishes_a_split"]:
-                    entry["note"] = (
-                        "this cohort publishes a split but the local one is in use; "
-                        "results are NOT comparable to published baselines"
-                    )
-                else:
-                    entry["note"] = (
-                        "cohort publishes no split; a local split is the only option"
-                    )
-        per_cohort[cohort] = entry
-
-    comparable = sorted(c for c, e in per_cohort.items() if e["comparable"])
-    return {
-        "seed": seed,
-        "cohorts": per_cohort,
-        "any_comparable": bool(comparable),
-        "comparable_cohorts": comparable,
-    }
-
-
 def validate_model_id(model_id: str) -> str:
     """A model id becomes a directory name and a URL segment, so keep it boring."""
     slug = model_id.strip().lower()
@@ -673,9 +565,6 @@ def validate_manifest(out_root: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-
-PAGES_EXTRA = '-e ".[pages]"'
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
