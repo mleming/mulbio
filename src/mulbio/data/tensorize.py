@@ -7,18 +7,18 @@ shared across all MulBio cohorts.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
 import csv
 import gzip
 import json
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import struct
 import sys
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -34,9 +34,9 @@ from mulbio.data.imaging import (
 )
 from mulbio.data.utils import (
     BYTE_TOKENIZER_ID,
-    DiskSpaceError,
     TEMPORAL_PREFIX_RE,
     VALID_MODALITIES,
+    DiskSpaceError,
     build_tensor_manifest,
     compute_days_from_t0,
     deterministic_train_subset,
@@ -790,7 +790,7 @@ def encounter_csv_to_tensor_dict(
     bin_days = max(1e-4, bin_hours / 24.0)
 
     parsed_rows: list[tuple[str, float, int, float]] = []
-    with open(csv_path, "r", newline="", encoding="utf-8") as f:
+    with open(csv_path, newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             fkey = (row.get("feature_key") or "").strip()
             if fkey not in feat_to_idx:
@@ -986,7 +986,7 @@ def _compile_icu_npz_ehr_tab(
             for s_ord, stay_id in enumerate(dict.fromkeys(vi_stays.tolist())):
                 idx_mask = vi_stays == stay_id
                 stay_days = vi_days[idx_mask]
-                stay_dates = [d for d, m in zip(vi_dates, idx_mask.tolist()) if m]
+                stay_dates = [d for d, m in zip(vi_dates, idx_mask.tolist(), strict=True) if m]
                 d0 = float(stay_days[0])
                 acq0 = stay_dates[0]
                 prefix = _format_icu_prefix(acq0, d0)
