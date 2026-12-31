@@ -18,6 +18,14 @@ import torch
 CANONICAL_ID_LIMIT = 512
 DEFAULT_EHR_TAB_VOCAB_SIZE = 16384
 
+# Key under which a Tier-3 `ehr_tab` payload records the vocabulary its
+# `feature_token_ids` were resolved against. Hashed ids are a function of the
+# vocabulary size -- `lo + digest % (vocab_size - lo)` -- so the same feature
+# resolves differently under 4096 and 16384. Without this stamp a cohort built
+# under an older size is indistinguishable from a current one, and training on
+# the mixture silently blends two id spaces.
+EHR_TAB_VOCAB_SIZE_KEY = "ehr_tab_vocab_size"
+
 CANONICAL_EHR_CONCEPTS: tuple[str, ...] = (
     # Demographics & anthropometrics (1..15)
     "age_years",

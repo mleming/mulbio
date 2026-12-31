@@ -28,7 +28,11 @@ import torch
 import torch.nn.functional as F
 
 from mulbio._env import install_hint
-from mulbio.data.ehr_tab_vocab import resolve_ehr_feature_token_ids
+from mulbio.data.ehr_tab_vocab import (
+    DEFAULT_EHR_TAB_VOCAB_SIZE,
+    EHR_TAB_VOCAB_SIZE_KEY,
+    resolve_ehr_feature_token_ids,
+)
 from mulbio.data.genomics_utils import run_genomics_tensorize
 from mulbio.data.imaging import (
     DEFAULT_IMAGING_BODY_PART,
@@ -1005,6 +1009,7 @@ def encounter_csv_to_tensor_dict(
         out_dict["feature_names"] = tuple(feature_names)
     if feature_token_ids is not None:
         out_dict["feature_token_ids"] = feature_token_ids.clone()
+        out_dict[EHR_TAB_VOCAB_SIZE_KEY] = DEFAULT_EHR_TAB_VOCAB_SIZE
     return out_dict
 
 
@@ -1131,6 +1136,7 @@ def _compile_icu_npz_ehr_tab(
                 "obs_mask": torch.from_numpy(st_mask.copy()),
                 "feature_names": static_feat_names,
                 "feature_token_ids": static_token_ids.clone(),
+                EHR_TAB_VOCAB_SIZE_KEY: DEFAULT_EHR_TAB_VOCAB_SIZE,
             },
             out_dir / "static_ehr_tab.pt",
             min_free_gb=min_free_gb,
@@ -1155,6 +1161,7 @@ def _compile_icu_npz_ehr_tab(
                         "bin_hours": bin_hours,
                         "feature_names": dyn_feat_names,
                         "feature_token_ids": dyn_token_ids.clone(),
+                        EHR_TAB_VOCAB_SIZE_KEY: DEFAULT_EHR_TAB_VOCAB_SIZE,
                     },
                     out_dir / f"{prefix}_stay{stay_id}_b{b_i:04d}.pt",
                     min_free_gb=min_free_gb,
@@ -1185,6 +1192,7 @@ def _compile_icu_npz_ehr_tab(
                         "bin_hours": bin_hours,
                         "feature_names": dyn_feat_names,
                         "feature_token_ids": dyn_token_ids.clone(),
+                        EHR_TAB_VOCAB_SIZE_KEY: DEFAULT_EHR_TAB_VOCAB_SIZE,
                     },
                     out_dir / f"{prefix}_stay{int(stay_id)}_s{s_ord:02d}.pt",
                     min_free_gb=min_free_gb,
@@ -1312,7 +1320,10 @@ def _compile_visits_only_npz_ehr_tab(
                 "days_from_t0": torch.from_numpy(days),
                 "acq_dates_iso": dates_iso,
                 "feature_names": feature_names,
-                "feature_token_ids": resolve_ehr_feature_token_ids(feature_names, dataset=dataset),
+                "feature_token_ids": resolve_ehr_feature_token_ids(
+                    feature_names, dataset=dataset
+                ),
+                EHR_TAB_VOCAB_SIZE_KEY: DEFAULT_EHR_TAB_VOCAB_SIZE,
             },
             pt_path,
             min_free_gb=min_free_gb,

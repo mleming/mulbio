@@ -30,6 +30,10 @@ from pathlib import Path as _u_Path
 from typing import IO, Any, Literal
 
 from mulbio._env import install_hint
+from mulbio.data.ehr_tab_vocab import (
+    DEFAULT_EHR_TAB_VOCAB_SIZE,
+    EHR_TAB_VOCAB_SIZE_KEY,
+)
 
 
 def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
@@ -947,6 +951,117 @@ def collect_text_tokenizer_ids(
             if seen >= max_files:
                 break
     return counts
+
+
+def collect_ehr_tab_vocab_sizes(
+    roots: Sequence[Path] | Path,
+    max_files: int = 256,
+) -> dict[int | None, int]:
+    """
+    Tally the vocabulary each Tier-3 `ehr_tab` payload resolved its ids against.
+
+    Only payloads carrying `feature_token_ids` are counted: one without them never
+    touched the vocabulary and has nothing to disagree about. A payload that has
+    the ids but no recorded size is tallied under `None` -- it was built before the
+    size was stamped, so its ids came from an unknown vocabulary.
+
+    Scans at most `max_files` payloads, spread across subjects rather than taken
+    from the first one, so a cohort re-tensorized partway is still seen.
+    """
+    import torch  # lazy, matching this module's convention (see `save_tensor_atomic`)
+
+    root_list = (
+        [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    )
+    counts: dict[int | None, int] = {}
+    seen = 0
+    for root in root_list:
+        if not root.is_dir():
+            continue
+        subject_dirs = sorted(p for p in root.iterdir() if p.is_dir())
+        per_subject: list[list[Path]] = [
+            sorted((d / "ehr_tab").glob("*.pt")) for d in subject_dirs
+        ]
+        for rank in range(max((len(f) for f in per_subject), default=0)):
+            for files in per_subject:
+                if rank >= len(files) or seen >= max_files:
+                    continue
+                try:
+                    payload = torch.load(
+                        files[rank], map_location="cpu", weights_only=True
+                    )
+                except Exception:  # unreadable payload is a separate problem
+                    continue
+                seen += 1
+                if isinstance(payload, dict) and "feature_token_ids" in payload:
+                    size = payload.get(EHR_TAB_VOCAB_SIZE_KEY)
+                    key = int(size) if isinstance(size, int) and size > 0 else None
+                    counts[key] = counts.get(key, 0) + 1
+            if seen >= max_files:
+                break
+    return counts
+
+
+def verify_ehr_tab_vocab_consistency(
+    roots: Sequence[Path] | Path,
+    expected: int | None = None,
+    max_files: int = 256,
+) -> int | None:
+    """
+    Refuse to train on `ehr_tab` tensors whose ids came from another vocabulary.
+
+    `feature_token_ids` partition into a curated range below `CANONICAL_ID_LIMIT`
+    and a cohort-namespaced hashed range above it, and the hashed id is
+    `lo + digest % (vocab_size - lo)`. The size therefore selects the id: the same
+    MIMIC feature resolves to different ids under 4096 and under 16384. Nothing
+    downstream can tell, because both are plausible ids in a table sized for the
+    larger one -- training simply converges on a blend of two id spaces.
+
+    This has already happened once in this codebase. The default moved 4096 ->
+    8192 -> 16384 while `configs/stage1_ehr_tab_auto.json` kept a pin at 4096, and
+    42 of 49 cohort-hashed features in a 109-feature MIMIC spec collapsed onto a
+    single embedding with no error raised.
+
+    Returns the single size in use, or None when no payload carries feature ids.
+    """
+    counts = collect_ehr_tab_vocab_sizes(roots, max_files=max_files)
+    if not counts:
+        return None
+
+    if None in counts:
+        n_legacy = counts[None]
+        raise ValueError(
+            f"{n_legacy} `ehr_tab` payload(s) carry `feature_token_ids` but do not "
+            "record the vocabulary they were resolved against, so they were built "
+            "before the size was stamped and their ids cannot be trusted to match "
+            f"the current vocabulary of {DEFAULT_EHR_TAB_VOCAB_SIZE}. Re-run "
+            "`3_tensorize.py --overwrite` for the affected cohort."
+        )
+
+    if len(counts) > 1:
+        summary = ", ".join(
+            f"{size} ({n} file{'s' if n != 1 else ''})"
+            for size, n in sorted(counts.items(), key=lambda kv: kv[0] or 0)
+        )
+        raise ValueError(
+            f"`ehr_tab` tensors were built against {len(counts)} different "
+            f"vocabularies: {summary}. The hashed id of a feature depends on the "
+            "vocabulary size, so these id spaces are not comparable and the trunk "
+            "cannot detect the difference. Re-run `3_tensorize.py --overwrite` for "
+            "the affected cohort(s)."
+        )
+
+    found = next(iter(counts))
+    want = DEFAULT_EHR_TAB_VOCAB_SIZE if expected is None else int(expected)
+    if found != want:
+        raise ValueError(
+            f"`ehr_tab` tensors were built against a vocabulary of {found}, but this "
+            f"build resolves features against {want}. Every cohort-hashed feature "
+            "would be read under the wrong id. Re-run `3_tensorize.py --overwrite` "
+            "for the affected cohort, or train with a build whose "
+            f"`DEFAULT_EHR_TAB_VOCAB_SIZE` is {found}."
+        )
+    return found
 
 
 def verify_age_prefix_consistency(

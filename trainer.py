@@ -108,6 +108,7 @@ from mulbio.data.splits import (  # noqa: E402
 from mulbio.data.utils import (  # noqa: E402
     get_tier_dir,
     verify_age_prefix_consistency,
+    verify_ehr_tab_vocab_consistency,
     verify_text_tokenizer_consistency,
 )
 from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
@@ -365,6 +366,19 @@ def build_dataloaders(
                 else get_tier_dir(tier3_dataset, "3_tensor")
             )
         tier_mods = ["ehr_tab", "ehr_txt"] if modality == "ehr" else [modality]
+        if "ehr_tab" in tier_mods:
+            # A feature's hashed id depends on the vocabulary size, so tensors
+            # built under an older size read under the wrong ids with no error.
+            _tab_roots = (
+                [get_tier_dir(c, "3_tensor") for c in tier3_dataset]
+                if is_pooled
+                else [check_root]
+            )
+            _vocab = verify_ehr_tab_vocab_consistency(
+                [r for r in _tab_roots if r is not None]
+            )
+            if _vocab is not None:
+                logger.info("ehr_tab vocabulary: %d", _vocab)
         if "ehr_txt" in tier_mods:
             # Byte ids and wordpiece ids are indistinguishable once tensorized, so
             # check the provenance string each payload carries before training on a
