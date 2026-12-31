@@ -1068,6 +1068,216 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# ---------------------------------------------------------------------------
+# Extended eICU-CRD v2.0 tabular tokenizers (medications, infusions, I/O,
+# treatments, microbiology, respiratory charting, admissionDx/pastHistory,
+# and ICD-9/ICD-10 3-char categories from diagnosis.csv.gz)
+# ---------------------------------------------------------------------------
+
+def _eicu_norm_slug(text: str, max_len: int = 40) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug[:max_len]
+
+
+def _eicu_try_float(val: str | None, default: float = 1.0) -> float:
+    if val is None:
+        return default
+    s = val.strip()
+    if not s:
+        return default
+    try:
+        v = float(s)
+        return v if v == v else default
+    except ValueError:
+        return default
+
+
+def _eicu_open_csv(path: Path):
+    import csv
+    import gzip
+
+    if path.suffix.lower() == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
+            yield from csv.DictReader(fh)
+    else:
+        with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+            yield from csv.DictReader(fh)
+
+
+def _eicu_find_table(raw_root: Path, stem: str) -> Path | None:
+    for name in (f"{stem}.csv.gz", f"{stem}.csv"):
+        cand = raw_root / name
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _eicu_parse_icd_field(raw_icd: str) -> list[str]:
+    """Parse eICU `diagnosis.icd9code` (comma-separated ICD-9 and/or ICD-10 codes) into `icd10:<CAT3>` keys."""
+    from mulbio.data.ehr_tab_vocab import normalize_icd_to_icd10_cat3
+
+    out: set[str] = set()
+    for part in raw_icd.split(","):
+        code = part.strip().upper()
+        if not code:
+            continue
+        # eICU stores both ICD-9 (numeric or V/E + digits) and ICD-10 (letter != V/E or letter+digit+alnum)
+        is_icd10 = bool(re.match(r"^[A-DF-UW-Z][0-9]", code))
+        ver = 10 if is_icd10 else 9
+        for key in normalize_icd_to_icd10_cat3(code, ver):
+            out.add(key)
+    return sorted(out)
+
+
+def collect_extended_eicu_events(
+    raw_root: Path,
+    stay_to_sid: dict[int, str],
+    stay_t0_days: dict[int, float] | None = None,
+) -> dict[str, list[tuple[float, str, float]]]:
+    """Stream skipped eICU-CRD v2.0 tables and return `sid -> [(days_from_t0, feature_key, value), ...]`.
+
+    Uses the same canonical/namespaced token keys as MIMIC-IV (`med:*`, `icu_in:*`,
+    `icu_out:*`, `icu_proc:*`, `micro_org:*`, `resp:*`, `icd10:<CAT3>`) so shared
+    concepts hash to identical `EHRJEPA` token IDs across both cohorts.
+    """
+    from collections import defaultdict
+
+    events: dict[str, list[tuple[float, str, float]]] = defaultdict(list)
+    t0_map = stay_t0_days or {}
+
+    def _add(stay_raw: str | None, offset_min_raw: str | None, fkey: str, val: float) -> None:
+        if not stay_raw or not fkey:
+            return
+        try:
+            stay_id = int(stay_raw)
+        except ValueError:
+            return
+        sid = stay_to_sid.get(stay_id)
+        if sid is None:
+            return
+        off_min = _eicu_try_float(offset_min_raw, 0.0)
+        days = t0_map.get(stay_id, 0.0) + (off_min / 1440.0)
+        events[sid].append((days, fkey, val))
+
+    # 1. `medication.csv.gz` -> `med:<slug>`
+    med_p = _eicu_find_table(raw_root, "medication")
+    if med_p is not None:
+        n = 0
+        for row in _eicu_open_csv(med_p):
+            slug = _eicu_norm_slug(row.get("drugname") or "")
+            if not slug:
+                continue
+            _add(row.get("patientunitstayid"), row.get("drugstartoffset"), f"med:{slug}", 1.0)
+            n += 1
+        print(f"[eICU:EXT] medication: collected {n:,} med:* events")
+
+    # 2. `infusionDrug.csv.gz` -> `icu_in:<slug>`
+    inf_p = _eicu_find_table(raw_root, "infusionDrug")
+    if inf_p is not None:
+        n = 0
+        for row in _eicu_open_csv(inf_p):
+            slug = _eicu_norm_slug(row.get("drugname") or "")
+            if not slug:
+                continue
+            rate = _eicu_try_float(row.get("drugrate") or row.get("infusionrate"), 1.0)
+            _add(row.get("patientunitstayid"), row.get("infusionoffset"), f"icu_in:{slug}", rate)
+            n += 1
+        print(f"[eICU:EXT] infusionDrug: collected {n:,} icu_in:* events")
+
+    # 3. `intakeOutput.csv.gz` -> `icu_out:<slug>` / `icu_in:<slug>`
+    io_p = _eicu_find_table(raw_root, "intakeOutput")
+    if io_p is not None:
+        n = 0
+        for row in _eicu_open_csv(io_p):
+            label = _eicu_norm_slug(row.get("celllabel") or "")
+            if not label:
+                continue
+            val = _eicu_try_float(row.get("cellvaluenumeric"), 1.0)
+            cpath = (row.get("cellpath") or "").lower()
+            prefix = "icu_in" if "intake" in cpath else "icu_out"
+            _add(row.get("patientunitstayid"), row.get("intakeoutputoffset"), f"{prefix}:{label}", val)
+            n += 1
+        print(f"[eICU:EXT] intakeOutput: collected {n:,} icu_in/out:* events")
+
+    # 4. `treatment.csv.gz` -> `icu_proc:<slug>`
+    tx_p = _eicu_find_table(raw_root, "treatment")
+    if tx_p is not None:
+        n = 0
+        for row in _eicu_open_csv(tx_p):
+            tstr = (row.get("treatmentstring") or "").split("|")[-1]
+            slug = _eicu_norm_slug(tstr)
+            if not slug:
+                continue
+            _add(row.get("patientunitstayid"), row.get("treatmentoffset"), f"icu_proc:{slug}", 1.0)
+            n += 1
+        print(f"[eICU:EXT] treatment: collected {n:,} icu_proc:* events")
+
+    # 5. `microLab.csv.gz` -> `micro_org:<slug>`
+    mic_p = _eicu_find_table(raw_root, "microLab")
+    if mic_p is not None:
+        n = 0
+        for row in _eicu_open_csv(mic_p):
+            org = _eicu_norm_slug(row.get("organism") or "")
+            if not org:
+                continue
+            _add(row.get("patientunitstayid"), row.get("culturetakenoffset"), f"micro_org:{org}", 1.0)
+            n += 1
+        print(f"[eICU:EXT] microLab: collected {n:,} micro_org:* events")
+
+    # 6. `respiratoryCharting.csv.gz` -> `resp:<slug>`
+    resp_p = _eicu_find_table(raw_root, "respiratoryCharting")
+    if resp_p is not None:
+        n = 0
+        for row in _eicu_open_csv(resp_p):
+            lbl = _eicu_norm_slug(row.get("respchartvaluelabel") or "")
+            if not lbl:
+                continue
+            val = _eicu_try_float(row.get("respchartvalue"), 1.0)
+            _add(row.get("patientunitstayid"), row.get("respchartoffset"), f"resp:{lbl}", val)
+            n += 1
+        print(f"[eICU:EXT] respiratoryCharting: collected {n:,} resp:* events")
+
+    # 7. `diagnosis.csv.gz` (`icd9code` column) -> `icd10:<CAT3>`
+    dx_p = _eicu_find_table(raw_root, "diagnosis")
+    if dx_p is not None:
+        n = 0
+        for row in _eicu_open_csv(dx_p):
+            raw_icd = (row.get("icd9code") or "").strip()
+            if not raw_icd:
+                continue
+            for fkey in _eicu_parse_icd_field(raw_icd):
+                _add(row.get("patientunitstayid"), row.get("diagnosisoffset"), fkey, 1.0)
+                n += 1
+        print(f"[eICU:EXT] diagnosis (ICD-9/10 -> icd10:<CAT3>): collected {n:,} events")
+
+    # 8. `admissionDx.csv.gz` & `pastHistory.csv.gz` -> `admdx:<slug>` / `pmh:<slug>`
+    adx_p = _eicu_find_table(raw_root, "admissionDx")
+    if adx_p is not None:
+        n = 0
+        for row in _eicu_open_csv(adx_p):
+            leaf = (row.get("admitdxpath") or "").split("|")[-1]
+            slug = _eicu_norm_slug(leaf)
+            if not slug:
+                continue
+            _add(row.get("patientunitstayid"), row.get("admitdxenteredoffset"), f"admdx:{slug}", 1.0)
+            n += 1
+        print(f"[eICU:EXT] admissionDx: collected {n:,} admdx:* events")
+
+    pmh_p = _eicu_find_table(raw_root, "pastHistory")
+    if pmh_p is not None:
+        n = 0
+        for row in _eicu_open_csv(pmh_p):
+            leaf = (row.get("pasthistorypath") or "").split("|")[-1]
+            slug = _eicu_norm_slug(leaf)
+            if not slug:
+                continue
+            _add(row.get("patientunitstayid"), row.get("pasthistoryoffset"), f"pmh:{slug}", 1.0)
+            n += 1
+        print(f"[eICU:EXT] pastHistory: collected {n:,} pmh:* events")
+
+    return dict(events)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     raw_dir = args.source.expanduser().resolve()
