@@ -88,3 +88,6 @@ strict_optional = true
 
 [tool.ruff.lint.isort]
 known-first-party = ["mulbio", "cloud_api"]
+
+[tool.setuptools.package-data]
+mulbio = ["data/*.tsv.gz"]

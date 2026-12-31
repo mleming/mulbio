@@ -19,6 +19,8 @@ Run from repo root:
 """
 from __future__ import annotations
 
+from mulbio.data.ehr_tab_vocab import normalize_icd_to_icd10_cat3
+
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -839,6 +841,45 @@ def spill_ecg_machine_measurements(
         f"(RSS={current_rss_mb():.0f} MB)."
     )
     return txt_kept, tab_kept
+
+
+def spill_diagnoses_icd_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    hadm_dischtime: dict[str, str],
+    spiller: Any,
+    *,
+    log_every_rows: int = 5_000_000,
+) -> int:
+    """Stream `hosp/diagnoses_icd.csv.gz`, map ICD-9 -> ICD-10 3-char categories via `pyhealth.medcode`,
+    and spill binary indicator events (`valuenum=1.0`) anchored at `dischtime` to avoid admission-time leakage."""
+    diag_path = tables.get("diagnoses_icd")
+    if diag_path is None or not diag_path.is_file():
+        return 0
+
+    spilled = 0
+    seen_per_hadm: set[tuple[str, str, str]] = set()
+    for row_i, row in enumerate(open_csv_dicts(diag_path), 1):
+        sid = (row.get("subject_id") or "").strip()
+        if sid not in cohort_sids:
+            continue
+        hadm_id = (row.get("hadm_id") or "").strip()
+        disch_iso = normalize_mimic_ts(hadm_dischtime.get(hadm_id))
+        if not disch_iso:
+            continue
+        icd_code = (row.get("icd_code") or "").strip()
+        icd_ver = (row.get("icd_version") or "10").strip()
+        for fkey in normalize_icd_to_icd10_cat3(icd_code, icd_ver):
+            dedup_k = (sid, hadm_id, fkey)
+            if dedup_k in seen_per_hadm:
+                continue
+            seen_per_hadm.add(dedup_k)
+            spiller.write_tab(sid, hadm_id, disch_iso, fkey, 1.0, "", "")
+            spilled += 1
+        if log_every_rows and row_i % log_every_rows == 0:
+            print(f"  [PROGRESS:diagnoses_icd] scanned={row_i:,} rows | spilled={spilled:,} icd10 cat3 events")
+    print(f"[TAB] Finished diagnoses_icd.csv.gz: spilled={spilled:,} unique icd10:<cat3> discharge events.")
+    return spilled
 
 
 def load_chexpert_for_cohort(

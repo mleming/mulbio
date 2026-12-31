@@ -16,7 +16,7 @@ import torch
 
 #: Reserve 0 for padding, 1..511 for canonical cross-cohort concepts, 512..vocab_size-1 for cohort-specific hashes.
 CANONICAL_ID_LIMIT = 512
-DEFAULT_EHR_TAB_VOCAB_SIZE = 4096
+DEFAULT_EHR_TAB_VOCAB_SIZE = 8192
 
 CANONICAL_EHR_CONCEPTS: tuple[str, ...] = (
     # Demographics & anthropometrics (1..15)
@@ -298,3 +298,146 @@ def resolve_ehr_feature_token_ids(
         for fn in feature_names
     ]
     return torch.tensor(ids, dtype=torch.long)
+
+
+# ---------------------------------------------------------------------------
+# ICD-9-CM -> ICD-10-CM 3-character category mapping (via `pyhealth.medcode`)
+# ---------------------------------------------------------------------------
+
+_ICD9_TO_ICD10_CROSSMAP: object | None = None
+_ICD9_CROSSMAP_INIT_FAILED: bool = False
+_ICD10_CAT3_RE = re.compile(r"^[A-Z][0-9][0-9A-Z]$")
+
+
+_BUNDLED_ICD9_TO_ICD10: dict[str, tuple[str, ...]] | None = None
+_BUNDLED_ICD9_LOAD_TRIED: bool = False
+
+
+def _load_bundled_icd9_to_icd10() -> dict[str, tuple[str, ...]]:
+    """Lazy-load bundled `icd9_to_icd10_cat3.tsv.gz` from `mulbio.data` (zero runtime deps)."""
+    global _BUNDLED_ICD9_TO_ICD10, _BUNDLED_ICD9_LOAD_TRIED
+    if _BUNDLED_ICD9_TO_ICD10 is not None:
+        return _BUNDLED_ICD9_TO_ICD10
+    if _BUNDLED_ICD9_LOAD_TRIED:
+        return {}
+    _BUNDLED_ICD9_LOAD_TRIED = True
+
+    import gzip
+    from importlib import resources
+
+    mapping: dict[str, tuple[str, ...]] = {}
+    try:
+        res = resources.files("mulbio.data").joinpath("icd9_to_icd10_cat3.tsv.gz")
+        with res.open("rb") as raw_fh, gzip.open(raw_fh, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 2:
+                    continue
+                k = parts[0].strip().upper()
+                cats = tuple(c.strip().upper() for c in parts[1].split(",") if c.strip())
+                if k and cats:
+                    mapping[k] = cats
+    except Exception:  # noqa: BLE001
+        mapping = {}
+    _BUNDLED_ICD9_TO_ICD10 = mapping
+    return mapping
+
+
+def _get_icd9_to_icd10_crossmap() -> object | None:
+    """Lazy-load `pyhealth.medcode.CrossMap('ICD9CM', 'ICD10CM')` once per process."""
+    global _ICD9_TO_ICD10_CROSSMAP, _ICD9_CROSSMAP_INIT_FAILED
+    if _ICD9_TO_ICD10_CROSSMAP is not None:
+        return _ICD9_TO_ICD10_CROSSMAP
+    if _ICD9_CROSSMAP_INIT_FAILED:
+        return None
+    try:
+        from pyhealth.medcode import CrossMap  # type: ignore[import-not-found]
+
+        _ICD9_TO_ICD10_CROSSMAP = CrossMap("ICD9CM", "ICD10CM")
+        return _ICD9_TO_ICD10_CROSSMAP
+    except Exception as exc:  # noqa: BLE001
+        _ICD9_CROSSMAP_INIT_FAILED = True
+        import warnings
+
+        warnings.warn(
+            f"pyhealth.medcode.CrossMap('ICD9CM', 'ICD10CM') unavailable ({exc}); "
+            "install `pyhealth` (`pip install pyhealth`) to map ICD-9 codes to ICD-10. "
+            "Falling back to `icd9:<cat3>` keys for ICD-9 codes.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return None
+
+
+def _format_icd9_candidates(raw_code: str) -> tuple[str, ...]:
+    """Generate raw and dot-formatted ICD-9-CM candidates for `pyhealth.medcode.CrossMap`."""
+    clean = re.sub(r"[^A-Za-z0-9]", "", raw_code.strip().upper())
+    if not clean:
+        return ()
+    cands: list[str] = []
+    if "." in raw_code:
+        cands.append(raw_code.strip().upper())
+    cands.append(clean)
+    dot_pos = 4 if clean.startswith("E") else 3
+    if len(clean) > dot_pos:
+        dotted = f"{clean[:dot_pos]}.{clean[dot_pos:]}"
+        if dotted not in cands:
+            cands.insert(0, dotted)
+    return tuple(cands)
+
+
+def normalize_icd_to_icd10_cat3(
+    code: str,
+    icd_version: int | str = 10,
+) -> list[str]:
+    """Map an ICD-9-CM or ICD-10-CM code to sorted unique `icd10:<CAT3>` feature keys.
+
+    For `icd_version == 10`, truncates directly to the 3-character ICD-10 category
+    (e.g. `I50.9` -> `['icd10:I50']`). For `icd_version == 9`, maps via
+    `pyhealth.medcode.CrossMap('ICD9CM', 'ICD10CM')` and truncates each target
+    to its 3-character ICD-10 category.
+    """
+    ver_s = str(icd_version).strip()
+    raw = str(code).strip().upper()
+    if not raw:
+        return []
+
+    if ver_s == "10" or ver_s.lower().startswith("icd10"):
+        clean = re.sub(r"[^A-Z0-9]", "", raw)
+        cat3 = clean[:3]
+        if _ICD10_CAT3_RE.match(cat3):
+            return [f"icd10:{cat3}"]
+        return []
+
+    if ver_s == "9" or ver_s.lower().startswith("icd9"):
+        bundled = _load_bundled_icd9_to_icd10()
+        if bundled:
+            clean9_key = re.sub(r"[^A-Z0-9]", "", raw)
+            hits = bundled.get(clean9_key)
+            if hits:
+                return [f"icd10:{c}" for c in hits]
+        cmap = _get_icd9_to_icd10_crossmap()
+        if cmap is not None:
+            cats: set[str] = set()
+            for cand in _format_icd9_candidates(raw):
+                try:
+                    mapped = cmap.map(cand)  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    mapped = []
+                if mapped:
+                    for tgt in mapped:
+                        clean_t = re.sub(r"[^A-Z0-9]", "", str(tgt).strip().upper())
+                        cat3 = clean_t[:3]
+                        if _ICD10_CAT3_RE.match(cat3):
+                            cats.add(f"icd10:{cat3}")
+                    if cats:
+                        break
+            if cats:
+                return sorted(cats)
+        clean9 = re.sub(r"[^A-Z0-9]", "", raw)
+        cat9 = clean9[:4] if clean9.startswith("E") else clean9[:3]
+        return [f"icd9:{cat9}"] if len(cat9) >= 3 else []
+
+    return []
