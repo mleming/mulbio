@@ -116,9 +116,25 @@ def discover_adnimerge_csvs(tabular_dir: Path) -> list[Path]:
     return out
 
 
+#: Tokens ADNI writes in a DATE column to mean "no date". `-4` is ADNI's missing
+#: code throughout; `-1` is used for "unknown" or "not done".
+ADNI_MISSING_DATE_TOKENS = frozenset({"NA", "NAN", "NULL", "-4", "-1"})
+
+#: Values ADNI writes in a NUMERIC column to mean "no measurement".
+#:
+#: `-4` is here and `-1` deliberately is not, which looks inconsistent with the
+#: date tokens above and is not. A date column has no legitimate negative value,
+#: so filtering both costs nothing there. A numeric column does: a change score
+#: or an asymmetry index of -1 is an ordinary result, and dropping every one of
+#: them would lose far more real data than the occasional genuine -4 that this
+#: filter discards. Add to this tuple only for a code with no plausible reading
+#: as a measurement.
+ADNI_MISSING_NUMERIC_VALUES = (-4.0,)
+
+
 def _normalize_date(raw: str) -> str | None:
     s = raw.strip()
-    if not s or s.upper() in {"NA", "NAN", "NULL", "-4", "-1"}:
+    if not s or s.upper() in ADNI_MISSING_DATE_TOKENS:
         return None
     for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S"):
         try:
@@ -146,9 +162,15 @@ def _parse_numeric(raw: str) -> float | None:
     cleaned = s.lstrip("<>=")
     try:
         val = float(cleaned)
-        return val if np.isfinite(val) else None
     except ValueError:
         return None
+    if not np.isfinite(val):
+        return None
+    # Checked against the parsed value, not the raw text, so `-4`, `-4.0` and
+    # `-4.00` are all recognised as the same missing code.
+    if any(val == code for code in ADNI_MISSING_NUMERIC_VALUES):
+        return None
+    return val
 
 
 def _build_rid_to_ptid(csv_paths: list[Path]) -> dict[str, str]:

@@ -111,16 +111,34 @@ def test_free_text_is_none_rather_than_zero() -> None:
     assert _parse_numeric("see notes") is None
 
 
-def test_the_numeric_sentinels_are_not_filtered() -> None:
-    """Pinning current behaviour, which differs from the date path.
+@pytest.mark.parametrize("raw", ["-4", "-4.0", "-4.00", "  -4  ", "<-4"])
+def test_adnis_missing_code_is_not_a_measurement(raw: str) -> None:
+    """`-4` is ADNI's missing code, not a value four units below zero.
 
-    `_normalize_date` treats `-4` and `-1` as ADNI missing codes; `_parse_numeric`
-    does not, so a `-4` in a numeric column becomes the value -4.0. That may well
-    be right -- some ADNI numeric columns use -4 only for dates -- but the two
-    functions disagree, and this records which way round it is.
+    Checked against the parsed value rather than the raw text, so every spelling
+    of it is caught. Left as a number it would enter the feature matrix as a real
+    reading and drag the column's mean and standard deviation with it.
     """
-    assert _parse_numeric("-4") == -4.0
+    assert _parse_numeric(raw) is None
+
+
+def test_minus_one_is_still_a_measurement() -> None:
+    """Deliberately not filtered, and the asymmetry with the date path is the point.
+
+    A date column has no legitimate negative value, so `_normalize_date` can
+    discard `-1` for free. A numeric column does: a change score or an asymmetry
+    index of -1 is an ordinary result, and filtering those would lose far more
+    real data than it saved. `ADNI_MISSING_NUMERIC_VALUES` is where to revisit it.
+    """
     assert _parse_numeric("-1") == -1.0
+    assert _parse_numeric("-1.0") == -1.0
+
+
+def test_ordinary_negative_values_survive() -> None:
+    for raw, expected in (("-3.9", -3.9), ("-4.1", -4.1), ("-40", -40.0), ("-0.4", -0.4)):
+        assert _parse_numeric(raw) == pytest.approx(expected), (
+            f"{raw} was filtered; only an exact missing code should be"
+        )
 
 
 # --- table discovery --------------------------------------------------------
