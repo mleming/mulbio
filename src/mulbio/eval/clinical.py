@@ -205,9 +205,8 @@ def ssim(
         win -= 1
     win = max(win, 3)
     pad = win // 2
-    pool = lambda t: F.avg_pool3d(
-        t, kernel_size=win, stride=1, padding=pad, count_include_pad=False
-    )  # noqa: E731
+    def pool(t: torch.Tensor) -> torch.Tensor:
+        return F.avg_pool3d(t, kernel_size=win, stride=1, padding=pad, count_include_pad=False)
 
     mu_x, mu_y = pool(ref), pool(rec)
     sxx = pool(ref * ref) - mu_x * mu_x

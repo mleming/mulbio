@@ -106,9 +106,8 @@ def detail_retention(
     """
     mm_per_voxel = fov_mm / grid
     sigma = max(0.5, feature_mm / (2.0 * mm_per_voxel))
-    band = lambda v: gaussian_blur(v, sigma * 0.5) - gaussian_blur(
-        v, sigma * 2.0
-    )  # noqa: E731
+    def band(v: torch.Tensor) -> torch.Tensor:
+        return gaussian_blur(v, sigma * 0.5) - gaussian_blur(v, sigma * 2.0)
     t_band, r_band = band(target), band(recon)
     denom = t_band.std().item()
     if denom <= 1e-12:

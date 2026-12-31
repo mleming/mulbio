@@ -409,9 +409,8 @@ def stochastic_views(
     # Drawn on CPU and moved, not drawn on the device: a CPU `generator` cannot
     # seed a CUDA tensor, and keeping the draw on CPU keeps a run reproducible
     # across devices rather than only within one.
-    draw = lambda: torch.rand(token_ids.shape, generator=generator).to(
-        token_ids.device
-    )  # noqa: E731
+    def draw() -> torch.Tensor:
+        return torch.rand(token_ids.shape, generator=generator).to(token_ids.device)
 
     if p_ntv3 > 0.0:
         demoted = (draw() < p_ntv3) & cohort.token_mask
