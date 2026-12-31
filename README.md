@@ -19,8 +19,8 @@
 <p align="center">
   <a href="https://mleming.github.io/mulbio/experiments/"><strong>Live results</strong></a> ·
   <a href="https://mleming.github.io/mulbio/api/"><strong>API reference</strong></a> ·
-  <a href="datasets/README.md"><strong>Datasets</strong></a> ·
-  <a href="scripts/README.md"><strong>Scripts</strong></a>
+  <a href="datasets"><strong>Datasets</strong></a> ·
+  <a href="scripts"><strong>Scripts</strong></a>
 </p>
 
 > [!NOTE]
