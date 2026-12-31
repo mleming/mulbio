@@ -65,7 +65,9 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         *sorted(raw_dir.glob("*sample_info*.tsv*")),
         *sorted(raw_dir.glob("*.panel")),
     ]
-    meta_path = next((p for p in candidates if p.is_file() and not p.name.endswith(".tbi")), None)
+    meta_path = next(
+        (p for p in candidates if p.is_file() and not p.name.endswith(".tbi")), None
+    )
     if meta_path is None:
         return {}
 
@@ -75,7 +77,11 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
     else:
         raw_text = meta_path.read_text(encoding="utf-8", errors="ignore")
 
-    lines = [ln for ln in raw_text.splitlines() if ln.strip() and not ln.lstrip().startswith("##")]
+    lines = [
+        ln
+        for ln in raw_text.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("##")
+    ]
     if not lines:
         return {}
 
@@ -89,8 +95,19 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
 
     by_sample: dict[str, dict[str, Any]] = {}
     for row in rows:
-        norm = {str(k).strip().lower(): str(v).strip() for k, v in row.items() if k and v is not None}
-        sid = norm.get("sample") or norm.get("s") or norm.get("sample_id") or norm.get("id") or norm.get("ind") or ""
+        norm = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in row.items()
+            if k and v is not None
+        }
+        sid = (
+            norm.get("sample")
+            or norm.get("s")
+            or norm.get("sample_id")
+            or norm.get("id")
+            or norm.get("ind")
+            or ""
+        )
         if not sid:
             continue
 
@@ -108,7 +125,9 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
                     pass
 
         cov: dict[str, Any] = {}
-        proj = norm.get("project") or norm.get("source") or norm.get("library_type") or ""
+        proj = (
+            norm.get("project") or norm.get("source") or norm.get("library_type") or ""
+        )
         if proj:
             cov["project"] = proj
 
@@ -128,13 +147,20 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
             cov["region"] = REGION_ALIASES.get(reg_key, reg_raw)
             cov["region_raw"] = reg_raw
 
-        sex_raw = (norm.get("sex") or norm.get("gender") or norm.get("sex_karyotype") or "").upper()
+        sex_raw = (
+            norm.get("sex") or norm.get("gender") or norm.get("sex_karyotype") or ""
+        ).upper()
         if sex_raw in ("M", "MALE", "1", "XY"):
             cov["sex"] = "M"
         elif sex_raw in ("F", "FEMALE", "2", "XX"):
             cov["sex"] = "F"
 
-        for key_src, key_dst in (("latitude", "latitude"), ("lat", "latitude"), ("longitude", "longitude"), ("long", "longitude")):
+        for key_src, key_dst in (
+            ("latitude", "latitude"),
+            ("lat", "latitude"),
+            ("longitude", "longitude"),
+            ("long", "longitude"),
+        ):
             if key_src in norm and norm[key_src]:
                 try:
                     cov[key_dst] = round(float(norm[key_src]), 4)
@@ -145,6 +171,7 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         by_sample[normalize_subject_id(sid, DATASET_NAME)] = cov
 
     return by_sample
+
 
 def is_hgdp_sample_id(sid: str, meta_by_sid: dict[str, dict[str, Any]]) -> bool:
     cov = meta_by_sid.get(sid) or {}
@@ -167,10 +194,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     p.add_argument("--subjects", nargs="+", default=None)
-    p.add_argument("--regions", nargs="+", default=None, help="Continental region filter (AFR AMR CSA EAS EUR MID OCE).")
-    p.add_argument("--populations", nargs="+", default=None, help="HGDP population filter (e.g. Yoruba Han).")
-    p.add_argument("--allow-non-hgdp", action="store_true", help="Keep non-HGDP samples in joint HGDP+1KG VCFs.")
-    p.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
+    p.add_argument(
+        "--regions",
+        nargs="+",
+        default=None,
+        help="Continental region filter (AFR AMR CSA EAS EUR MID OCE).",
+    )
+    p.add_argument(
+        "--populations",
+        nargs="+",
+        default=None,
+        help="HGDP population filter (e.g. Yoruba Han).",
+    )
+    p.add_argument(
+        "--allow-non-hgdp",
+        action="store_true",
+        help="Keep non-HGDP samples in joint HGDP+1KG VCFs.",
+    )
+    p.add_argument(
+        "--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL)."
+    )
     p.add_argument("--num-buckets", type=int, default=64)
     p.add_argument("--log-every-rows", type=int, default=1_000_000)
     p.add_argument("--max-variants-per-file", type=int, default=None)
@@ -191,7 +234,9 @@ def main(argv: list[str] | None = None) -> int:
     subjects = list(args.subjects) if args.subjects is not None else None
 
     if (args.regions or args.populations) and meta_by_sid:
-        reg_set = {REGION_ALIASES.get(r.upper(), r.upper()) for r in (args.regions or [])}
+        reg_set = {
+            REGION_ALIASES.get(r.upper(), r.upper()) for r in (args.regions or [])
+        }
         pop_set = {p.lower() for p in (args.populations or [])}
         matched_meta = [
             sid
@@ -199,10 +244,16 @@ def main(argv: list[str] | None = None) -> int:
             if (not reg_set or str(cov.get("region", "")).upper() in reg_set)
             and (not pop_set or str(cov.get("population", "")).lower() in pop_set)
         ]
-        subjects = [s for s in subjects if s in set(matched_meta)] if subjects is not None else sorted(set(matched_meta))
+        subjects = (
+            [s for s in subjects if s in set(matched_meta)]
+            if subjects is not None
+            else sorted(set(matched_meta))
+        )
         print(f"[2_preprocess] Metadata filter matched {len(subjects)} HGDP sample(s).")
 
-    valid_fn = None if args.allow_non_hgdp else (lambda s: is_hgdp_sample_id(s, meta_by_sid))
+    valid_fn = (
+        None if args.allow_non_hgdp else (lambda s: is_hgdp_sample_id(s, meta_by_sid))
+    )
 
     try:
         written = run_genomics_preprocess(

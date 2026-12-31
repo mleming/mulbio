@@ -35,7 +35,11 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
+from mulbio.device import (
+    configure_backend,
+    describe_device,
+    resolve_device,
+)  # noqa: E402
 
 from mulbio.eval.leaderboard import (
     LeaderboardReport,
@@ -57,19 +61,41 @@ def build_cvae_for_modality(
     jepa_dim: int,
 ) -> BaseLatentCVAE:
     if modality == "ehr_tab":
-        vals = sample_payload["values"] if isinstance(sample_payload, dict) else sample_payload
+        vals = (
+            sample_payload["values"]
+            if isinstance(sample_payload, dict)
+            else sample_payload
+        )
         n_feat = int(vals.shape[-1])
         return TabularLatentCVAE(num_features=n_feat, jepa_dim=jepa_dim)
     if modality == "im":
-        vol = sample_payload["volume"] if isinstance(sample_payload, dict) else sample_payload
+        vol = (
+            sample_payload["volume"]
+            if isinstance(sample_payload, dict)
+            else sample_payload
+        )
         s_dims = 3 if vol.ndim == 5 else 2
         return ImagingLatentCVAE(spatial_dims=s_dims, jepa_dim=jepa_dim)
     if modality == "gen":
-        n_win = int(sample_payload["window_coords"].shape[1]) if "window_coords" in sample_payload else 256
-        k_dim = int(sample_payload["student_ntv3_deltas"].shape[-1]) if "student_ntv3_deltas" in sample_payload else 64
-        return GenomicWindowLatentCVAE(num_windows=n_win, ntv3_dim=k_dim, jepa_dim=jepa_dim)
+        n_win = (
+            int(sample_payload["window_coords"].shape[1])
+            if "window_coords" in sample_payload
+            else 256
+        )
+        k_dim = (
+            int(sample_payload["student_ntv3_deltas"].shape[-1])
+            if "student_ntv3_deltas" in sample_payload
+            else 64
+        )
+        return GenomicWindowLatentCVAE(
+            num_windows=n_win, ntv3_dim=k_dim, jepa_dim=jepa_dim
+        )
     if modality == "ehr_txt":
-        emb = sample_payload["chunk_embeddings"] if isinstance(sample_payload, dict) else sample_payload
+        emb = (
+            sample_payload["chunk_embeddings"]
+            if isinstance(sample_payload, dict)
+            else sample_payload
+        )
         return TextEmbeddingLatentCVAE(
             num_chunks=int(emb.shape[1]),
             txt_embed_dim=int(emb.shape[-1]),
@@ -86,7 +112,10 @@ def flatten_modality_for_metrics(modality: str, x_or_recon: Any) -> torch.Tensor
             return v.mean(dim=1) if v.ndim == 3 else v
         if "window_dosage" in x_or_recon:
             return torch.cat(
-                [x_or_recon["window_dosage"].float(), x_or_recon["window_ntv3_delta"].float().mean(dim=-1)],
+                [
+                    x_or_recon["window_dosage"].float(),
+                    x_or_recon["window_ntv3_delta"].float().mean(dim=-1),
+                ],
                 dim=-1,
             )
         if "student_dosages" in x_or_recon:
@@ -98,14 +127,21 @@ def flatten_modality_for_metrics(modality: str, x_or_recon: Any) -> torch.Tensor
         if "chunk_embeddings" in x_or_recon:
             return x_or_recon["chunk_embeddings"].float().mean(dim=1)
     t = x_or_recon.float()
-    return t.mean(dim=1) if (modality == "ehr_txt" and t.ndim == 3) else t.flatten(start_dim=1)
+    return (
+        t.mean(dim=1)
+        if (modality == "ehr_txt" and t.ndim == 3)
+        else t.flatten(start_dim=1)
+    )
 
 
 def move_payload_to_device(payload: Any, device: torch.device) -> Any:
     if isinstance(payload, torch.Tensor):
         return payload.to(device, non_blocking=True)
     if isinstance(payload, dict):
-        return {k: (v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v) for k, v in payload.items()}
+        return {
+            k: (v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v)
+            for k, v in payload.items()
+        }
     return payload
 
 
@@ -115,7 +151,13 @@ def extract_visit_pairs_and_latents(
     dataloader: Any,
     modality: str,
     device: torch.device,
-) -> tuple[list[tuple[Any, torch.Tensor]], torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[
+    list[tuple[Any, torch.Tensor]],
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
     """
     Run frozen JEPA over `dataloader` to collect:
       - `(raw_payload, z_pooled)` batches for Stage-2 CVAE training/evaluation
@@ -137,14 +179,18 @@ def extract_visit_pairs_and_latents(
             # Handle both subject-mode longitudinal timelines and flat modality batches
             if isinstance(batch, dict) and "events_by_subject" in batch:
                 for subj_events in batch["events_by_subject"]:
-                    mod_evs = [ev for ev in subj_events if ev.get("modality") == modality]
+                    mod_evs = [
+                        ev for ev in subj_events if ev.get("modality") == modality
+                    ]
                     if not mod_evs:
                         continue
                     ev_latents: list[torch.Tensor] = []
                     ev_days: list[float] = []
                     for ev in mod_evs:
                         p_dev = move_payload_to_device(ev["payload"], device)
-                        out = forward_fn(jepa_model, modality, p_dev, device, mask_ratio=0.0)
+                        out = forward_fn(
+                            jepa_model, modality, p_dev, device, mask_ratio=0.0
+                        )
                         z_ev = out.pooled_embedding.detach()
                         ev_latents.append(z_ev)
                         ev_days.append(float(ev.get("days_from_t0", 0.0)))
@@ -161,7 +207,9 @@ def extract_visit_pairs_and_latents(
                         z_true_list.append(zt)
                         dt_list.append(dt_t)
             else:
-                raw_p = batch.get("payload", batch) if isinstance(batch, dict) else batch
+                raw_p = (
+                    batch.get("payload", batch) if isinstance(batch, dict) else batch
+                )
                 p_dev = move_payload_to_device(raw_p, device)
                 out = forward_fn(jepa_model, modality, p_dev, device, mask_ratio=0.0)
                 payload_latent_batches.append((p_dev, out.pooled_embedding.detach()))
@@ -179,12 +227,28 @@ def extract_visit_pairs_and_latents(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run MulBio Dual-Task Leaderboard Evaluation.")
-    parser.add_argument("--config", type=Path, required=True, help="Path to experiment JSON config.")
-    parser.add_argument("--checkpoint", type=Path, default=None, help="Optional trained JEPA .pt checkpoint.")
-    parser.add_argument("--cvae-epochs", type=int, default=15, help="Epochs to fit post-hoc Stage-2 CVAE.")
+    parser = argparse.ArgumentParser(
+        description="Run MulBio Dual-Task Leaderboard Evaluation."
+    )
+    parser.add_argument(
+        "--config", type=Path, required=True, help="Path to experiment JSON config."
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Optional trained JEPA .pt checkpoint.",
+    )
+    parser.add_argument(
+        "--cvae-epochs",
+        type=int,
+        default=15,
+        help="Epochs to fit post-hoc Stage-2 CVAE.",
+    )
     parser.add_argument("--cvae-lr", type=float, default=1e-3)
-    parser.add_argument("--out-json", type=Path, default=Path("logs/leaderboard_latest.json"))
+    parser.add_argument(
+        "--out-json", type=Path, default=Path("logs/leaderboard_latest.json")
+    )
     return parser
 
 
@@ -203,7 +267,9 @@ def main() -> int:
     jepa_model = trainer.build_model(cfg).to(device)
     if args.checkpoint is not None and args.checkpoint.is_file():
         ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
-        state_dict = ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+        state_dict = (
+            ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+        )
         jepa_model.load_state_dict(state_dict, strict=False)
         print(f"[LEADERBOARD] Loaded frozen JEPA weights from {args.checkpoint}")
 
@@ -235,15 +301,21 @@ def main() -> int:
         reports.append(long_report)
         print("\n" + long_report.format_markdown_table())
     else:
-        print(f"\n[LEADERBOARD] Skipping Task 2 longitudinal pairs for static/single-visit `{modality}` cohort.")
+        print(
+            f"\n[LEADERBOARD] Skipping Task 2 longitudinal pairs for static/single-visit `{modality}` cohort."
+        )
 
     # --- Task 1: Stage-2 CVAE Training & Synthetic Data Evaluation ---
     if train_batches and eval_batches:
         sample_p, _ = train_batches[0]
-        cvae = build_cvae_for_modality(modality, sample_p, jepa_dim=embed_dim).to(device)
+        cvae = build_cvae_for_modality(modality, sample_p, jepa_dim=embed_dim).to(
+            device
+        )
         opt = torch.optim.AdamW(cvae.parameters(), lr=args.cvae_lr, weight_decay=1e-4)
 
-        print(f"\n[CVAE] Fitting post-hoc `{modality}` CVAE on frozen JEPA latents ({args.cvae_epochs} epochs)...")
+        print(
+            f"\n[CVAE] Fitting post-hoc `{modality}` CVAE on frozen JEPA latents ({args.cvae_epochs} epochs)..."
+        )
         cvae.train()
         for ep in range(1, args.cvae_epochs + 1):
             ep_loss = 0.0
@@ -254,13 +326,22 @@ def main() -> int:
                 opt.step()
                 ep_loss += float(out.loss.item())
             if ep == 1 or ep % 5 == 0 or ep == args.cvae_epochs:
-                print(f"  [CVAE Epoch {ep:02d}/{args.cvae_epochs:02d}] elbo_loss={ep_loss / len(train_batches):.4f}")
+                print(
+                    f"  [CVAE Epoch {ep:02d}/{args.cvae_epochs:02d}] elbo_loss={ep_loss / len(train_batches):.4f}"
+                )
 
         cvae.eval()
-        real_tr_feats = torch.cat([flatten_modality_for_metrics(modality, p) for p, _ in train_batches], dim=0)
-        real_ev_feats = torch.cat([flatten_modality_for_metrics(modality, p) for p, _ in eval_batches], dim=0)
+        real_tr_feats = torch.cat(
+            [flatten_modality_for_metrics(modality, p) for p, _ in train_batches], dim=0
+        )
+        real_ev_feats = torch.cat(
+            [flatten_modality_for_metrics(modality, p) for p, _ in eval_batches], dim=0
+        )
         syn_ev_feats = torch.cat(
-            [flatten_modality_for_metrics(modality, cvae.sample(z_lat)) for _, z_lat in eval_batches],
+            [
+                flatten_modality_for_metrics(modality, cvae.sample(z_lat))
+                for _, z_lat in eval_batches
+            ],
             dim=0,
         )
 

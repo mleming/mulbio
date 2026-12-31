@@ -80,7 +80,9 @@ def _candidate_split_paths(raw_dir: Path) -> list[Path]:
     return [d / n for d in (raw_dir / "mimic_cxr_jpg", raw_dir) for n in names]
 
 
-def find_official_split_file(dataset: str, raw_dir: Path | str | None = None) -> Path | None:
+def find_official_split_file(
+    dataset: str, raw_dir: Path | str | None = None
+) -> Path | None:
     """Locate the published split file for `dataset`, or None if it is not on disk."""
     if not has_official_split(dataset):
         return None
@@ -162,7 +164,11 @@ def load_official_assignment(
             f"Cohort {dataset!r} publishes no official split; known cohorts: "
             f"{sorted(OFFICIAL_SPLIT_SOURCES)}."
         )
-    path = Path(split_path) if split_path is not None else find_official_split_file(dataset, raw_dir)
+    path = (
+        Path(split_path)
+        if split_path is not None
+        else find_official_split_file(dataset, raw_dir)
+    )
     if path is None:
         root = Path(raw_dir) if raw_dir is not None else _default_raw_dir(dataset)
         raise OfficialSplitUnavailable(

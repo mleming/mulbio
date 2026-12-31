@@ -45,12 +45,35 @@ DATASET_NAME = "adni"
 EHR_MODALITY = "ehr_tab"
 
 ADNI_SID_EXACT_RE = re.compile(r"^\d{3}_S_\d{4}$")
-DATE_COL_CANDIDATES = ("EXAMDATE", "VISDATE", "USERDATE", "USERDATE2", "RUNDATE", "SCANDATE", "COLPROT_DATE")
+DATE_COL_CANDIDATES = (
+    "EXAMDATE",
+    "VISDATE",
+    "USERDATE",
+    "USERDATE2",
+    "RUNDATE",
+    "SCANDATE",
+    "COLPROT_DATE",
+)
 ID_COL_CANDIDATES = ("PTID", "SUBJECT_ID", "USUBJID", "RID")
 DROP_COLS_EXACT = {
-    "PHASE", "PTID", "RID", "VISCODE", "VISCODE2", "EXAMDATE", "VISDATE",
-    "USERDATE", "USERDATE2", "ORIGPROT", "COLPROT", "SITEID", "FLDSTRENG",
-    "FSVERSION", "IMAGEUID", "LONIUID", "RUNDATE", "UPDATE_STAMP",
+    "PHASE",
+    "PTID",
+    "RID",
+    "VISCODE",
+    "VISCODE2",
+    "EXAMDATE",
+    "VISDATE",
+    "USERDATE",
+    "USERDATE2",
+    "ORIGPROT",
+    "COLPROT",
+    "SITEID",
+    "FLDSTRENG",
+    "FSVERSION",
+    "IMAGEUID",
+    "LONIUID",
+    "RUNDATE",
+    "UPDATE_STAMP",
 }
 SKIP_TABLE_PREFIXES = (
     "ADNIMERGE2_DATADIC",
@@ -70,7 +93,16 @@ SKIP_TABLE_PREFIXES = (
     "ADNIMERGE2_AMYQC",
     "ADNIMERGE2_AV45QC",
 )
-DX_MAP = {"CN": 0.0, "NL": 0.0, "SMC": 0.5, "MCI": 1.0, "EMCI": 1.0, "LMCI": 1.5, "AD": 2.0, "DEMENTIA": 2.0}
+DX_MAP = {
+    "CN": 0.0,
+    "NL": 0.0,
+    "SMC": 0.5,
+    "MCI": 1.0,
+    "EMCI": 1.0,
+    "LMCI": 1.5,
+    "AD": 2.0,
+    "DEMENTIA": 2.0,
+}
 
 
 def discover_adnimerge_csvs(tabular_dir: Path) -> list[Path]:
@@ -165,7 +197,9 @@ def run_adni_ehr_tab_preprocess(
     if not csv_paths:
         return 0
 
-    allowed = {normalize_subject_id(s, DATASET_NAME) for s in subjects} if subjects else None
+    allowed = (
+        {normalize_subject_id(s, DATASET_NAME) for s in subjects} if subjects else None
+    )
     limit = resolve_subject_limit(max_subjects)
     rid_to_ptid = _build_rid_to_ptid(csv_paths)
 
@@ -201,7 +235,14 @@ def run_adni_ehr_tab_preprocess(
                     if allowed is not None and sid not in allowed:
                         continue
 
-                    dt_iso = next((d for c in date_cols if (d := _normalize_date(row.get(c, "")))), "1900-01-01")
+                    dt_iso = next(
+                        (
+                            d
+                            for c in date_cols
+                            if (d := _normalize_date(row.get(c, "")))
+                        ),
+                        "1900-01-01",
+                    )
                     feat_key = (row.get(key_col) or "").strip()
                     val = _parse_numeric(row.get(val_col, ""))
                     if not feat_key or val is None:
@@ -211,7 +252,8 @@ def run_adni_ehr_tab_preprocess(
                     records.setdefault(sid, {}).setdefault(dt_iso, {})[fname] = val
             else:
                 num_cols = [
-                    c for c in fields
+                    c
+                    for c in fields
                     if c not in DROP_COLS_EXACT and c not in date_cols and c != id_col
                 ]
                 for row in reader:
@@ -226,7 +268,14 @@ def run_adni_ehr_tab_preprocess(
                     if allowed is not None and sid not in allowed:
                         continue
 
-                    dt_iso = next((d for c in date_cols if (d := _normalize_date(row.get(c, "")))), "1900-01-01")
+                    dt_iso = next(
+                        (
+                            d
+                            for c in date_cols
+                            if (d := _normalize_date(row.get(c, "")))
+                        ),
+                        "1900-01-01",
+                    )
                     visit_bucket = records.setdefault(sid, {}).setdefault(dt_iso, {})
                     for c in num_cols:
                         val = _parse_numeric(row.get(c, ""))
@@ -264,7 +313,9 @@ def run_adni_ehr_tab_preprocess(
 
     written = 0
     for sid in all_sids:
-        out_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, cast(ModalityName, EHR_MODALITY))
+        out_dir = get_subject_dir(
+            DATASET_NAME, "2_preprocessed", sid, cast(ModalityName, EHR_MODALITY)
+        )
         npz_path = out_dir / "visits.npz"
         if not overwrite and npz_path.is_file():
             continue
@@ -286,12 +337,22 @@ def run_adni_ehr_tab_preprocess(
         t0_iso: str | None = None
         if real_dates:
             earliest_iso = real_dates[0]
-            existing_tl = read_subject_timeline(DATASET_NAME, "2_preprocessed", sid) or {}
+            existing_tl = (
+                read_subject_timeline(DATASET_NAME, "2_preprocessed", sid) or {}
+            )
             old_t0 = existing_tl.get("t0_iso")
             old_src = str(existing_tl.get("t0_source") or "")
-            if isinstance(old_t0, str) and old_t0 and old_src != "static_germline_cohort":
-                best_t0 = min((earliest_iso, old_t0), key=lambda s: parse_iso_timestamp(s))
-                t0_iso = rebase_subject_t0_if_earlier(DATASET_NAME, "2_preprocessed", sid, best_t0)
+            if (
+                isinstance(old_t0, str)
+                and old_t0
+                and old_src != "static_germline_cohort"
+            ):
+                best_t0 = min(
+                    (earliest_iso, old_t0), key=lambda s: parse_iso_timestamp(s)
+                )
+                t0_iso = rebase_subject_t0_if_earlier(
+                    DATASET_NAME, "2_preprocessed", sid, best_t0
+                )
             else:
                 t0_iso = earliest_iso
             t0_iso = upsert_subject_timeline(
@@ -341,12 +402,16 @@ def run_adni_ehr_tab_tensorize(
     sids_with_visits = sorted(
         d.name
         for d in tier2_root.iterdir()
-        if d.is_dir() and not d.name.startswith(".") and (d / "ehr_tab" / "visits.npz").is_file()
+        if d.is_dir()
+        and not d.name.startswith(".")
+        and (d / "ehr_tab" / "visits.npz").is_file()
     )
     if not sids_with_visits:
         return 0
 
-    allowed = {normalize_subject_id(s, DATASET_NAME) for s in subjects} if subjects else None
+    allowed = (
+        {normalize_subject_id(s, DATASET_NAME) for s in subjects} if subjects else None
+    )
     filtered_sids = [s for s in sids_with_visits if (allowed is None or s in allowed)]
     limit = resolve_subject_limit(max_subjects)
     target_sids = filtered_sids[:limit] if limit is not None else filtered_sids
@@ -394,7 +459,11 @@ def run_adni_ehr_tab_tensorize(
 
     feature_names: list[str] = []
     if feat_schema_path.is_file():
-        feature_names = list(json.loads(feat_schema_path.read_text(encoding="utf-8")).get("feature_names", []))
+        feature_names = list(
+            json.loads(feat_schema_path.read_text(encoding="utf-8")).get(
+                "feature_names", []
+            )
+        )
 
     tier3_root.mkdir(parents=True, exist_ok=True)
     stats_path = tier3_root / "ehr_tab_train_stats.pt"
@@ -413,7 +482,9 @@ def run_adni_ehr_tab_tensorize(
     written = 0
     for sid in target_sids:
         npz_p = tier2_root / sid / "ehr_tab" / "visits.npz"
-        out_dir = get_subject_dir(DATASET_NAME, "3_tensor", sid, cast(ModalityName, EHR_MODALITY))
+        out_dir = get_subject_dir(
+            DATASET_NAME, "3_tensor", sid, cast(ModalityName, EHR_MODALITY)
+        )
         pt_path = out_dir / "visits.pt"
         if not overwrite and pt_path.is_file():
             continue
@@ -425,13 +496,26 @@ def run_adni_ehr_tab_tensorize(
             t0_arr = data["t0_iso"].tolist() if "t0_iso" in data else [""]
 
         tl = read_subject_timeline(DATASET_NAME, "2_preprocessed", sid) or {}
-        t0_iso = str(tl.get("t0_iso") or (t0_arr[0] if t0_arr else "") or (dates_iso[0] if dates_iso else ""))
+        t0_iso = str(
+            tl.get("t0_iso")
+            or (t0_arr[0] if t0_arr else "")
+            or (dates_iso[0] if dates_iso else "")
+        )
 
-        z_vals = np.where(mask > 0, (vals - mean.astype(np.float32)) / std.astype(np.float32), 0.0)
+        z_vals = np.where(
+            mask > 0, (vals - mean.astype(np.float32)) / std.astype(np.float32), 0.0
+        )
         z_vals = np.clip(z_vals, -10.0, 10.0).astype(np.float32)
 
         days = np.array(
-            [0.0 if d.startswith("1900-01-01") or not t0_iso else compute_days_from_t0(d, t0_iso) for d in dates_iso],
+            [
+                (
+                    0.0
+                    if d.startswith("1900-01-01") or not t0_iso
+                    else compute_days_from_t0(d, t0_iso)
+                )
+                for d in dates_iso
+            ],
             dtype=np.float32,
         )
 
@@ -443,7 +527,9 @@ def run_adni_ehr_tab_tensorize(
             "feature_names": feature_names,
         }
         save_tensor_atomic(payload, pt_path, min_free_gb=min_free_gb)
-        sync_tier3_timeline(DATASET_NAME, sid, EHR_MODALITY, fallback_t0_iso=t0_iso or None)
+        sync_tier3_timeline(
+            DATASET_NAME, sid, EHR_MODALITY, fallback_t0_iso=t0_iso or None
+        )
         written += 1
 
     print(

@@ -114,6 +114,7 @@ HEAD_LABELS = {
 # Provenance
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class Provenance:
     """Where the numbers on this page came from."""
@@ -165,7 +166,11 @@ def _shown(path: Path) -> str:
 def _git(*args: str) -> str:
     try:
         out = subprocess.run(
-            ["git", *args], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False
+            ["git", *args],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
         )
         return out.stdout.strip()
     except OSError:
@@ -199,6 +204,7 @@ def build_provenance(source: str, seed: int, device: str) -> Provenance:
         torch_version=torch_version,
         mulbio_version=mulbio_version,
     )
+
 
 def probe_tier3_cohorts() -> dict[str, int]:
     """Count Tier-3 subject directories per cohort under `datasets/<cohort>/3_tensor/`."""
@@ -241,7 +247,12 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
         head: list[dict[str, Any]] = []
         for mod, entry in sorted(metrics["per_modality"].items()):
             if entry.get("available") and entry.get("r2_vs_ema_target") is not None:
-                head.append({"label": f"{mod} R2 vs EMA target", "value": entry["r2_vs_ema_target"]})
+                head.append(
+                    {
+                        "label": f"{mod} R2 vs EMA target",
+                        "value": entry["r2_vs_ema_target"],
+                    }
+                )
         scored = [e for e in metrics["per_modality"].values() if e.get("available")]
         head.append({"label": "trunks scored on real data", "value": len(scored)})
         return head[:4]
@@ -252,12 +263,19 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
         ]
         rollout = metrics.get("rollout", {})
         if rollout.get("available"):
-            head.append({
-                "label": "identity at dt=0",
-                "value": rollout["identity_at_zero"].get("value"),
-            })
+            head.append(
+                {
+                    "label": "identity at dt=0",
+                    "value": rollout["identity_at_zero"].get("value"),
+                }
+            )
         if metrics["checkpoint"].get("final_loss") is not None:
-            head.append({"label": "stage-2 final loss", "value": metrics["checkpoint"]["final_loss"]})
+            head.append(
+                {
+                    "label": "stage-2 final loss",
+                    "value": metrics["checkpoint"]["final_loss"],
+                }
+            )
         return head[:4]
     if metrics.get("source") == "tier3_real" and stage_id == "stage3_decoders":
         recon = metrics.get("reconstruction", {})
@@ -279,27 +297,41 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
         ]
         if scored:
             best = max(scored.items(), key=lambda kv: kv[1]["r2"])
-            head.append({"label": f"best readout R2 ({best[0]})", "value": best[1]["r2"]})
-        head.append({"label": "unavailable", "value": len(metrics.get("unavailable", {}))})
+            head.append(
+                {"label": f"best readout R2 ({best[0]})", "value": best[1]["r2"]}
+            )
+        head.append(
+            {"label": "unavailable", "value": len(metrics.get("unavailable", {}))}
+        )
         return head
     if stage_id == "stage5_benchmarks":
         by_name = {b["name"]: b for b in metrics["benchmarks"]}
         picks = ("sex_auroc", "site_accuracy", "brain_age_mae")
         return [
-            {"label": by_name[k]["name"].replace("_", " "), "value": by_name[k]["value"]}
-            for k in picks if k in by_name and by_name[k]["value"] is not None
+            {
+                "label": by_name[k]["name"].replace("_", " "),
+                "value": by_name[k]["value"],
+            }
+            for k in picks
+            if k in by_name and by_name[k]["value"] is not None
         ]
     if stage_id == "stage1_jepa":
         return [
             {"label": "im final loss", "value": metrics["final_loss"]["im"]},
             {"label": "gen final loss", "value": metrics["final_loss"]["gen"]},
-            {"label": "R² vs EMA target", "value": metrics["latent_prediction"]["r2_vs_ema_target"]},
+            {
+                "label": "R² vs EMA target",
+                "value": metrics["latent_prediction"]["r2_vs_ema_target"],
+            },
         ]
     if stage_id == "stage2_fusion":
         return [
             {"label": "fusion loss", "value": metrics["fusion_loss"]},
             {"label": "modalities", "value": len(metrics["modalities"])},
-            {"label": "D_M at Δt=0", "value": metrics["rollout"]["mahalanobis_distance"][0]},
+            {
+                "label": "D_M at Δt=0",
+                "value": metrics["rollout"]["mahalanobis_distance"][0],
+            },
         ]
     if stage_id == "stage3_decoders":
         return [
@@ -307,10 +339,15 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
             {"label": "age+0 voxel MSE", "value": metrics["age_identity"]["voxel_mse"]},
             {"label": "recon MSE", "value": metrics["reconstruction_mse"]},
         ]
-    best_var = max(metrics["crossmodal_r2"]["fused"].items(), key=lambda kv: kv[1]["r2"])
+    best_var = max(
+        metrics["crossmodal_r2"]["fused"].items(), key=lambda kv: kv[1]["r2"]
+    )
     return [
         {"label": "C-index", "value": metrics["survival"]["c_index"]},
-        {"label": "SSIM (median)", "value": metrics["image_reconstruction"]["ssim_median"]},
+        {
+            "label": "SSIM (median)",
+            "value": metrics["image_reconstruction"]["ssim_median"],
+        },
         {"label": f"best readout R² ({best_var[0]})", "value": best_var[1]["r2"]},
         {"label": "held-out subjects", "value": metrics["split"]["n_test"]},
     ]
@@ -320,7 +357,9 @@ def write_stage(out_root: Path, stage_id: str, built: dict[str, Any]) -> dict[st
     stage_dir = out_root / "stages" / stage_id
     stage_dir.mkdir(parents=True, exist_ok=True)
     metrics = built["metrics"]
-    (stage_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    (stage_dir / "metrics.json").write_text(
+        json.dumps(metrics, indent=2) + "\n", encoding="utf-8"
+    )
     title, summary = STAGE_META[stage_id]
     return {
         "id": stage_id,
@@ -336,6 +375,7 @@ def write_stage(out_root: Path, stage_id: str, built: dict[str, Any]) -> dict[st
 # ---------------------------------------------------------------------------
 # Cohort composition
 # ---------------------------------------------------------------------------
+
 
 def _tabular_inventory() -> dict[str, Any]:
     """
@@ -383,11 +423,21 @@ def _tabular_inventory() -> dict[str, Any]:
                 continue
             groups[target.id] = {"count": len(names), "examples": names[:8]}
 
-        spec_path = REPO_ROOT / "datasets" / cohort / "2_preprocessed" / "ehr_tab_feature_spec.json"
+        spec_path = (
+            REPO_ROOT
+            / "datasets"
+            / cohort
+            / "2_preprocessed"
+            / "ehr_tab_feature_spec.json"
+        )
         resolved = None
         if spec_path.is_file():
             try:
-                resolved = int(json.loads(spec_path.read_text(encoding="utf-8")).get("num_features", 0))
+                resolved = int(
+                    json.loads(spec_path.read_text(encoding="utf-8")).get(
+                        "num_features", 0
+                    )
+                )
             except (OSError, json.JSONDecodeError, TypeError, ValueError):
                 resolved = None
 
@@ -418,7 +468,9 @@ def build_split_provenance(cohorts: dict[str, int], seed: int) -> dict[str, Any]
             "comparable": False,
             "note": "",
         }
-        split_file = REPO_ROOT / "datasets" / cohort / "3_tensor" / f"splits_seed{seed}.json"
+        split_file = (
+            REPO_ROOT / "datasets" / cohort / "3_tensor" / f"splits_seed{seed}.json"
+        )
         if not split_file.is_file():
             entry["note"] = "no split file yet; written on the first training run"
         else:
@@ -445,7 +497,9 @@ def build_split_provenance(cohorts: dict[str, int], seed: int) -> dict[str, Any]
                         "results are NOT comparable to published baselines"
                     )
                 else:
-                    entry["note"] = "cohort publishes no split; a local split is the only option"
+                    entry["note"] = (
+                        "cohort publishes no split; a local split is the only option"
+                    )
         per_cohort[cohort] = entry
 
     comparable = sorted(c for c, e in per_cohort.items() if e["comparable"])
@@ -480,7 +534,9 @@ def _compare_rows(stages: list[dict[str, Any]], out_root: Path) -> list[dict[str
         if stage.get("id") != "stage5_benchmarks":
             continue
         try:
-            metrics = json.loads((out_root / stage["metrics_path"]).read_text(encoding="utf-8"))
+            metrics = json.loads(
+                (out_root / stage["metrics_path"]).read_text(encoding="utf-8")
+            )
         except (OSError, json.JSONDecodeError, KeyError):
             return []
         return [
@@ -540,12 +596,19 @@ def update_models_index(
         "provenance": manifest.get("provenance", {}),
         "n_stages": len(stages),
         "headline": next(
-            (s.get("headline", []) for s in stages if s.get("id") == "stage5_benchmarks"), []
+            (
+                s.get("headline", [])
+                for s in stages
+                if s.get("id") == "stage5_benchmarks"
+            ),
+            [],
         ),
         "benchmarks": _compare_rows(stages, model_root),
     }
 
-    models = [m for m in index["models"] if isinstance(m, dict) and m.get("id") != model_id]
+    models = [
+        m for m in index["models"] if isinstance(m, dict) and m.get("id") != model_id
+    ]
     models.append(entry)
     models.sort(key=lambda m: str(m.get("label") or m.get("id") or ""))
     index["models"] = models
@@ -566,7 +629,11 @@ def read_models_index(data_root: Path) -> dict[str, Any] | None:
         index = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return None
-    return index if isinstance(index, dict) and isinstance(index.get("models"), list) else None
+    return (
+        index
+        if isinstance(index, dict) and isinstance(index.get("models"), list)
+        else None
+    )
 
 
 def validate_manifest(out_root: Path) -> list[str]:
@@ -599,7 +666,9 @@ def validate_manifest(out_root: Path) -> list[str]:
             for suffix in fig.get("formats") or [base.suffix.lstrip(".")]:
                 sibling = base.with_suffix(f".{suffix}")
                 if not (out_root / sibling).is_file():
-                    problems.append(f"stage '{sid}' references missing asset: {sibling}")
+                    problems.append(
+                        f"stage '{sid}' references missing asset: {sibling}"
+                    )
     return problems
 
 
@@ -624,7 +693,11 @@ def main(argv: list[str] | None = None) -> int:
             "and has no way to produce a number of its own."
         ),
     )
-    parser.add_argument("--validate-only", action="store_true", help="Check an existing manifest and exit.")
+    parser.add_argument(
+        "--validate-only",
+        action="store_true",
+        help="Check an existing manifest and exit.",
+    )
     parser.add_argument(
         "--model-id",
         help=(
@@ -648,7 +721,9 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON file setting any of the arguments above. Explicit flags win over it.",
     )
     try:
-        argv = apply_stage_config(parser, list(sys.argv[1:] if argv is None else argv), stage="4/5")
+        argv = apply_stage_config(
+            parser, list(sys.argv[1:] if argv is None else argv), stage="4/5"
+        )
     except StageConfigError as exc:
         raise SystemExit(str(exc)) from None
     args = parser.parse_args(argv)
@@ -682,7 +757,8 @@ def main(argv: list[str] | None = None) -> int:
         registered = [str(m.get("id")) for m in (existing or {}).get("models", [])]
         if registered:
             listed = "\n".join(
-                f"    python3 scripts/build_pages_assets.py --model-id {mid}" for mid in registered
+                f"    python3 scripts/build_pages_assets.py --model-id {mid}"
+                for mid in registered
             )
             print(
                 f"[ERROR] {_shown(data_root / MODELS_INDEX_NAME)} registers "
@@ -723,11 +799,14 @@ def main(argv: list[str] | None = None) -> int:
             # identical to one that is up to date, so say which commit each came from.
             by_commit: dict[str, list[str]] = {}
             for entry in index.get("models", []):
-                commit = str((entry.get("provenance") or {}).get("git_commit") or "unknown")
+                commit = str(
+                    (entry.get("provenance") or {}).get("git_commit") or "unknown"
+                )
                 by_commit.setdefault(commit, []).append(str(entry.get("id")))
             if len(by_commit) > 1:
                 detail = "; ".join(
-                    f"{commit}: {', '.join(sorted(ids))}" for commit, ids in sorted(by_commit.items())
+                    f"{commit}: {', '.join(sorted(ids))}"
+                    for commit, ids in sorted(by_commit.items())
                 )
                 print(
                     f"[NOTE] models were built from {len(by_commit)} different commits "
@@ -736,7 +815,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
         for p in problems:
             print(f"[INVALID] {p}", file=sys.stderr)
-        print("[VALID] manifest and assets agree." if not problems else f"[INVALID] {len(problems)} problem(s).")
+        print(
+            "[VALID] manifest and assets agree."
+            if not problems
+            else f"[INVALID] {len(problems)} problem(s)."
+        )
         return 1 if problems else 0
 
     if args.results is None:
@@ -754,8 +837,10 @@ def main(argv: list[str] | None = None) -> int:
         results_dir = REPO_ROOT / results_dir
     index_path = results_dir / "index.json"
     if not index_path.is_file():
-        print(f"[ERROR] no index.json in {_shown(results_dir)}; that is not a stage-4 results folder.",
-              file=sys.stderr)
+        print(
+            f"[ERROR] no index.json in {_shown(results_dir)}; that is not a stage-4 results folder.",
+            file=sys.stderr,
+        )
         return 2
     try:
         results_index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -780,13 +865,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     prov = build_provenance("tier3_real", int(results_index.get("seed", 0) or 0), "n/a")
-    prov.tier3_cohorts = sorted((results_index.get("provenance") or {}).get("cohorts") or {})
+    prov.tier3_cohorts = sorted(
+        (results_index.get("provenance") or {}).get("cohorts") or {}
+    )
     for key in ("git_commit", "git_branch", "generated_at"):
         if results_index.get(key):
             setattr(prov, key, results_index[key])
 
-    print(f"[BUILD] out={_shown(out_root)} results={_shown(results_dir)} "
-          f"model={results_index.get('model_id')}")
+    print(
+        f"[BUILD] out={_shown(out_root)} results={_shown(results_dir)} "
+        f"model={results_index.get('model_id')}"
+    )
 
     batteries: dict[str, str] = dict(results_index.get("batteries") or {})
     if not batteries:
@@ -797,11 +886,17 @@ def main(argv: list[str] | None = None) -> int:
     for battery_id, filename in batteries.items():
         metrics_path = results_dir / filename
         if not metrics_path.is_file():
-            print(f"[ERROR] {_shown(index_path)} lists {filename!r}, which is not in the folder.",
-                  file=sys.stderr)
+            print(
+                f"[ERROR] {_shown(index_path)} lists {filename!r}, which is not in the folder.",
+                file=sys.stderr,
+            )
             return 2
         metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-        stages.append(write_stage(out_root, battery_id, {"metrics": metrics, "figures": [], "charts": []}))
+        stages.append(
+            write_stage(
+                out_root, battery_id, {"metrics": metrics, "figures": [], "charts": []}
+            )
+        )
 
     composition = {
         "source": "tier3_real",
@@ -821,17 +916,26 @@ def main(argv: list[str] | None = None) -> int:
         },
     }
     out_root.mkdir(parents=True, exist_ok=True)
-    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (out_root / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
     print(f"[BUILD] Wrote {_shown(out_root / 'manifest.json')}")
 
     if model_id:
         index_path = update_models_index(
-            data_root, model_id, args.model_label or model_id,
-            manifest, stages, out_root, make_default=args.make_default,
+            data_root,
+            model_id,
+            args.model_label or model_id,
+            manifest,
+            stages,
+            out_root,
+            make_default=args.make_default,
         )
         index = read_models_index(data_root) or {}
         names = ", ".join(str(m.get("id")) for m in index.get("models", []))
-        print(f"[BUILD] Registered '{model_id}' in {_shown(index_path)} (models: {names})")
+        print(
+            f"[BUILD] Registered '{model_id}' in {_shown(index_path)} (models: {names})"
+        )
 
     problems = validate_manifest(out_root)
     for p in problems:

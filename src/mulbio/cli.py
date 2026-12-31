@@ -1,4 +1,5 @@
 """Command-line interface for listing, downloading, and running MulBio models."""
+
 from __future__ import annotations
 
 import argparse
@@ -19,9 +20,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("list", help="List available MulBio JEPA models and training datasets.")
+    sub.add_parser(
+        "list", help="List available MulBio JEPA models and training datasets."
+    )
 
-    dl = sub.add_parser("download", help="Download a pretrained MulBio checkpoint from Hugging Face.")
+    dl = sub.add_parser(
+        "download", help="Download a pretrained MulBio checkpoint from Hugging Face."
+    )
     dl.add_argument(
         "--model",
         type=str,
@@ -91,9 +96,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
 
     if args.command == "list":
-        encoders = {k: v for k, v in MODEL_REGISTRY.items() if not v.modality.endswith("_decoder")}
-        decoders = {k: v for k, v in MODEL_REGISTRY.items() if v.modality.endswith("_decoder")}
-        for title, group in (("Encoders & heads", encoders), ("Conditioned decoders", decoders)):
+        encoders = {
+            k: v
+            for k, v in MODEL_REGISTRY.items()
+            if not v.modality.endswith("_decoder")
+        }
+        decoders = {
+            k: v for k, v in MODEL_REGISTRY.items() if v.modality.endswith("_decoder")
+        }
+        for title, group in (
+            ("Encoders & heads", encoders),
+            ("Conditioned decoders", decoders),
+        ):
             print(f"\n{title}:")
             for reg_id, spec in group.items():
                 cohorts = ", ".join(spec.training_datasets) or "—"

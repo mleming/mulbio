@@ -55,7 +55,9 @@ def ensure_local_space(target_dir: Path, min_free_gb: float) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb < min_free_gb:
-        raise RuntimeError(f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required.")
+        raise RuntimeError(
+            f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required."
+        )
 
 
 def _safe_float(raw: str | None, default: float = -1.0) -> float:
@@ -71,7 +73,9 @@ def _safe_float(raw: str | None, default: float = -1.0) -> float:
         return default
 
 
-def load_phenotypic_lookup(raw_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+def load_phenotypic_lookup(
+    raw_dir: Path,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """
     Parse `Phenotypic_V1_0b_preprocessed1.csv` (or any ABIDE phenotypic CSV in `1_raw`),
     returning `(by_subject_id, sub_id_to_file_id)`.
@@ -79,7 +83,10 @@ def load_phenotypic_lookup(raw_dir: Path) -> tuple[dict[str, dict[str, Any]], di
     by_sid: dict[str, dict[str, Any]] = {}
     sub_to_fid: dict[str, str] = {}
 
-    csv_candidates = [raw_dir / "Phenotypic_V1_0b_preprocessed1.csv", *sorted(raw_dir.rglob("*Phenotypic*.csv"))]
+    csv_candidates = [
+        raw_dir / "Phenotypic_V1_0b_preprocessed1.csv",
+        *sorted(raw_dir.rglob("*Phenotypic*.csv")),
+    ]
     pheno_csv = next((p for p in csv_candidates if p.is_file()), None)
     if pheno_csv is None:
         return by_sid, sub_to_fid
@@ -165,13 +172,20 @@ def infer_subject_and_series(
     if m_bids:
         raw_sub = m_bids.group(1)
         stripped_sub = raw_sub.lstrip("0") or raw_sub
-        sid = sub_to_fid.get(raw_sub) or sub_to_fid.get(stripped_sub) or f"sub-{raw_sub}"
+        sid = (
+            sub_to_fid.get(raw_sub) or sub_to_fid.get(stripped_sub) or f"sub-{raw_sub}"
+        )
         rem = re.sub(r"^sub-[A-Za-z0-9]+_?", "", stem) or "T1w"
         clean = re.sub(r"[^A-Za-z0-9._-]+", "_", rem).strip("_") or "T1w"
         return sid, clean, _infer_subtype(clean)
 
     # 4. Fallback to parent folder or stripped derivative suffix
-    if vol_path.parent != raw_dir and vol_path.parent.name not in {"volumes", "anat", "func", "mri"}:
+    if vol_path.parent != raw_dir and vol_path.parent.name not in {
+        "volumes",
+        "anat",
+        "func",
+        "mri",
+    }:
         sid = vol_path.parent.name
         rem = stem[len(sid) :].lstrip("_") if stem.startswith(sid) else stem
     else:
@@ -182,7 +196,9 @@ def infer_subject_and_series(
     return sid, clean_series, _infer_subtype(clean_series)
 
 
-def canonicalize_abide_volume(src_path: Path, dst_nii_gz: Path) -> tuple[list[int], list[float]]:
+def canonicalize_abide_volume(
+    src_path: Path, dst_nii_gz: Path
+) -> tuple[list[int], list[float]]:
     """Convert NIfTI or FreeSurfer MGZ volume to canonical RAS+ 3D NIfTI-1 `.nii.gz`."""
     img_ras = nib.as_closest_canonical(nib.load(str(src_path)))
     arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
@@ -191,10 +207,14 @@ def canonicalize_abide_volume(src_path: Path, dst_nii_gz: Path) -> tuple[list[in
     while arr.ndim > 3:
         arr = arr[..., 0]
     if arr.ndim != 3:
-        raise ValueError(f"Expected 3D/4D brain volume in {src_path}, got shape {arr.shape}.")
+        raise ValueError(
+            f"Expected 3D/4D brain volume in {src_path}, got shape {arr.shape}."
+        )
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
 
-    spacing = [float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]]
+    spacing = [
+        float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]
+    ]
     while len(spacing) < 3:
         spacing.append(1.0)
     affine = np.asarray(img_ras.affine, dtype=np.float32)
@@ -217,14 +237,21 @@ def main(argv: list[str] | None = None) -> int:
         description="Preprocess ABIDE 1_raw NIfTI/MGZ scans + phenotypic labels into 2_preprocessed/<sid>/im/brain/."
     )
     parser.add_argument("--body-part", default="brain", choices=CANONICAL_BODY_PARTS)
-    parser.add_argument("--max-subjects", type=int, default=None, help="Limit subjects for smoke checks.")
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=None,
+        help="Limit subjects for smoke checks.",
+    )
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
 
     body_part = normalize_body_part(args.body_part)
     if not RAW_DIR.is_dir():
-        raise FileNotFoundError(f"{RAW_DIR} not found. Run `python3 datasets/abide/1_download.py` first.")
+        raise FileNotFoundError(
+            f"{RAW_DIR} not found. Run `python3 datasets/abide/1_download.py` first."
+        )
 
     vol_root = RAW_DIR / "volumes"
     search_root = vol_root if vol_root.is_dir() else RAW_DIR
@@ -237,14 +264,18 @@ def main(argv: list[str] | None = None) -> int:
         and not EXCLUDE_MASK_RE.search(p.relative_to(RAW_DIR).as_posix())
     )
     if not raw_volumes:
-        raise FileNotFoundError(f"No ABIDE .nii.gz/.nii/.mgz volumes found under {RAW_DIR}. Run `1_download.py` first.")
+        raise FileNotFoundError(
+            f"No ABIDE .nii.gz/.nii/.mgz volumes found under {RAW_DIR}. Run `1_download.py` first."
+        )
 
     pheno_by_sid, sub_to_fid = load_phenotypic_lookup(RAW_DIR)
     known_fids = set(pheno_by_sid.keys())
 
     grouped: dict[str, list[tuple[Path, str, str]]] = {}
     for vol_p in raw_volumes:
-        sid, series_tag, subtype = infer_subject_and_series(vol_p, RAW_DIR, known_fids, sub_to_fid)
+        sid, series_tag, subtype = infer_subject_and_series(
+            vol_p, RAW_DIR, known_fids, sub_to_fid
+        )
         grouped.setdefault(sid, []).append((vol_p, series_tag, subtype))
 
     subject_ids = sorted(grouped)
@@ -262,7 +293,13 @@ def main(argv: list[str] | None = None) -> int:
 
         covs = pheno_by_sid.get(
             sid,
-            {"asd_label": -1.0, "dx_group": -1, "age_years": 0.0, "sex": "unknown", "site_id": "UNKNOWN"},
+            {
+                "asd_label": -1.0,
+                "dx_group": -1,
+                "age_years": 0.0,
+                "sex": "unknown",
+                "site_id": "UNKNOWN",
+            },
         )
         seen_stems: set[str] = set()
         events: list[dict[str, Any]] = []

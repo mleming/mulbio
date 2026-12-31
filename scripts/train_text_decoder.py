@@ -34,9 +34,18 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--head-ckpt", type=Path, required=True, help="Frozen stage-1 ehr_txt trunk.")
-    p.add_argument("--tier-root", type=Path, default=None, help="Defaults to datasets/ in the repo.")
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "--head-ckpt", type=Path, required=True, help="Frozen stage-1 ehr_txt trunk."
+    )
+    p.add_argument(
+        "--tier-root",
+        type=Path,
+        default=None,
+        help="Defaults to datasets/ in the repo.",
+    )
     p.add_argument("--cohorts", nargs="*", default=None)
     p.add_argument("--max-subjects-per-cohort", type=int, default=0)
     p.add_argument("--max-len", type=int, default=256, help="Token budget per note.")
@@ -47,7 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--device", default="auto")
-    p.add_argument("--out", type=Path, default=REPO_ROOT / "checkpoints" / "text_decoder" / "note_decoder.pt")
+    p.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "checkpoints" / "text_decoder" / "note_decoder.pt",
+    )
     return p
 
 
@@ -71,7 +84,9 @@ def main(argv: list[str] | None = None) -> int:
     tier_root = Path(args.tier_root) if args.tier_root else (REPO_ROOT / "datasets")
 
     records = index_tier3_subjects(
-        tier_root, cohorts=args.cohorts, max_subjects_per_cohort=int(args.max_subjects_per_cohort)
+        tier_root,
+        cohorts=args.cohorts,
+        max_subjects_per_cohort=int(args.max_subjects_per_cohort),
     )
     records = [r for r in records if (r["files"] or {}).get("ehr_txt")]
     if not records:
@@ -136,8 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     decoder = LatentTextDecoder(
-        latent_dim=int(latent_bank.shape[1]), vocab_size=vocab_size,
-        embed_dim=args.embed_dim, num_heads=args.num_heads, depth=args.depth,
+        latent_dim=int(latent_bank.shape[1]),
+        vocab_size=vocab_size,
+        embed_dim=args.embed_dim,
+        num_heads=args.num_heads,
+        depth=args.depth,
         max_len=max(width, args.max_len),
     ).to(device)
     opt = torch.optim.AdamW(decoder.parameters(), lr=args.lr, weight_decay=0.01)
@@ -164,14 +182,22 @@ def main(argv: list[str] | None = None) -> int:
             opt.step()
             total += float(loss.detach().cpu())
             batches += 1
-        print(f"[TEXT] epoch {epoch + 1}/{args.epochs} loss={total / max(batches, 1):.4f}")
+        print(
+            f"[TEXT] epoch {epoch + 1}/{args.epochs} loss={total / max(batches, 1):.4f}"
+        )
 
     out = save_text_decoder(
-        decoder, args.out, tokenizer_id,
-        make_provenance("tier3_real", cohorts=cohorts, n_subjects=n, detail="note decoder"),
+        decoder,
+        args.out,
+        tokenizer_id,
+        make_provenance(
+            "tier3_real", cohorts=cohorts, n_subjects=n, detail="note decoder"
+        ),
     )
     decoder.eval()
-    sample = detokenize(decoder.generate(latent_bank[:1].to(device), temperature=0.0)[0], tokenizer_id)
+    sample = detokenize(
+        decoder.generate(latent_bank[:1].to(device), temperature=0.0)[0], tokenizer_id
+    )
     print(f"[TEXT] Wrote {out}")
     print(f"[TEXT] Sample from the first subject's latent: {sample[:200]!r}")
     return 0

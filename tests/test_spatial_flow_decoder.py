@@ -20,7 +20,12 @@ from mulbio.models.spatial_flow_decoder import (
 def _tiny_flow_3d(**kw) -> SpatialLatentRectifiedFlow:
     torch.manual_seed(0)
     ae = ImagingSpatialAutoencoder(
-        spatial_dims=3, in_channels=1, latent_channels=4, downsample_factor=4, base_ch=8, ch_mult=(1, 2)
+        spatial_dims=3,
+        in_channels=1,
+        latent_channels=4,
+        downsample_factor=4,
+        base_ch=8,
+        ch_mult=(1, 2),
     )
     return SpatialLatentRectifiedFlow(
         spatial_ae=ae,
@@ -41,7 +46,12 @@ def _tiny_flow_3d(**kw) -> SpatialLatentRectifiedFlow:
 def _tiny_flow_2d(**kw) -> SpatialLatentRectifiedFlow:
     torch.manual_seed(0)
     ae = ImagingSpatialAutoencoder(
-        spatial_dims=2, in_channels=1, latent_channels=4, downsample_factor=4, base_ch=8, ch_mult=(1, 2)
+        spatial_dims=2,
+        in_channels=1,
+        latent_channels=4,
+        downsample_factor=4,
+        base_ch=8,
+        ch_mult=(1, 2),
     )
     return SpatialLatentRectifiedFlow(
         spatial_ae=ae,
@@ -63,7 +73,9 @@ def test_flow_3d_forward_and_strict_jepa_and_ae_isolation() -> None:
     """`z_jepa` and `spatial_ae` must never receive gradients from Stage-3B flow training."""
     flow = _tiny_flow_3d()
     flow.train()
-    assert not flow.spatial_ae.training, "spatial_ae must remain in eval() during Stage-3B training"
+    assert (
+        not flow.spatial_ae.training
+    ), "spatial_ae must remain in eval() during Stage-3B training"
 
     vol = torch.randn(2, 1, 16, 16, 16)
     z_jepa = torch.randn(2, 32, requires_grad=True)
@@ -73,9 +85,13 @@ def test_flow_3d_forward_and_strict_jepa_and_ae_isolation() -> None:
 
     assert z_jepa.grad is None, "generative flow gradient leaked into z_jepa"
     ae_grads = [p.grad for p in flow.spatial_ae.parameters() if p.grad is not None]
-    assert not ae_grads, "generative flow gradient leaked into frozen Stage-3A spatial_ae"
+    assert (
+        not ae_grads
+    ), "generative flow gradient leaked into frozen Stage-3A spatial_ae"
     unet_grads = [
-        p.grad for p in flow.velocity_net.parameters() if p.grad is not None and p.grad.abs().sum() > 0
+        p.grad
+        for p in flow.velocity_net.parameters()
+        if p.grad is not None and p.grad.abs().sum() > 0
     ]
     assert unet_grads, "no gradients reached velocity_net"
 
@@ -96,7 +112,9 @@ def test_fixed_vector_u_matches_pipeline_contract_and_exact_age_plus_zero() -> N
     u_zero = torch.zeros(2, flow.nuisance_dim)
 
     x0 = flow._resolve_initial_noise(2, z.device, z.dtype, u=u_zero, temperature=1.0)
-    assert x0.std().item() > 0.8, f"u=0 collapsed initial spatial noise std to {x0.std().item()}"
+    assert (
+        x0.std().item() > 0.8
+    ), f"u=0 collapsed initial spatial noise std to {x0.std().item()}"
 
     v1 = flow.sample(z, u=u_zero, num_steps=4, solver="midpoint")
     v2 = flow.sample(z.clone(), u=u_zero, num_steps=4, solver="midpoint")
@@ -112,7 +130,9 @@ def test_fixed_vector_u_matches_pipeline_contract_and_exact_age_plus_zero() -> N
 
     va = flow.sample(z, u=torch.randn(2, flow.nuisance_dim), num_steps=3)
     vb = flow.sample(z, u=torch.randn(2, flow.nuisance_dim), num_steps=3)
-    assert not torch.allclose(va, vb), "distinct vector nuisance u produced identical volumes"
+    assert not torch.allclose(
+        va, vb
+    ), "distinct vector nuisance u produced identical volumes"
 
 
 def test_fused_cfg_pair_matches_separate_passes() -> None:
@@ -166,7 +186,11 @@ def test_stage3a_sharpness_loss_and_patch_discriminator_2d_and_3d() -> None:
         target = torch.randn(shape)
         recon = (target * 0.8).detach().requires_grad_(True)
         sh_out = sharp(recon, target)
-        assert sh_out.loss.isfinite() and sh_out.perceptual_loss > 0 and sh_out.grad_loss > 0
+        assert (
+            sh_out.loss.isfinite()
+            and sh_out.perceptual_loss > 0
+            and sh_out.grad_loss > 0
+        )
 
         g_loss = sh_out.loss + 0.05 * hinge_g_loss(disc(recon))
         g_loss.backward()

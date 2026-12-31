@@ -1,4 +1,5 @@
 """3D neuroimaging and 2D radiological patch dataset utilities."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -18,11 +19,15 @@ def extract_3d_patches(volume: torch.Tensor, patch_size: int = 16) -> torch.Tens
         Patch token tensor of shape `(batch, num_patches, channels * P^3)`.
     """
     if volume.ndim != 5:
-        raise ValueError(f"Expected 5D tensor (B, C, D, H, W), got shape {tuple(volume.shape)}.")
+        raise ValueError(
+            f"Expected 5D tensor (B, C, D, H, W), got shape {tuple(volume.shape)}."
+        )
     b, c, d, h, w = volume.shape
     p = patch_size
     if (d % p != 0) or (h % p != 0) or (w % p != 0):
-        raise ValueError(f"Volume spatial dimensions {(d, h, w)} must be divisible by patch_size={p}.")
+        raise ValueError(
+            f"Volume spatial dimensions {(d, h, w)} must be divisible by patch_size={p}."
+        )
 
     nd, nh, nw = d // p, h // p, w // p
     patches = volume.view(b, c, nd, p, nh, p, nw, p)
@@ -113,7 +118,9 @@ _BODY_PART_ALIASES: dict[str, str] = {
 }
 
 
-def normalize_body_part(body_part: str | None, default: str = DEFAULT_IMAGING_BODY_PART) -> str:
+def normalize_body_part(
+    body_part: str | None, default: str = DEFAULT_IMAGING_BODY_PART
+) -> str:
     """Normalize an anatomical region label onto `CANONICAL_BODY_PARTS`."""
     if not body_part:
         return default
@@ -127,7 +134,9 @@ def normalize_body_part(body_part: str | None, default: str = DEFAULT_IMAGING_BO
     )
 
 
-def extract_im_body_part(rel_path: object, default: str = DEFAULT_IMAGING_BODY_PART) -> str:
+def extract_im_body_part(
+    rel_path: object, default: str = DEFAULT_IMAGING_BODY_PART
+) -> str:
     """Extract `<body_part>` from `im/<body_part>/<file>` or `<sid>/im/<body_part>/<file>`."""
     parts = [p for p in str(rel_path).replace("\\", "/").split("/") if p and p != "."]
     if "im" in parts:

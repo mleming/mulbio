@@ -18,10 +18,18 @@ EICU_DEMO_URL = "https://physionet.org/files/eicu-crd-demo/2.0.1/"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/eicu/1_raw.")
-    parser.add_argument("--user", default=None, help="PhysioNet username if ~/.netrc is not set.")
-    parser.add_argument("--demo", action="store_true", help="Pull open-access eICU-CRD Demo v2.0.1.")
-    parser.add_argument("--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification.")
+    parser.add_argument(
+        "--dest", type=Path, default=None, help="Override datasets/eicu/1_raw."
+    )
+    parser.add_argument(
+        "--user", default=None, help="PhysioNet username if ~/.netrc is not set."
+    )
+    parser.add_argument(
+        "--demo", action="store_true", help="Pull open-access eICU-CRD Demo v2.0.1."
+    )
+    parser.add_argument(
+        "--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification."
+    )
     args = parser.parse_args()
 
     raw_dir = cohort_raw_dir(__file__, args.dest)

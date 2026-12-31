@@ -55,7 +55,9 @@ class FlowLossOutput:
 class SinusoidalTimeEmbedding(nn.Module):
     """Continuous flow-time embedding for `tau in [0, 1]`."""
 
-    def __init__(self, dim: int, max_period: float = 10000.0, scale: float = 1000.0) -> None:
+    def __init__(
+        self, dim: int, max_period: float = 10000.0, scale: float = 1000.0
+    ) -> None:
         super().__init__()
         if dim % 2 != 0:
             raise ValueError(f"SinusoidalTimeEmbedding dim must be even, got {dim}")
@@ -91,7 +93,9 @@ class _AdaGNResBlock(nn.Module):
         self.conv1 = conv_cls(in_ch, out_ch, kernel_size=3, padding=1)
         self.norm2 = nn.GroupNorm(_groups(out_ch), out_ch)
         self.conv2 = conv_cls(out_ch, out_ch, kernel_size=3, padding=1)
-        self.skip = conv_cls(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
+        self.skip = (
+            conv_cls(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
+        )
 
         ada_out = nn.Linear(cond_dim, 2 * out_ch)
         # Zero-init so the block starts as an identity in the FiLM path.
@@ -247,14 +251,18 @@ class RectifiedFlowUNet(nn.Module):
             self.down_stages.append(blocks)
 
             if level_idx < len(self.ch_mult) - 1:
-                self.downsamples.append(conv_cls(ch, ch, kernel_size=3, stride=2, padding=1))
+                self.downsamples.append(
+                    conv_cls(ch, ch, kernel_size=3, stride=2, padding=1)
+                )
                 skip_channels.append(ch)
                 cur_res = max(1, cur_res // 2)
             else:
                 self.downsamples.append(nn.Identity())
 
         self.mid_res1 = _AdaGNResBlock(ch, ch, cond_dim, conv_cls)
-        self.mid_attn = _SpatialAttentionBlock(ch, context_dim=cond_dim, num_heads=num_heads)
+        self.mid_attn = _SpatialAttentionBlock(
+            ch, context_dim=cond_dim, num_heads=num_heads
+        )
         self.mid_res2 = _AdaGNResBlock(ch, ch, cond_dim, conv_cls)
 
         self.up_stages = nn.ModuleList()
@@ -263,7 +271,9 @@ class RectifiedFlowUNet(nn.Module):
         for level_idx, mult in reversed(list(enumerate(self.ch_mult))):
             out_ch = base_ch * mult
             blocks = nn.ModuleList()
-            num_up_blocks = self.num_res_blocks + (1 if level_idx < len(self.ch_mult) - 1 else 0)
+            num_up_blocks = self.num_res_blocks + (
+                1 if level_idx < len(self.ch_mult) - 1 else 0
+            )
             for _ in range(num_up_blocks):
                 skip_ch = skip_channels.pop()
                 stage_pair = nn.ModuleDict(
@@ -310,18 +320,25 @@ class RectifiedFlowUNet(nn.Module):
         apply_cfg_drop: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         t_emb = self.time_mlp(self.time_sin(tau))
-        null = self.null_cond.expand(batch_size, -1).to(dtype=t_emb.dtype, device=t_emb.device)
+        null = self.null_cond.expand(batch_size, -1).to(
+            dtype=t_emb.dtype, device=t_emb.device
+        )
 
         if z_jepa is None or force_uncond:
             z_eff = null
         else:
             z_eff = z_jepa.detach().to(dtype=t_emb.dtype, device=t_emb.device)
             if apply_cfg_drop and self.cfg_drop_prob > 0.0:
-                drop = torch.rand((batch_size, 1), device=z_eff.device) < self.cfg_drop_prob
+                drop = (
+                    torch.rand((batch_size, 1), device=z_eff.device)
+                    < self.cfg_drop_prob
+                )
                 z_eff = torch.where(drop, null, z_eff)
 
         cond_vec = t_emb + self.cond_mlp(z_eff)
-        ctx_tokens = self.cond_token_proj(z_eff).view(batch_size, self.num_cond_tokens, self.cond_dim)
+        ctx_tokens = self.cond_token_proj(z_eff).view(
+            batch_size, self.num_cond_tokens, self.cond_dim
+        )
         return cond_vec, ctx_tokens
 
     def _run_tower(
@@ -357,7 +374,9 @@ class RectifiedFlowUNet(nn.Module):
                 skip = skips.pop()
                 if skip.shape[2:] != h.shape[2:]:
                     mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-                    h = F.interpolate(h, size=skip.shape[2:], mode=mode, align_corners=False)
+                    h = F.interpolate(
+                        h, size=skip.shape[2:], mode=mode, align_corners=False
+                    )
                 h = pair["res"](torch.cat([h, skip], dim=1), cond_vec)
                 if "attn" in pair:
                     h = pair["attn"](h, ctx_tokens)
@@ -368,7 +387,9 @@ class RectifiedFlowUNet(nn.Module):
             skip = skips.pop()
             if skip.shape[2:] != h.shape[2:]:
                 mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-                h = F.interpolate(h, size=skip.shape[2:], mode=mode, align_corners=False)
+                h = F.interpolate(
+                    h, size=skip.shape[2:], mode=mode, align_corners=False
+                )
             h = self.final_skip_block(torch.cat([h, skip], dim=1), cond_vec)
         else:
             h = self.final_skip_block(h, cond_vec)
@@ -388,7 +409,11 @@ class RectifiedFlowUNet(nn.Module):
         if tau.numel() == 1:
             tau = tau.expand(b)
         cond_vec, ctx_tokens = self._prepare_conditioning(
-            tau, z_jepa, batch_size=b, force_uncond=force_uncond, apply_cfg_drop=apply_cfg_drop
+            tau,
+            z_jepa,
+            batch_size=b,
+            force_uncond=force_uncond,
+            apply_cfg_drop=apply_cfg_drop,
         )
         return self._run_tower(x_tau, cond_vec, ctx_tokens)
 
@@ -477,11 +502,15 @@ class SpatialLatentRectifiedFlow(nn.Module):
         self.nuisance_dim = int(nuisance_dim)
         self.default_guidance_scale = float(default_guidance_scale)
         if ode_solver not in ("midpoint", "euler"):
-            raise ValueError(f"ode_solver must be 'midpoint' or 'euler', got {ode_solver!r}")
+            raise ValueError(
+                f"ode_solver must be 'midpoint' or 'euler', got {ode_solver!r}"
+            )
         self.ode_solver = ode_solver
         self.default_sample_steps = max(1, int(default_sample_steps))
         if time_sampling not in ("logit_normal", "uniform"):
-            raise ValueError(f"time_sampling must be 'logit_normal' or 'uniform', got {time_sampling!r}")
+            raise ValueError(
+                f"time_sampling must be 'logit_normal' or 'uniform', got {time_sampling!r}"
+            )
         self.time_sampling = time_sampling
         self.logit_normal_mean = float(logit_normal_mean)
         self.logit_normal_std = float(logit_normal_std)
@@ -507,9 +536,15 @@ class SpatialLatentRectifiedFlow(nn.Module):
         self.register_buffer("latent_shift", torch.tensor(0.0, dtype=torch.float32))
 
         g = torch.Generator(device="cpu").manual_seed(20261230)
-        canon = torch.randn((1, *self.latent_full_shape), generator=g, dtype=torch.float32)
+        canon = torch.randn(
+            (1, *self.latent_full_shape), generator=g, dtype=torch.float32
+        )
         coarse_edge = min(4, latent_edge)
-        coarse_shape = (self.nuisance_dim, self.latent_channels, *([coarse_edge] * self.spatial_dims))
+        coarse_shape = (
+            self.nuisance_dim,
+            self.latent_channels,
+            *([coarse_edge] * self.spatial_dims),
+        )
         basis = torch.randn(coarse_shape, generator=g, dtype=torch.float32) / math.sqrt(
             max(1, self.nuisance_dim)
         )
@@ -534,7 +569,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
         return F.interpolate(vol, size=target, mode=mode, align_corners=False)
 
     @torch.no_grad()
-    def encode_to_flow_latent(self, vol: torch.Tensor, sample_posterior: bool = False) -> torch.Tensor:
+    def encode_to_flow_latent(
+        self, vol: torch.Tensor, sample_posterior: bool = False
+    ) -> torch.Tensor:
         v = self._resize_to_base_grid(vol.float())
         raw = self.spatial_ae.encode(v, sample=sample_posterior)
         return (raw - self.latent_shift) * self.latent_scale
@@ -549,7 +586,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
         recon = self.spatial_ae.decode(raw)
         if out_spatial is not None and tuple(recon.shape[2:]) != tuple(out_spatial):
             mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-            recon = F.interpolate(recon, size=out_spatial, mode=mode, align_corners=False)
+            recon = F.interpolate(
+                recon, size=out_spatial, mode=mode, align_corners=False
+            )
         return recon
 
     @torch.no_grad()
@@ -562,10 +601,13 @@ class SpatialLatentRectifiedFlow(nn.Module):
         self.latent_scale.fill_(1.0 / std)
         return mean, 1.0 / std
 
-    def _sample_tau(self, batch_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    def _sample_tau(
+        self, batch_size: int, device: torch.device, dtype: torch.dtype
+    ) -> torch.Tensor:
         if self.time_sampling == "logit_normal":
             normal = (
-                torch.randn(batch_size, device=device, dtype=torch.float32) * self.logit_normal_std
+                torch.randn(batch_size, device=device, dtype=torch.float32)
+                * self.logit_normal_std
                 + self.logit_normal_mean
             )
             tau = torch.sigmoid(normal)
@@ -584,7 +626,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
         z_cond = z_jepa.detach()
         if is_latent:
             if isinstance(x, dict):
-                raise ValueError("Expected spatial latent tensor when is_latent=True, got dict")
+                raise ValueError(
+                    "Expected spatial latent tensor when is_latent=True, got dict"
+                )
             x_1 = (x.float() - self.latent_shift) * self.latent_scale
         else:
             vol = x["volume"].float() if isinstance(x, dict) else x.float()
@@ -617,9 +661,13 @@ class SpatialLatentRectifiedFlow(nn.Module):
         orig_spatial = tuple(vol.shape[2:])
         flow_out = self.forward_flow(vol, z_jepa)
         with torch.no_grad():
-            preview = self.sample(z_jepa, num_steps=4, guidance_scale=1.0, out_spatial=orig_spatial)
+            preview = self.sample(
+                z_jepa, num_steps=4, guidance_scale=1.0, out_spatial=orig_spatial
+            )
         zero = torch.zeros((), device=vol.device, dtype=vol.dtype)
-        dummy_u = torch.zeros((vol.shape[0], self.nuisance_dim), device=vol.device, dtype=vol.dtype)
+        dummy_u = torch.zeros(
+            (vol.shape[0], self.nuisance_dim), device=vol.device, dtype=vol.dtype
+        )
         return CVAEOutput(
             loss=flow_out.loss,
             recon_loss=flow_out.velocity_mse,
@@ -639,7 +687,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
     ) -> torch.Tensor:
         target_shape = (batch_size, *self.latent_full_shape)
         if u is None:
-            return torch.randn(target_shape, device=device, dtype=dtype) * float(temperature)
+            return torch.randn(target_shape, device=device, dtype=dtype) * float(
+                temperature
+            )
         if tuple(u.shape) == target_shape:
             return u.to(device=device, dtype=dtype) * float(temperature)
         if u.dim() == 2 and u.shape[0] == batch_size:
@@ -648,7 +698,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
             basis = self._nuisance_basis[:k].to(device=device, dtype=torch.float32)
             coarse = torch.einsum("bk,kc...->bc...", u_dev[:, :k], basis)
             mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-            smooth = F.interpolate(coarse, size=self.latent_spatial, mode=mode, align_corners=False)
+            smooth = F.interpolate(
+                coarse, size=self.latent_spatial, mode=mode, align_corners=False
+            )
             canon = self._canonical_noise.to(device=device, dtype=torch.float32).expand(
                 batch_size, -1, *([-1] * self.spatial_dims)
             )
@@ -656,7 +708,9 @@ class SpatialLatentRectifiedFlow(nn.Module):
             u_nonzero = u_dev.abs().sum(dim=1) > 0
             if bool(u_nonzero.any()):
                 flat_std = combined.flatten(1).std(dim=1).clamp(min=1e-6)
-                normed = combined / flat_std.view(batch_size, *([1] * (combined.dim() - 1)))
+                normed = combined / flat_std.view(
+                    batch_size, *([1] * (combined.dim() - 1))
+                )
                 combined = torch.where(
                     u_nonzero.view(batch_size, *([1] * (combined.dim() - 1))),
                     normed,
@@ -677,11 +731,17 @@ class SpatialLatentRectifiedFlow(nn.Module):
         guidance_scale: float,
     ) -> torch.Tensor:
         b = x_tau.shape[0]
-        tau = torch.full((b,), float(tau_scalar), device=x_tau.device, dtype=x_tau.dtype)
+        tau = torch.full(
+            (b,), float(tau_scalar), device=x_tau.device, dtype=x_tau.dtype
+        )
         if abs(guidance_scale - 1.0) < 1e-6:
-            return self.velocity_net(x_tau, tau, z_cond, force_uncond=False, apply_cfg_drop=False)
+            return self.velocity_net(
+                x_tau, tau, z_cond, force_uncond=False, apply_cfg_drop=False
+            )
         if abs(guidance_scale) < 1e-6:
-            return self.velocity_net(x_tau, tau, None, force_uncond=True, apply_cfg_drop=False)
+            return self.velocity_net(
+                x_tau, tau, None, force_uncond=True, apply_cfg_drop=False
+            )
         v_cond, v_uncond = self.velocity_net.forward_cfg_pair(x_tau, tau, z_cond)
         return v_uncond + guidance_scale * (v_cond - v_uncond)
 
@@ -697,9 +757,13 @@ class SpatialLatentRectifiedFlow(nn.Module):
         solver: Literal["midpoint", "euler"] | None = None,
     ) -> torch.Tensor:
         z_cond = z_jepa.detach()
-        steps = max(1, int(num_steps if num_steps is not None else self.default_sample_steps))
+        steps = max(
+            1, int(num_steps if num_steps is not None else self.default_sample_steps)
+        )
         cfg_w = float(
-            guidance_scale if guidance_scale is not None else self.default_guidance_scale
+            guidance_scale
+            if guidance_scale is not None
+            else self.default_guidance_scale
         )
         use_solver = solver or self.ode_solver
 

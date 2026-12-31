@@ -1,4 +1,5 @@
 """Pydantic request/response validation schemas for the Google Cloud Run MulBio API."""
+
 from __future__ import annotations
 
 from pydantic import BaseModel, Field, model_validator
@@ -7,8 +8,15 @@ from pydantic import BaseModel, Field, model_validator
 class GenomicPayload(BaseModel):
     """Genomic variant window input (e.g., 1000 Genomes coordinates and diploid dosages)."""
 
-    positions: list[int] = Field(..., min_length=64, max_length=4096, description="Base-pair coordinates.")
-    dosages: list[float] = Field(..., min_length=64, max_length=4096, description="Diploid alt dosages (0, 1, 2).")
+    positions: list[int] = Field(
+        ..., min_length=64, max_length=4096, description="Base-pair coordinates."
+    )
+    dosages: list[float] = Field(
+        ...,
+        min_length=64,
+        max_length=4096,
+        description="Diploid alt dosages (0, 1, 2).",
+    )
 
     @model_validator(mode="after")
     def check_equal_lengths(self) -> GenomicPayload:
@@ -47,7 +55,9 @@ class PredictRequest(BaseModel):
     @model_validator(mode="after")
     def ensure_at_least_one_modality(self) -> PredictRequest:
         if self.genomics is None and self.imaging is None and self.ehr is None:
-            raise ValueError("Provide at least one modality (`genomics`, `imaging`, or `ehr`).")
+            raise ValueError(
+                "Provide at least one modality (`genomics`, `imaging`, or `ehr`)."
+            )
         return self
 
 

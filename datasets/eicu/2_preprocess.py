@@ -54,6 +54,7 @@ try:
         upsert_subject_timeline,
     )
 except ImportError:
+
     class DiskSpaceError(RuntimeError):
         pass
 
@@ -72,13 +73,17 @@ except ImportError:
     def current_rss_mb() -> float:
         return 0.0
 
-    def ensure_free_space(target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0) -> None:
+    def ensure_free_space(
+        target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
+    ) -> None:
         target_dir.mkdir(parents=True, exist_ok=True)
         if min_free_gb <= 0:
             return
         free_b = shutil.disk_usage(target_dir).free
         if free_b - extra_bytes < int(min_free_gb * (1024**3)):
-            raise DiskSpaceError(f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free).")
+            raise DiskSpaceError(
+                f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
+            )
 
     @contextmanager
     def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
@@ -120,7 +125,9 @@ except ImportError:
                         proc.terminate()
                     proc.wait()
                 return
-            with gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="") as gz_fh:
+            with gzip.open(
+                path, mode="rt", encoding="utf-8", errors="replace", newline=""
+            ) as gz_fh:
                 yield gz_fh
             return
         with open(path, mode="r", encoding="utf-8", errors="replace", newline="") as fh:
@@ -235,7 +242,9 @@ DYNAMIC_FEATURE_NAMES: tuple[str, ...] = (*DYNAMIC_CONTINUOUS_NAMES, *DIAGNOSIS_
 NUM_DYN_CONTINUOUS = len(DYNAMIC_CONTINUOUS_NAMES)
 NUM_DYN_TOTAL = len(DYNAMIC_FEATURE_NAMES)
 
-FEAT_NAME_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(DYNAMIC_FEATURE_NAMES)}
+FEAT_NAME_TO_IDX: dict[str, int] = {
+    name: i for i, name in enumerate(DYNAMIC_FEATURE_NAMES)
+}
 LABNAME_TO_SPEC: dict[str, tuple[int, float, float, str]] = {
     alias: (FEAT_NAME_TO_IDX[feat_name], lo, hi, feat_name)
     for feat_name, aliases, lo, hi in LAB_SPECS
@@ -282,7 +291,11 @@ def find_eicu_table(raw_dir: Path, stem: str) -> Path | None:
     """Case-insensitive lookup for `<stem>.csv.gz` or `<stem>.csv` in `datasets/eicu/1_raw`."""
     target_gz = f"{stem.lower()}.csv.gz"
     target_csv = f"{stem.lower()}.csv"
-    subdirs = [p for p in sorted(raw_dir.iterdir()) if p.is_dir() and not p.name.startswith(".")]
+    subdirs = [
+        p
+        for p in sorted(raw_dir.iterdir())
+        if p.is_dir() and not p.name.startswith(".")
+    ]
     for folder in (raw_dir, *subdirs):
         by_lower = {f.name.lower(): f for f in folder.iterdir() if f.is_file()}
         if target_gz in by_lower:
@@ -321,7 +334,11 @@ def _parse_clock_hms(time24: str) -> tuple[int, int, int]:
     if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
         hh = min(23, max(0, int(parts[0])))
         mm = min(59, max(0, int(parts[1])))
-        ss = min(59, max(0, int(parts[2]))) if len(parts) >= 3 and parts[2].isdigit() else 0
+        ss = (
+            min(59, max(0, int(parts[2])))
+            if len(parts) >= 3 and parts[2].isdigit()
+            else 0
+        )
         return hh, mm, ss
     return 0, 0, 0
 
@@ -378,7 +395,9 @@ def _write_tier2_timeline(
     tmp.replace(tl_path)
 
 
-def _encode_static_features(first_row: dict[str, str]) -> tuple[np.ndarray, np.ndarray, dict[str, object]]:
+def _encode_static_features(
+    first_row: dict[str, str],
+) -> tuple[np.ndarray, np.ndarray, dict[str, object]]:
     vals = np.zeros(len(STATIC_FEATURE_NAMES), dtype=np.float32)
     mask = np.zeros(len(STATIC_FEATURE_NAMES), dtype=bool)
 
@@ -400,7 +419,11 @@ def _encode_static_features(first_row: dict[str, str]) -> tuple[np.ndarray, np.n
 
     offset = len(STATIC_CONTINUOUS_FEATURES)
     g_raw = (first_row.get("gender") or "").strip().lower()
-    g_key = "female" if g_raw == "female" else ("male" if g_raw == "male" else "other_unknown")
+    g_key = (
+        "female"
+        if g_raw == "female"
+        else ("male" if g_raw == "male" else "other_unknown")
+    )
     for i, cat in enumerate(GENDER_CATEGORIES):
         vals[offset + i] = 1.0 if cat == g_key else 0.0
         mask[offset + i] = g_raw != ""
@@ -466,7 +489,9 @@ def _map_diagnosis_domain(dx_string: str) -> int | None:
 class WindowedEhrSpiller:
     """Bounded in-memory `(stay_id, bin_idx)` combiner spilling 26-byte records across hash buckets."""
 
-    def __init__(self, spill_dir: Path, num_buckets: int = 64, flush_max_bins: int = 50_000) -> None:
+    def __init__(
+        self, spill_dir: Path, num_buckets: int = 64, flush_max_bins: int = 50_000
+    ) -> None:
         self.spill_dir = spill_dir
         self.num_buckets = num_buckets
         self.flush_max_bins = flush_max_bins
@@ -479,7 +504,15 @@ class WindowedEhrSpiller:
     def bucket_path(self, b_idx: int) -> Path:
         return self.spill_dir / f"ehr_bins_{b_idx:03d}.bin"
 
-    def add(self, sid_idx: int, stay_id: int, bin_idx: int, feat_idx: int, val: float, is_binary: bool = False) -> None:
+    def add(
+        self,
+        sid_idx: int,
+        stay_id: int,
+        bin_idx: int,
+        feat_idx: int,
+        val: float,
+        is_binary: bool = False,
+    ) -> None:
         key = (sid_idx, stay_id, bin_idx)
         fmap = self._buffer.get(key)
         if fmap is None:
@@ -510,7 +543,9 @@ class WindowedEhrSpiller:
                 fh = open(self.bucket_path(b), "ab", buffering=512 * 1024)
                 self._handles[b] = fh
             for feat_idx, (cnt, s_val) in fmap.items():
-                fh.write(pack(sid_idx, stay_id, bin_idx, feat_idx, int(cnt), float(s_val)))
+                fh.write(
+                    pack(sid_idx, stay_id, bin_idx, feat_idx, int(cnt), float(s_val))
+                )
         self._buffer.clear()
 
     def close_all(self) -> None:
@@ -551,7 +586,11 @@ def build_patient_cohort_and_anchors(
 
             if sid not in raw_rows_by_sid:
                 ehr_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", sid, MODALITY)
-                if not overwrite and (ehr_dir / "visits.npz").is_file() and (ehr_dir / "static.npz").is_file():
+                if (
+                    not overwrite
+                    and (ehr_dir / "visits.npz").is_file()
+                    and (ehr_dir / "static.npz").is_file()
+                ):
                     skipped_complete += 1
                     continue
                 if max_subjects is not None and len(raw_rows_by_sid) >= max_subjects:
@@ -566,11 +605,15 @@ def build_patient_cohort_and_anchors(
     for sid_idx, sid in enumerate(sorted(raw_rows_by_sid)):
         rows = raw_rows_by_sid[sid]
 
-        def _stay_sort_key(r: dict[str, str]) -> tuple[int, float, int, float, int, int]:
+        def _stay_sort_key(
+            r: dict[str, str],
+        ) -> tuple[int, float, int, float, int, int]:
             yr_s = (r.get("hospitaldischargeyear") or "").strip()
             yr = int(yr_s) if yr_s.isdigit() else 2014
             age_v = _parse_age(r.get("age", "")) or 0.0
-            h_id_s = (r.get("patienthealthsystemstayid") or r.get("patientunitstayid") or "0").strip()
+            h_id_s = (
+                r.get("patienthealthsystemstayid") or r.get("patientunitstayid") or "0"
+            ).strip()
             h_id = int(h_id_s) if h_id_s.isdigit() else 0
             h_adm_off = _parse_float(r.get("hospitaladmitoffset", "")) or 0.0
             visit_num_s = (r.get("unitvisitnumber") or "1").strip()
@@ -602,7 +645,10 @@ def build_patient_cohort_and_anchors(
 
             h_adm_off = _parse_float(r.get("hospitaladmitoffset", "")) or 0.0
             u_dis_off = max(0.0, _parse_float(r.get("unitdischargeoffset", "")) or 0.0)
-            h_dis_off = max(u_dis_off, _parse_float(r.get("hospitaldischargeoffset", "")) or u_dis_off)
+            h_dis_off = max(
+                u_dis_off,
+                _parse_float(r.get("hospitaldischargeoffset", "")) or u_dis_off,
+            )
 
             if idx_r == 0:
                 anchor_min = 0.0
@@ -664,8 +710,13 @@ def build_patient_cohort_and_anchors(
     return subjects_meta, stay_anchors, skipped_complete
 
 
-def _compute_bin_index(anchor: StayAnchor, offset_min: float, bin_minutes: float) -> int | None:
-    if offset_min < anchor.min_valid_offset_min or offset_min > anchor.max_valid_offset_min:
+def _compute_bin_index(
+    anchor: StayAnchor, offset_min: float, bin_minutes: float
+) -> int | None:
+    if (
+        offset_min < anchor.min_valid_offset_min
+        or offset_min > anchor.max_valid_offset_min
+    ):
         return None
     return int(math.floor((anchor.anchor_min_from_t0 + offset_min) / bin_minutes))
 
@@ -692,7 +743,13 @@ def stream_wide_vitals_table(
             return 0
 
         active_cols = [
-            (col_idx[raw_col], FEAT_NAME_TO_IDX[feat_name], lo, hi, feat_name == "vital_temperature_c")
+            (
+                col_idx[raw_col],
+                FEAT_NAME_TO_IDX[feat_name],
+                lo,
+                hi,
+                feat_name == "vital_temperature_c",
+            )
             for feat_name, raw_col, lo, hi in specs
             if raw_col in col_idx
         ]
@@ -731,7 +788,9 @@ def stream_wide_vitals_table(
                 if is_temp and 86.0 <= val <= 113.0:
                     val = (val - 32.0) * (5.0 / 9.0)
                 if lo <= val <= hi:
-                    spiller.add(anc.sid_idx, anc.stay_id, b_idx, f_idx, val, is_binary=False)
+                    spiller.add(
+                        anc.sid_idx, anc.stay_id, b_idx, f_idx, val, is_binary=False
+                    )
                     accepted += 1
     return accepted
 
@@ -757,7 +816,12 @@ def stream_lab_table(
         val_col = col_idx.get("labresult")
         if None in (stay_col, off_col, name_col, val_col):
             return 0
-        assert stay_col is not None and off_col is not None and name_col is not None and val_col is not None
+        assert (
+            stay_col is not None
+            and off_col is not None
+            and name_col is not None
+            and val_col is not None
+        )
 
         for row_i, row in enumerate(csv.reader(fh), start=1):
             if log_every_rows > 0 and row_i % log_every_rows == 0:
@@ -839,18 +903,26 @@ def commit_buckets_to_tier2(
             b_path.unlink(missing_ok=True)
             continue
 
-        ensure_free_space(tier2_root, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb)
+        ensure_free_space(
+            tier2_root, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb
+        )
         recs = np.fromfile(b_path, dtype=BIN_SPILL_DTYPE)
         b_path.unlink(missing_ok=True)
         if recs.size == 0:
             continue
 
-        order = np.lexsort((recs["feat_idx"], recs["stay_id"], recs["bin_idx"], recs["sid_idx"]))
+        order = np.lexsort(
+            (recs["feat_idx"], recs["stay_id"], recs["bin_idx"], recs["sid_idx"])
+        )
         recs = recs[order]
         del order
 
-        uniq_sids, starts, counts = np.unique(recs["sid_idx"], return_index=True, return_counts=True)
-        for s_idx_val, st_i, cnt_i in zip(uniq_sids.tolist(), starts.tolist(), counts.tolist()):
+        uniq_sids, starts, counts = np.unique(
+            recs["sid_idx"], return_index=True, return_counts=True
+        )
+        for s_idx_val, st_i, cnt_i in zip(
+            uniq_sids.tolist(), starts.tolist(), counts.tolist()
+        ):
             meta = subjects_meta[int(s_idx_val)]
             sub = recs[st_i : st_i + cnt_i]
 
@@ -888,12 +960,17 @@ def commit_buckets_to_tier2(
             values = np.full((n_bins, NUM_DYN_TOTAL), np.nan, dtype=np.float32)
             cont_obs = obs_mask[:, :NUM_DYN_CONTINUOUS]
             values[:, :NUM_DYN_CONTINUOUS][cont_obs] = (
-                sum_mat[:, :NUM_DYN_CONTINUOUS][cont_obs] / cnt_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
+                sum_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
+                / cnt_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
             ).astype(np.float32)
             bin_obs = obs_mask[:, NUM_DYN_CONTINUOUS:]
-            values[:, NUM_DYN_CONTINUOUS:][bin_obs] = sum_mat[:, NUM_DYN_CONTINUOUS:][bin_obs].astype(np.float32)
+            values[:, NUM_DYN_CONTINUOUS:][bin_obs] = sum_mat[:, NUM_DYN_CONTINUOUS:][
+                bin_obs
+            ].astype(np.float32)
 
-            raw_min_offsets = np.array([bp[0] * bin_minutes for bp in bin_pairs], dtype=np.float64)
+            raw_min_offsets = np.array(
+                [bp[0] * bin_minutes for bp in bin_pairs], dtype=np.float64
+            )
             shift_min = min(0.0, float(raw_min_offsets[0]))
             adj_min_offsets = raw_min_offsets - shift_min
             t0_dt = datetime.fromisoformat(meta.t0_iso) + timedelta(minutes=shift_min)
@@ -902,11 +979,16 @@ def commit_buckets_to_tier2(
             days_from_t0 = (adj_min_offsets / 1440.0).astype(np.float32)
             stay_ids_arr = np.array([bp[1] for bp in bin_pairs], dtype=np.int64)
             acq_dates_iso = np.array(
-                [(t0_dt + timedelta(minutes=float(m))).strftime("%Y-%m-%dT%H:%M:%S") for m in adj_min_offsets],
+                [
+                    (t0_dt + timedelta(minutes=float(m))).strftime("%Y-%m-%dT%H:%M:%S")
+                    for m in adj_min_offsets
+                ],
                 dtype="<U19",
             )
 
-            ehr_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", meta.sid, MODALITY)
+            ehr_dir = get_subject_dir(
+                DATASET_NAME, "2_preprocessed", meta.sid, MODALITY
+            )
             with atomic_subject_dir(ehr_dir) as staging_dir:
                 np.savez_compressed(
                     staging_dir / "static.npz",
@@ -950,13 +1032,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="eICU-CRD Step 2 (1_raw CSVs -> 2_preprocessed/<sid>/ehr_tab/{static.npz,visits.npz})."
     )
-    parser.add_argument("--source", type=Path, default=get_tier_dir(DATASET_NAME, "1_raw"))
-    parser.add_argument("--subjects", nargs="+", default=None, help="Optional subset of subject IDs (`uniquepid`).")
-    parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
-    parser.add_argument("--bin-hours", type=float, default=6.0, help="Clinical aggregation window in hours (default: 6.0).")
-    parser.add_argument("--num-buckets", type=int, default=64, help="Binary hash-spill buckets (default: 64).")
+    parser.add_argument(
+        "--source", type=Path, default=get_tier_dir(DATASET_NAME, "1_raw")
+    )
+    parser.add_argument(
+        "--subjects",
+        nargs="+",
+        default=None,
+        help="Optional subset of subject IDs (`uniquepid`).",
+    )
+    parser.add_argument(
+        "--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL)."
+    )
+    parser.add_argument(
+        "--bin-hours",
+        type=float,
+        default=6.0,
+        help="Clinical aggregation window in hours (default: 6.0).",
+    )
+    parser.add_argument(
+        "--num-buckets",
+        type=int,
+        default=64,
+        help="Binary hash-spill buckets (default: 64).",
+    )
     parser.add_argument("--log-every-rows", type=int, default=2_000_000)
-    parser.add_argument("--skip-periodic-vitals", action="store_true", help="Skip 5-min `vitalPeriodic.csv.gz` scan.")
+    parser.add_argument(
+        "--skip-periodic-vitals",
+        action="store_true",
+        help="Skip 5-min `vitalPeriodic.csv.gz` scan.",
+    )
     parser.add_argument("--min-free-gb", type=float, default=20.0)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -967,16 +1072,26 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     raw_dir = args.source.expanduser().resolve()
     if not raw_dir.is_dir():
-        sys.exit(f"Error: eICU raw directory not found: {raw_dir}. Run `datasets/eicu/1_download.py` first.")
+        sys.exit(
+            f"Error: eICU raw directory not found: {raw_dir}. Run `datasets/eicu/1_download.py` first."
+        )
 
     patient_path = find_eicu_table(raw_dir, "patient")
     if patient_path is None:
-        sys.exit(f"Error: `patient.csv[.gz]` not found in {raw_dir}. Run `datasets/eicu/1_download.py` first.")
+        sys.exit(
+            f"Error: `patient.csv[.gz]` not found in {raw_dir}. Run `datasets/eicu/1_download.py` first."
+        )
 
-    allowed = {normalize_subject_id(s, DATASET_NAME) for s in args.subjects} if args.subjects else None
+    allowed = (
+        {normalize_subject_id(s, DATASET_NAME) for s in args.subjects}
+        if args.subjects
+        else None
+    )
     limit = resolve_subject_limit(args.max_subjects)
 
-    print(f"[2_preprocess:eicu] Indexing patient cohort & multi-stay timelines from {patient_path.name} ...")
+    print(
+        f"[2_preprocess:eicu] Indexing patient cohort & multi-stay timelines from {patient_path.name} ..."
+    )
     subjects_meta, stay_anchors, skipped = build_patient_cohort_and_anchors(
         patient_path,
         allowed_subjects=allowed,
@@ -999,16 +1114,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     tier2_root.mkdir(parents=True, exist_ok=True)
-    ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=args.min_free_gb)
+    ensure_free_space(
+        tier2_root, extra_bytes=128 * (1024**2), min_free_gb=args.min_free_gb
+    )
 
     bin_minutes = float(args.bin_hours) * 60.0
-    spiller = WindowedEhrSpiller(tier2_root / ".tmp_eicu_spill", num_buckets=args.num_buckets)
+    spiller = WindowedEhrSpiller(
+        tier2_root / ".tmp_eicu_spill", num_buckets=args.num_buckets
+    )
 
     try:
         lab_path = find_eicu_table(raw_dir, "lab")
         if lab_path is not None:
             print(f"[2_preprocess:eicu] Streaming {lab_path.name} ...")
-            n_labs = stream_lab_table(lab_path, stay_anchors, spiller, bin_minutes, args.log_every_rows)
+            n_labs = stream_lab_table(
+                lab_path, stay_anchors, spiller, bin_minutes, args.log_every_rows
+            )
             print(f"  -> accepted {n_labs:,} plausible lab measurements.")
 
         if not args.skip_periodic_vitals:
@@ -1016,7 +1137,12 @@ def main(argv: list[str] | None = None) -> int:
             if vp_path is not None:
                 print(f"[2_preprocess:eicu] Streaming {vp_path.name} ...")
                 n_vp = stream_wide_vitals_table(
-                    vp_path, VITAL_PERIODIC_SPECS, stay_anchors, spiller, bin_minutes, args.log_every_rows
+                    vp_path,
+                    VITAL_PERIODIC_SPECS,
+                    stay_anchors,
+                    spiller,
+                    bin_minutes,
+                    args.log_every_rows,
                 )
                 print(f"  -> accepted {n_vp:,} periodic vital measurements.")
 
@@ -1024,7 +1150,12 @@ def main(argv: list[str] | None = None) -> int:
         if va_path is not None:
             print(f"[2_preprocess:eicu] Streaming {va_path.name} ...")
             n_va = stream_wide_vitals_table(
-                va_path, VITAL_APERIODIC_SPECS, stay_anchors, spiller, bin_minutes, args.log_every_rows
+                va_path,
+                VITAL_APERIODIC_SPECS,
+                stay_anchors,
+                spiller,
+                bin_minutes,
+                args.log_every_rows,
             )
             print(f"  -> accepted {n_va:,} non-invasive blood pressure measurements.")
 

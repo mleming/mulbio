@@ -1,4 +1,5 @@
 """Longitudinal EHR event sequence structures and PyTorch Dataset classes."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -33,7 +34,9 @@ class EHRSequenceDataset(Dataset[dict[str, torch.Tensor]]):
         max_events: Fixed sequence length for batching.
     """
 
-    def __init__(self, patients: Sequence[Sequence[EHRVisitEvent]], max_events: int = 128) -> None:
+    def __init__(
+        self, patients: Sequence[Sequence[EHRVisitEvent]], max_events: int = 128
+    ) -> None:
         self.patients = list(patients)
         self.max_events = max_events
 
@@ -60,7 +63,9 @@ class EHRSequenceDataset(Dataset[dict[str, torch.Tensor]]):
         if n > 0:
             code_ids[:n] = torch.tensor([e.code_id for e in events], dtype=torch.long)
             values[:n] = torch.tensor([e.value for e in events], dtype=torch.float32)
-            timestamps[:n] = torch.tensor([e.hours_from_admission for e in events], dtype=torch.float32)
+            timestamps[:n] = torch.tensor(
+                [e.hours_from_admission for e in events], dtype=torch.float32
+            )
             padding_mask[:n] = False
 
         return {

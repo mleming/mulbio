@@ -10,6 +10,7 @@ warnings are easy to miss in that.
 The fix is the flag, not a filter: the fast path was never going to be taken, so
 declaring it changes no behaviour (asserted below).
 """
+
 from __future__ import annotations
 
 import ast
@@ -28,18 +29,28 @@ from mulbio.models.imaging_jepa import ImagingJEPA
 MODELS_DIR = Path(__file__).resolve().parents[1] / "src" / "mulbio" / "models"
 
 
-@pytest.mark.parametrize("build", [
-    pytest.param(lambda: ImagingJEPA(), id="ImagingJEPA"),
-    pytest.param(lambda: GenomicJEPA(), id="GenomicJEPA"),
-    pytest.param(lambda: EHRJEPA(), id="EHRJEPA"),
-    pytest.param(lambda: ImagingLatentCVAE(jepa_dim=64, nuisance_dim=8), id="ImagingLatentCVAE"),
-    pytest.param(lambda: TextEmbeddingLatentCVAE(jepa_dim=64, nuisance_dim=8), id="TextCVAE"),
-])
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: ImagingJEPA(), id="ImagingJEPA"),
+        pytest.param(lambda: GenomicJEPA(), id="GenomicJEPA"),
+        pytest.param(lambda: EHRJEPA(), id="EHRJEPA"),
+        pytest.param(
+            lambda: ImagingLatentCVAE(jepa_dim=64, nuisance_dim=8),
+            id="ImagingLatentCVAE",
+        ),
+        pytest.param(
+            lambda: TextEmbeddingLatentCVAE(jepa_dim=64, nuisance_dim=8), id="TextCVAE"
+        ),
+    ],
+)
 def test_constructing_a_model_emits_no_warnings(build) -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         build()
-    assert not caught, "constructing a model warned: " + "; ".join(str(w.message) for w in caught)
+    assert not caught, "constructing a model warned: " + "; ".join(
+        str(w.message) for w in caught
+    )
 
 
 def test_every_transformer_encoder_sets_the_flag() -> None:
@@ -54,7 +65,11 @@ def test_every_transformer_encoder_sets_the_flag() -> None:
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            name = (
+                func.attr
+                if isinstance(func, ast.Attribute)
+                else getattr(func, "id", "")
+            )
             if name != "TransformerEncoder":
                 continue
             kwargs = {kw.arg for kw in node.keywords}
@@ -72,12 +87,17 @@ def test_the_flag_does_not_change_the_output() -> None:
     out, so disabling it explicitly must be bit-for-bit identical - otherwise this
     would be a silent behaviour change dressed up as a warning fix.
     """
+
     def run(enable: bool) -> torch.Tensor:
         torch.manual_seed(0)
-        layer = nn.TransformerEncoderLayer(64, 4, 128, batch_first=True, norm_first=True)
+        layer = nn.TransformerEncoderLayer(
+            64, 4, 128, batch_first=True, norm_first=True
+        )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            enc = nn.TransformerEncoder(layer, num_layers=3, enable_nested_tensor=enable)
+            enc = nn.TransformerEncoder(
+                layer, num_layers=3, enable_nested_tensor=enable
+            )
         enc.eval()
         torch.manual_seed(1)
         x = torch.randn(4, 12, 64)

@@ -91,13 +91,21 @@ def test_the_four_modality_configs_exist_and_use_discovery() -> None:
         path = CONFIG_DIR / name
         assert path.is_file(), f"missing stage-1 config {name}"
         data = _load(path)["data"]
-        assert data["dataset"] == "auto", f"{name} should discover cohorts, not name them"
-        assert data["modalities"] == [modality], f"{name} should request exactly {modality}"
+        assert (
+            data["dataset"] == "auto"
+        ), f"{name} should discover cohorts, not name them"
+        assert data["modalities"] == [
+            modality
+        ], f"{name} should request exactly {modality}"
 
 
 def test_stage1_modality_configs_do_not_pin_tier_root() -> None:
     """`tier_root` overrides per-cohort resolution, so it silently defeats pooling."""
-    for name in ("stage1_gen_auto.json", "stage1_ehr_tab_auto.json", "stage1_ehr_txt_auto.json"):
+    for name in (
+        "stage1_gen_auto.json",
+        "stage1_ehr_tab_auto.json",
+        "stage1_ehr_txt_auto.json",
+    ):
         data = _load(CONFIG_DIR / name)["data"]
         assert "tier_root" not in data, (
             f"{name} sets data.tier_root, which pins every cohort to one directory and "
@@ -159,7 +167,9 @@ def test_stage3_unread_keys_stay_marked(name: str) -> None:
     path = PIPELINE_DIR / f"{name}.json"
     if not path.is_file():
         pytest.skip(f"{name} not present")
-    source = (REPO_ROOT / "scripts" / "train_spatial_flow.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "scripts" / "train_spatial_flow.py").read_text(
+        encoding="utf-8"
+    )
     present = _keys_anywhere(_load(path))
     for key in STAGE3_UNREAD:
         if key in present:
@@ -178,7 +188,9 @@ def test_stage3_unread_keys_stay_marked(name: str) -> None:
 
 
 def test_stage4_config_keys_are_all_real_arguments() -> None:
-    dests = _argparse_dests(REPO_ROOT / "scripts" / "run_stage4_eval.py", "build_parser")
+    dests = _argparse_dests(
+        REPO_ROOT / "scripts" / "run_stage4_eval.py", "build_parser"
+    )
     assert "head_ckpts" in dests and "model_id" in dests, "parser scan found nothing"
     for path in sorted(PIPELINE_DIR.glob("stage4_*.json")):
         unread = sorted(k for k in _load(path) if not _is_note(k) and k not in dests)
@@ -201,7 +213,13 @@ def test_stage5_cannot_be_handed_a_model() -> None:
     """
     builder_path = REPO_ROOT / "scripts" / "build_pages_assets.py"
     dests = _argparse_dests(builder_path, "main")
-    for forbidden in ("head_ckpts", "fusion_ckpt", "decoder_ckpt", "cohort_size", "epochs"):
+    for forbidden in (
+        "head_ckpts",
+        "fusion_ckpt",
+        "decoder_ckpt",
+        "cohort_size",
+        "epochs",
+    ):
         assert forbidden not in dests, (
             f"build_pages_assets.py parses --{forbidden.replace('_', '-')}, so it can "
             "evaluate as well as render; that is the coupling the stage 4/5 split removes"
@@ -210,21 +228,29 @@ def test_stage5_cannot_be_handed_a_model() -> None:
 
     # Mentioning stage 4 in a help string is fine; defining these is not.
     source = builder_path.read_text(encoding="utf-8")
-    for gone in ("def build_synthetic_cohort", "class SyntheticCohort", "def build_stage4"):
+    for gone in (
+        "def build_synthetic_cohort",
+        "class SyntheticCohort",
+        "def build_stage4",
+    ):
         assert gone not in source, f"{gone} is back in the page builder"
 
 
 # ------------------------------------------------------- the loader the stages share
 
 
-def test_loader_rejects_unknown_keys_and_honours_the_command_line(tmp_path: Path) -> None:
+def test_loader_rejects_unknown_keys_and_honours_the_command_line(
+    tmp_path: Path,
+) -> None:
     """One behavioural test for the thing all three stages now depend on."""
     import argparse
 
     from mulbio.stage_config import StageConfigError, apply_stage_config
 
     cfg = tmp_path / "c.json"
-    cfg.write_text(json.dumps({"_note": "ignored", "latent_dim": 256, "out": "web/data"}))
+    cfg.write_text(
+        json.dumps({"_note": "ignored", "latent_dim": 256, "out": "web/data"})
+    )
 
     def parser() -> argparse.ArgumentParser:
         p = argparse.ArgumentParser()
@@ -238,7 +264,9 @@ def test_loader_rejects_unknown_keys_and_honours_the_command_line(tmp_path: Path
     assert isinstance(args.out, Path), "`type` was not applied to a JSON string"
 
     p2 = parser()
-    args = p2.parse_args(apply_stage_config(p2, ["--config", str(cfg), "--latent-dim", "8"], stage="t"))
+    args = p2.parse_args(
+        apply_stage_config(p2, ["--config", str(cfg), "--latent-dim", "8"], stage="t")
+    )
     assert args.latent_dim == 8, "an explicit flag must beat the config"
 
     bad = tmp_path / "bad.json"
@@ -247,7 +275,10 @@ def test_loader_rejects_unknown_keys_and_honours_the_command_line(tmp_path: Path
         apply_stage_config(parser(), ["--config", str(bad)], stage="t")
 
     p3 = parser()
-    assert apply_stage_config(p3, ["--latent-dim", "8"], stage="t") == ["--latent-dim", "8"]
+    assert apply_stage_config(p3, ["--latent-dim", "8"], stage="t") == [
+        "--latent-dim",
+        "8",
+    ]
 
 
 def test_required_argument_can_be_satisfied_by_config(tmp_path: Path) -> None:

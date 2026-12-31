@@ -1,4 +1,5 @@
 """Tests for `scripts/upload_hf.py` discovery, safetensors conversion, DUA leak scrubbing & Hub upload."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -21,7 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_upload_hf():
-    spec = importlib.util.spec_from_file_location("mulbio_upload_hf", REPO_ROOT / "scripts" / "upload_hf.py")
+    spec = importlib.util.spec_from_file_location(
+        "mulbio_upload_hf", REPO_ROOT / "scripts" / "upload_hf.py"
+    )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules["mulbio_upload_hf"] = mod
@@ -40,9 +43,16 @@ class _FakeHfApi:
         self.created_repos: list[dict[str, Any]] = []
         self.uploaded_folders: list[dict[str, Any]] = []
 
-    def create_repo(self, *, repo_id: str, repo_type: str, private: bool, exist_ok: bool) -> None:
+    def create_repo(
+        self, *, repo_id: str, repo_type: str, private: bool, exist_ok: bool
+    ) -> None:
         self.created_repos.append(
-            {"repo_id": repo_id, "repo_type": repo_type, "private": private, "exist_ok": exist_ok}
+            {
+                "repo_id": repo_id,
+                "repo_type": repo_type,
+                "private": private,
+                "exist_ok": exist_ok,
+            }
         )
 
     def upload_folder(
@@ -76,7 +86,9 @@ def test_safetensors_roundtrip_and_metadata(tmp_path: Path) -> None:
         "w_bf16": torch.randn(4, 4, dtype=torch.bfloat16),
         "idx": torch.tensor([1, 2, 3], dtype=torch.int64),
     }
-    out_p = uhf.save_safetensors_file(src, tmp_path / "model.safetensors", metadata={"arch": "test"})
+    out_p = uhf.save_safetensors_file(
+        src, tmp_path / "model.safetensors", metadata={"arch": "test"}
+    )
     loaded, meta = uhf.load_safetensors_file(out_p)
     assert meta.get("arch") == "test"
     assert set(loaded.keys()) == set(src.keys())
@@ -84,7 +96,9 @@ def test_safetensors_roundtrip_and_metadata(tmp_path: Path) -> None:
     assert torch.equal(loaded["idx"], src["idx"])
 
 
-def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_path: Path, monkeypatch) -> None:
+def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(
+    tmp_path: Path, monkeypatch
+) -> None:
     uhf = _load_upload_hf()
     monkeypatch.setattr(uhf, "UPLOAD_LOG_PATH", tmp_path / "logs" / "hf_uploads.jsonl")
 
@@ -94,12 +108,19 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
     # 1. Stage 1 ImagingJEPA + sibling config_resolved.json (with local path) + splits_seed42.json (with DUA IDs!)
     s1_dir = ckpt_root / "stage1_im_brain"
     s1_dir.mkdir(parents=True)
-    im_model = ImagingJEPA(in_channels=1, patch_size=8, embed_dim=64, num_heads=4, depth=2)
+    im_model = ImagingJEPA(
+        in_channels=1, patch_size=8, embed_dim=64, num_heads=4, depth=2
+    )
     uhf.save_safetensors_file(im_model.state_dict(), s1_dir / "jepa_im.safetensors")
     (s1_dir / "config_resolved.json").write_text(
         json.dumps(
             {
-                "model": {"modality": "im", "embed_dim": 64, "patch_size": 8, "depth": 2},
+                "model": {
+                    "modality": "im",
+                    "embed_dim": 64,
+                    "patch_size": 8,
+                    "depth": 2,
+                },
                 "data": {
                     "dataset": ["adni", "oasis"],
                     "split_file": "/home/researcher/secret_vm/datasets/adni/3_tensor/splits_seed42.json",
@@ -137,7 +158,9 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
             "modalities": ["im", "ehr_tab"],
             "latent_dim": 64,
             "cohort_subjects": {"adni": 120, "mimic_iv": 300},
-            "loaded_sources": {"im": ["/home/researcher/checkpoints/jepa_im.safetensors"]},
+            "loaded_sources": {
+                "im": ["/home/researcher/checkpoints/jepa_im.safetensors"]
+            },
             "adapters": {"im.0.weight": torch.randn(64, 64)},
             "fusion": fb.state_dict(),
             "latent_space": ls.state_dict(),
@@ -149,7 +172,13 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
     # 3. Stage 3B Spatial Rectified Flow
     s3_dir = ckpt_root / "stage3_decoders"
     s3_dir.mkdir(parents=True)
-    ae = ImagingSpatialAutoencoder(spatial_dims=3, base_ch=8, latent_channels=4, downsample_factor=4, ch_mult=(1, 2))
+    ae = ImagingSpatialAutoencoder(
+        spatial_dims=3,
+        base_ch=8,
+        latent_channels=4,
+        downsample_factor=4,
+        ch_mult=(1, 2),
+    )
     flow = SpatialLatentRectifiedFlow(
         spatial_ae=ae,
         spatial_dims=3,
@@ -160,12 +189,16 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
         num_res_blocks=1,
         attn_resolutions=(2,),
     )
-    uhf.save_safetensors_file(flow.state_dict(), s3_dir / "rectified_flow_brain_3d.safetensors")
+    uhf.save_safetensors_file(
+        flow.state_dict(), s3_dir / "rectified_flow_brain_3d.safetensors"
+    )
 
     cands = uhf.discover_publish_candidates(ckpt_root)
     assert len(cands) == 3
     by_arch = {c.arch_class: c for c in cands}
-    assert {"ImagingJEPA", "SharedLatentSpace", "SpatialLatentRectifiedFlow"} == set(by_arch.keys())
+    assert {"ImagingJEPA", "SharedLatentSpace", "SpatialLatentRectifiedFlow"} == set(
+        by_arch.keys()
+    )
     assert all(c.verdict == "PASS" for c in cands)
 
     # Verify split COUNTS were preserved while subject IDs & host paths were completely stripped!
@@ -175,9 +208,12 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
     fake_api = _FakeHfApi()
     rc = uhf.main(
         [
-            "--ckpt-dir", str(ckpt_root),
-            "--staging-dir", str(staging_root),
-            "--namespace", "test-org",
+            "--ckpt-dir",
+            str(ckpt_root),
+            "--staging-dir",
+            str(staging_root),
+            "--namespace",
+            "test-org",
             "--private",
             "--push",
         ],
@@ -192,7 +228,9 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
         assert (staged_sub / "model.safetensors").is_file()
         assert (staged_sub / "config.json").is_file()
         assert (staged_sub / "README.md").is_file()
-        assert not list(staged_sub.glob("*.pt")), "pickle .pt file leaked into HF staging bundle"
+        assert not list(
+            staged_sub.glob("*.pt")
+        ), "pickle .pt file leaked into HF staging bundle"
         for text_file in (staged_sub / "config.json", staged_sub / "README.md"):
             content = text_file.read_text(encoding="utf-8")
             assert "002_S_0413" not in content
@@ -204,7 +242,9 @@ def test_discovers_all_stages_strips_subject_ids_and_uploads_via_mock_hub(tmp_pa
     assert (s2_staged / "stage2_fusion_adapters.safetensors").is_file()
 
 
-def test_nan_checkpoint_is_blocked_and_ukb_generative_blocks_public_upload(tmp_path: Path, monkeypatch) -> None:
+def test_nan_checkpoint_is_blocked_and_ukb_generative_blocks_public_upload(
+    tmp_path: Path, monkeypatch
+) -> None:
     uhf = _load_upload_hf()
     monkeypatch.setattr(uhf, "UPLOAD_LOG_PATH", tmp_path / "logs" / "hf_uploads.jsonl")
     ckpt_root = tmp_path / "ckpts"
@@ -229,7 +269,9 @@ def test_nan_checkpoint_is_blocked_and_ukb_generative_blocks_public_upload(tmp_p
 
     assert by_name["corrupt_im.safetensors"].verdict == "BLOCK"
     with pytest.raises(ValueError, match="Refusing to stage blocked"):
-        uhf.stage_candidate_bundle(by_name["corrupt_im.safetensors"], "mulbio", tmp_path / "stage")
+        uhf.stage_candidate_bundle(
+            by_name["corrupt_im.safetensors"], "mulbio", tmp_path / "stage"
+        )
 
     ukb_cand = by_name["cvae_ehr_tab.pt"]
     assert ukb_cand.verdict == "WARN"

@@ -18,6 +18,7 @@ Key properties:
   - **Multi-step ODE rollout:** Integrates `dz/dt = f(z, t, cond)` over `ode_steps`
     midpoint steps so arbitrary horizons (forward or backward) compose smoothly.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -53,7 +54,9 @@ class FiLMConditioner(nn.Module):
         if static_mask is None:
             mask = torch.ones_like(static_values)
         else:
-            mask = static_mask.to(dtype=static_values.dtype, device=static_values.device)
+            mask = static_mask.to(
+                dtype=static_values.dtype, device=static_values.device
+            )
         masked_vals = static_values * mask
         params = self.net(torch.cat([masked_vals, mask], dim=-1))
         gamma, beta = params.chunk(2, dim=-1)
@@ -93,7 +96,11 @@ class ContinuousTimePredictor(nn.Module):
         self.dt_scale = float(dt_scale)
 
         self.film: FiLMConditioner | None = (
-            FiLMConditioner(static_dim=self.static_dim, latent_dim=self.latent_dim, hidden_dim=min(h_dim, 256))
+            FiLMConditioner(
+                static_dim=self.static_dim,
+                latent_dim=self.latent_dim,
+                hidden_dim=min(h_dim, 256),
+            )
             if self.static_dim > 0
             else None
         )
@@ -171,7 +178,9 @@ class ContinuousTimePredictor(nn.Module):
         for _ in range(self.ode_steps):
             k1 = self._velocity_field(z, t_cur, dt, gamma=gamma, beta=beta)
             z_mid = z + 0.5 * step_dt * k1
-            k2 = self._velocity_field(z_mid, t_cur + 0.5 * step_dt, dt, gamma=gamma, beta=beta)
+            k2 = self._velocity_field(
+                z_mid, t_cur + 0.5 * step_dt, dt, gamma=gamma, beta=beta
+            )
             z = z + step_dt * k2
             t_cur = t_cur + step_dt
 

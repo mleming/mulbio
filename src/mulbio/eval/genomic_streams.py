@@ -25,6 +25,7 @@ Two further cautions the measurements here are built around:
     native scale. `StreamAttribution.output_std` reports that scale alongside
     R^2 so the two failure modes are never confused.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -86,17 +87,29 @@ class ControlledCohort:
         moved = {
             name: getattr(self, name).to(device)
             for name in (
-                "window_coords", "window_valid_mask", "token_ids", "dosages",
-                "ntv3_deltas", "is_ntv3_only", "token_mask", "factor",
+                "window_coords",
+                "window_valid_mask",
+                "token_ids",
+                "dosages",
+                "ntv3_deltas",
+                "is_ntv3_only",
+                "token_mask",
+                "factor",
             )
         }
         return ControlledCohort(signal=self.signal, **moved)
 
     def take(self, index: torch.Tensor) -> ControlledCohort:
         return ControlledCohort(
-            self.window_coords[index], self.window_valid_mask[index], self.token_ids[index],
-            self.dosages[index], self.ntv3_deltas[index], self.is_ntv3_only[index],
-            self.token_mask[index], self.factor[index], self.signal,
+            self.window_coords[index],
+            self.window_valid_mask[index],
+            self.token_ids[index],
+            self.dosages[index],
+            self.ntv3_deltas[index],
+            self.is_ntv3_only[index],
+            self.token_mask[index],
+            self.factor[index],
+            self.signal,
         )
 
 
@@ -131,7 +144,9 @@ def build_controlled_cohort(
     causal = torch.zeros(w * m, dtype=torch.bool)
     causal[torch.randperm(w * m, generator=gen)[:num_causal_slots]] = True
     causal = causal.view(w, m)
-    effect = torch.where(causal, torch.rand(w, m, generator=gen) * 0.8 + 0.4, torch.zeros(w, m))
+    effect = torch.where(
+        causal, torch.rand(w, m, generator=gen) * 0.8 + 0.4, torch.zeros(w, m)
+    )
 
     token_ids = base_ids.view(1, w, m).expand(n, -1, -1).clone()
     dosages = torch.ones(n, w, m)
@@ -142,7 +157,9 @@ def build_controlled_cohort(
         dosages = (torch.sigmoid(linear) * 2.0).round().clamp(0.0, 2.0)
     elif signal == "ids":
         flip = (torch.sigmoid(linear) > 0.5) & causal.view(1, w, m)
-        token_ids = torch.where(flip, alt_ids.view(1, w, m).expand(n, -1, -1), token_ids)
+        token_ids = torch.where(
+            flip, alt_ids.view(1, w, m).expand(n, -1, -1), token_ids
+        )
 
     ntv3 = ntv3_table[token_ids.reshape(-1)].view(n, w, m, k).clone()
     if signal == "ntv3":
@@ -161,7 +178,13 @@ def build_controlled_cohort(
     )
 
 
-def ridge_r2(latents: torch.Tensor, target: torch.Tensor, *, alpha: float = 1.0, split: float = 0.7) -> float:
+def ridge_r2(
+    latents: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    alpha: float = 1.0,
+    split: float = 0.7,
+) -> float:
     """Held-out R^2 of a ridge probe, standardized on the training half only."""
     n = latents.shape[0]
     cut = max(2, int(n * split))
@@ -185,13 +208,17 @@ def ridge_r2(latents: torch.Tensor, target: torch.Tensor, *, alpha: float = 1.0,
     return float(1.0 - resid / total)
 
 
-def _encode(model: GenomicJEPA, cohort: ControlledCohort, **override: torch.Tensor) -> torch.Tensor:
+def _encode(
+    model: GenomicJEPA, cohort: ControlledCohort, **override: torch.Tensor
+) -> torch.Tensor:
     """Encode on whatever device the model sits on; probes are run on GPUs too."""
     was_training = model.training
     model.eval()
     try:
         with torch.no_grad():
-            out = model.encode_windows(**cohort.payload(**override), return_set_tokens=False)
+            out = model.encode_windows(
+                **cohort.payload(**override), return_set_tokens=False
+            )
     finally:
         model.train(was_training)
     assert isinstance(out, torch.Tensor)
@@ -230,7 +257,9 @@ def attribution(model: GenomicJEPA, cohort: ControlledCohort) -> StreamAttributi
     norm = max(scale, 1e-9)
 
     flat_dosage = torch.where(
-        cohort.token_mask, torch.ones_like(cohort.dosages), torch.zeros_like(cohort.dosages)
+        cohort.token_mask,
+        torch.ones_like(cohort.dosages),
+        torch.zeros_like(cohort.dosages),
     )
     id_free = cohort.token_mask.clone()
     zero_ntv3 = torch.zeros_like(cohort.ntv3_deltas)
@@ -247,7 +276,8 @@ def attribution(model: GenomicJEPA, cohort: ControlledCohort) -> StreamAttributi
         output_std=scale,
         r2_without={k: ridge_r2(v, cohort.factor) for k, v in ablated.items()},
         displacement={
-            k: float((latents - v).norm(dim=-1).mean()) / norm for k, v in ablated.items()
+            k: float((latents - v).norm(dim=-1).mean()) / norm
+            for k, v in ablated.items()
         },
         r2_without_ids_and_ntv3=ridge_r2(joint, cohort.factor),
     )
@@ -276,7 +306,9 @@ class LossDecomposition:
         return 1.0 - self.masked / max(self.null_global_mean, 1e-12)
 
 
-def _masked_mean(pred: torch.Tensor, target: torch.Tensor, weight: torch.Tensor) -> float:
+def _masked_mean(
+    pred: torch.Tensor, target: torch.Tensor, weight: torch.Tensor
+) -> float:
     err = F.smooth_l1_loss(pred, target, reduction="none").mean(dim=-1, keepdim=True)
     return float((err * weight).sum() / weight.sum().clamp(min=1.0))
 
@@ -310,10 +342,12 @@ def decompose_losses(
             gt_masked = torch.gather(teacher_windows, 1, expand(tgt_idx))
             gt_visible = torch.gather(teacher_windows, 1, expand(ctx_idx))
 
-            student_raw, coords = model.context_encoder.pool_windows(**cohort.payload(**student))
+            student_raw, coords = model.context_encoder.pool_windows(
+                **cohort.payload(**student)
+            )
             ctx_in = torch.gather(student_raw, 1, expand(ctx_idx))
-            pooled, global_tokens, ctx_out = model.context_encoder.encode_from_window_latents(
-                ctx_in, ctx_valid
+            pooled, global_tokens, ctx_out = (
+                model.context_encoder.encode_from_window_latents(ctx_in, ctx_valid)
             )
             predicted = model.predictor(
                 ctx_global_tokens=global_tokens,
@@ -324,8 +358,12 @@ def decompose_losses(
 
             tgt_w = tgt_valid.float().unsqueeze(-1)
             ctx_w = ctx_valid.float().unsqueeze(-1)
-            teacher_online, _ = model.context_encoder.pool_windows(**cohort.payload(**teacher))
-            trimmed, trimmed_valid = model._trim_window_span(teacher_online, cohort.window_valid_mask)
+            teacher_online, _ = model.context_encoder.pool_windows(
+                **cohort.payload(**teacher)
+            )
+            trimmed, trimmed_valid = model._trim_window_span(
+                teacher_online, cohort.window_valid_mask
+            )
             teacher_pooled, _, _ = model.context_encoder.encode_from_window_latents(
                 trimmed, trimmed_valid
             )
@@ -335,10 +373,14 @@ def decompose_losses(
                 decomp=_masked_mean(ctx_out, gt_visible, ctx_w),
                 good_view=float(model.good_view_head(pooled, teacher_pooled)[0]),
                 null_global_mean=_masked_mean(
-                    gt_masked.mean(dim=(0, 1), keepdim=True).expand_as(gt_masked), gt_masked, tgt_w
+                    gt_masked.mean(dim=(0, 1), keepdim=True).expand_as(gt_masked),
+                    gt_masked,
+                    tgt_w,
                 ),
                 null_subject_mean=_masked_mean(
-                    gt_masked.mean(dim=1, keepdim=True).expand_as(gt_masked), gt_masked, tgt_w
+                    gt_masked.mean(dim=1, keepdim=True).expand_as(gt_masked),
+                    gt_masked,
+                    tgt_w,
                 ),
                 teacher_var_across_windows=float(teacher_windows.var(dim=1).mean()),
                 teacher_var_across_subjects=float(teacher_windows.var(dim=0).mean()),
@@ -367,7 +409,9 @@ def stochastic_views(
     # Drawn on CPU and moved, not drawn on the device: a CPU `generator` cannot
     # seed a CUDA tensor, and keeping the draw on CPU keeps a run reproducible
     # across devices rather than only within one.
-    draw = lambda: torch.rand(token_ids.shape, generator=generator).to(token_ids.device)  # noqa: E731
+    draw = lambda: torch.rand(token_ids.shape, generator=generator).to(
+        token_ids.device
+    )  # noqa: E731
 
     if p_ntv3 > 0.0:
         demoted = (draw() < p_ntv3) & cohort.token_mask
@@ -402,7 +446,9 @@ def fit_trunk(
     for step in range(steps):
         index = torch.randint(0, population, (batch_size,), generator=generator)
         batch = cohort.take(index.to(cohort.token_ids.device))
-        student = stochastic_views(batch, p_split=0.25, p_ntv3=0.15, generator=generator)
+        student = stochastic_views(
+            batch, p_split=0.25, p_ntv3=0.15, generator=generator
+        )
         teacher = stochastic_views(batch, p_split=0.05, p_ntv3=0.0, generator=generator)
         output = model.forward_window_jepa(
             window_coords=batch.window_coords,

@@ -81,7 +81,9 @@ def apply_stage_config(
     try:
         cfg = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise StageConfigError(f"stage {stage}: {path} is not valid JSON: {exc}") from None
+        raise StageConfigError(
+            f"stage {stage}: {path} is not valid JSON: {exc}"
+        ) from None
     if not isinstance(cfg, dict):
         raise StageConfigError(f"stage {stage}: {path} must hold a JSON object.")
 
@@ -93,7 +95,11 @@ def apply_stage_config(
             continue
         if key not in actions:
             close = difflib.get_close_matches(key, sorted(actions), n=2, cutoff=0.6)
-            hint = f" (did you mean {' or '.join(repr(c) for c in close)}?)" if close else ""
+            hint = (
+                f" (did you mean {' or '.join(repr(c) for c in close)}?)"
+                if close
+                else ""
+            )
             problems.append(f"{key!r}: stage {stage} has no such argument{hint}")
             continue
         supplied[key] = value

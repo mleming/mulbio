@@ -101,7 +101,9 @@ class _ResBlock(nn.Module):
         self.conv1 = conv(in_ch, out_ch, kernel_size=3, padding=1)
         self.norm2 = nn.GroupNorm(_groups(out_ch), out_ch)
         self.conv2 = conv(out_ch, out_ch, kernel_size=3, padding=1)
-        self.skip = conv(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
+        self.skip = (
+            conv(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.conv1(F.silu(self.norm1(x)))
@@ -130,7 +132,9 @@ class ImagingSpatialAutoencoder(nn.Module):
         if spatial_dims not in (2, 3):
             raise ValueError(f"spatial_dims must be 2 or 3, got {spatial_dims}")
         if downsample_factor < 1 or (downsample_factor & (downsample_factor - 1)) != 0:
-            raise ValueError(f"downsample_factor must be a power of two, got {downsample_factor}")
+            raise ValueError(
+                f"downsample_factor must be a power of two, got {downsample_factor}"
+            )
         stages = downsample_factor.bit_length() - 1
         if len(ch_mult) != stages:
             raise ValueError(
@@ -188,7 +192,10 @@ class ImagingSpatialAutoencoder(nn.Module):
                 f"every spatial dim must divide by downsample_factor "
                 f"{self.downsample_factor}; {volume_shape} does not"
             )
-        return (self.latent_channels, *(s // self.downsample_factor for s in volume_shape))
+        return (
+            self.latent_channels,
+            *(s // self.downsample_factor for s in volume_shape),
+        )
 
     def compression_ratio(self, volume_shape: tuple[int, ...]) -> float:
         """Voxels in, numbers out. The vector-bottleneck CVAE is 7,282:1 at 128^3."""
@@ -238,7 +245,9 @@ class ImagingSpatialAutoencoder(nn.Module):
 def spatial_gradient_loss(recon: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """Finite-difference L1 gradient loss across all spatial axes (2D or 3D)."""
     if recon.shape != target.shape:
-        raise ValueError(f"shape mismatch: {tuple(recon.shape)} vs {tuple(target.shape)}")
+        raise ValueError(
+            f"shape mismatch: {tuple(recon.shape)} vs {tuple(target.shape)}"
+        )
     spatial = recon.dim() - 2
     if spatial not in (2, 3):
         raise ValueError(f"expected 4D or 5D tensor, got {recon.dim()}D")
@@ -350,9 +359,13 @@ class Slice25DPerceptualLoss(nn.Module):
 
         target_hw = (planes[0].shape[-2], planes[0].shape[-1])
         aligned = [
-            p
-            if p.shape[-2:] == target_hw
-            else F.interpolate(p, size=target_hw, mode="bilinear", align_corners=False)
+            (
+                p
+                if p.shape[-2:] == target_hw
+                else F.interpolate(
+                    p, size=target_hw, mode="bilinear", align_corners=False
+                )
+            )
             for p in planes
         ]
         return torch.cat(aligned, dim=0)
@@ -371,7 +384,10 @@ class Slice25DPerceptualLoss(nn.Module):
             resp = F.conv2d(F.pad(curr, (3, 3, 3, 3), mode="reflect"), fb)
             feats.append(resp)
             feats.append(torch.sqrt(resp.pow(2) + 1e-6))
-            if lvl + 1 < self.pyramid_levels and min(curr.shape[-2], curr.shape[-1]) >= 14:
+            if (
+                lvl + 1 < self.pyramid_levels
+                and min(curr.shape[-2], curr.shape[-1]) >= 14
+            ):
                 curr = F.avg_pool2d(curr, kernel_size=2, stride=2)
         return feats
 
@@ -421,15 +437,25 @@ class SpatialSharpnessLoss(nn.Module):
             r_rms = torch.sqrt(r_band.flatten(1).pow(2).mean(dim=1) + 1e-8)
             t_rms = torch.sqrt(t_band.flatten(1).pow(2).mean(dim=1) + 1e-8)
             terms.append(l1_term + 0.5 * F.l1_loss(r_rms, t_rms))
-        return torch.stack(terms).mean() if terms else torch.zeros((), device=recon.device)
+        return (
+            torch.stack(terms).mean() if terms else torch.zeros((), device=recon.device)
+        )
 
     def forward(self, recon: torch.Tensor, target: torch.Tensor) -> SharpnessLossOutput:
         zero = torch.zeros((), device=recon.device, dtype=recon.dtype)
         l1 = F.l1_loss(recon, target) if self.l1_weight > 0 else zero
         mse = F.mse_loss(recon, target) if self.mse_weight > 0 else zero
-        grad = spatial_gradient_loss(recon, target) if self.grad_3d_edge_weight > 0 else zero
-        perc = self.perceptual(recon, target) if self.slice_2_5d_lpips_weight > 0 else zero
-        band = self._band_loss(recon, target) if self.band_amplitude_weight > 0 else zero
+        grad = (
+            spatial_gradient_loss(recon, target)
+            if self.grad_3d_edge_weight > 0
+            else zero
+        )
+        perc = (
+            self.perceptual(recon, target) if self.slice_2_5d_lpips_weight > 0 else zero
+        )
+        band = (
+            self._band_loss(recon, target) if self.band_amplitude_weight > 0 else zero
+        )
 
         total = (
             self.l1_weight * l1
@@ -464,7 +490,9 @@ class SpatialPatchDiscriminator(nn.Module):
         conv = nn.Conv3d if spatial_dims == 3 else nn.Conv2d
 
         layers: list[nn.Module] = [
-            spectral_norm(conv(in_channels, base_ch, kernel_size=4, stride=2, padding=1)),
+            spectral_norm(
+                conv(in_channels, base_ch, kernel_size=4, stride=2, padding=1)
+            ),
             nn.LeakyReLU(0.2, inplace=True),
         ]
         ch = base_ch

@@ -1,4 +1,5 @@
 """Interactive in-shell TUI explorer for MulBio genomic data across all 3 tiers."""
+
 from __future__ import annotations
 
 import argparse
@@ -56,13 +57,13 @@ _DECOMPRESS_BIN: str | None = shutil.which("pigz") or shutil.which("gzip")
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class BaseVariantItem:
-    pos: int               # 1-based intra-chromosome bp coordinate
-    linear_pos: int        # chrom_id * 250_000_000 + pos
-    dosage: float          # 1.0 (het) or 2.0 (hom-alt)
-    base_token_id: int     # >0 if common vocabulary token, 0 if rare/unindexed
+    pos: int  # 1-based intra-chromosome bp coordinate
+    linear_pos: int  # chrom_id * 250_000_000 + pos
+    dosage: float  # 1.0 (het) or 2.0 (hom-alt)
+    base_token_id: int  # >0 if common vocabulary token, 0 if rare/unindexed
     allele_hash: int = 0
-    allele_label: str = "" # e.g. "T>C" when available from VCF or catalog
-    ntv3_norm: float = 0.0 # L2 norm of precomputed NTv3 delta vector
+    allele_label: str = ""  # e.g. "T>C" when available from VCF or catalog
+    ntv3_norm: float = 0.0  # L2 norm of precomputed NTv3 delta vector
 
 
 @dataclass
@@ -80,20 +81,24 @@ class WindowRecord:
 
     @property
     def het_count(self) -> int:
-        return sum(1 for it in (*self.common_items, *self.rare_items) if it.dosage < 1.5)
+        return sum(
+            1 for it in (*self.common_items, *self.rare_items) if it.dosage < 1.5
+        )
 
     @property
     def hom_count(self) -> int:
-        return sum(1 for it in (*self.common_items, *self.rare_items) if it.dosage >= 1.5)
+        return sum(
+            1 for it in (*self.common_items, *self.rare_items) if it.dosage >= 1.5
+        )
 
 
 @dataclass(frozen=True)
 class CompiledViewToken:
-    kind: str              # "MACRO", "BASE", "NTv3-DEMOTED", "RARE-NTv3"
-    token_id: int          # >0 for ID pathway, 0 for ID-free NTv3 pathway
-    pos_bp: int            # Intra-chromosome physical bp (midpoint for macro-tokens)
+    kind: str  # "MACRO", "BASE", "NTv3-DEMOTED", "RARE-NTv3"
+    token_id: int  # >0 for ID pathway, 0 for ID-free NTv3 pathway
+    pos_bp: int  # Intra-chromosome physical bp (midpoint for macro-tokens)
     dosage: float
-    member_count: int      # Number of underlying base variants merged into this token
+    member_count: int  # Number of underlying base variants merged into this token
     ntv3_norm: float
     detail: str
 
@@ -106,7 +111,9 @@ class CompiledGrammarBundle:
     ntv3_dim: int = 64
     has_ntv3: bool = False
     # window_id -> list of (tok_a, tok_b, new_tok, mid_linear_pos)
-    rules_by_window: dict[int, list[tuple[int, int, int, int]]] = field(default_factory=dict)
+    rules_by_window: dict[int, list[tuple[int, int, int, int]]] = field(
+        default_factory=dict
+    )
     # base_token_id -> L2 norm of NTv3 delta vector
     base_ntv3_norms: dict[int, float] = field(default_factory=dict)
     # Optional allele_hash -> base_token_id (populated when JSON grammar is available)
@@ -200,7 +207,9 @@ def parse_region_spec(region: str | None) -> tuple[int | None, int | None, int |
     return c_id, max(0, center - 25_000), center + 25_000
 
 
-def discover_companion_artifacts(target_path: Path) -> tuple[Path | None, Path | None, Path | None]:
+def discover_companion_artifacts(
+    target_path: Path,
+) -> tuple[Path | None, Path | None, Path | None]:
     """
     Walk parent directories of `target_path` to auto-discover:
       - `gen_grammar_compiled.pt`
@@ -224,11 +233,20 @@ def discover_companion_artifacts(target_path: Path) -> tuple[Path | None, Path |
         ):
             if not candidate_root.is_dir():
                 continue
-            if compiled_pt is None and (candidate_root / "gen_grammar_compiled.pt").is_file():
+            if (
+                compiled_pt is None
+                and (candidate_root / "gen_grammar_compiled.pt").is_file()
+            ):
                 compiled_pt = candidate_root / "gen_grammar_compiled.pt"
-            if grammar_json is None and (candidate_root / "gen_haplotype_grammar.json").is_file():
+            if (
+                grammar_json is None
+                and (candidate_root / "gen_haplotype_grammar.json").is_file()
+            ):
                 grammar_json = candidate_root / "gen_haplotype_grammar.json"
-            if catalog_tsv is None and (candidate_root / "unique_variants.tsv.gz").is_file():
+            if (
+                catalog_tsv is None
+                and (candidate_root / "unique_variants.tsv.gz").is_file()
+            ):
                 catalog_tsv = candidate_root / "unique_variants.tsv.gz"
     return compiled_pt, grammar_json, catalog_tsv
 
@@ -252,13 +270,23 @@ def load_grammar_bundle(
         rules_t = g_data.get("merge_rules")
         if isinstance(rules_t, torch.Tensor) and rules_t.numel() > 0:
             for row in rules_t.tolist():
-                w_id, ta, tb, t_new, m_pos = int(row[0]), int(row[1]), int(row[2]), int(row[3]), int(row[4])
-                bundle.rules_by_window.setdefault(w_id, []).append((ta, tb, t_new, m_pos))
+                w_id, ta, tb, t_new, m_pos = (
+                    int(row[0]),
+                    int(row[1]),
+                    int(row[2]),
+                    int(row[3]),
+                    int(row[4]),
+                )
+                bundle.rules_by_window.setdefault(w_id, []).append(
+                    (ta, tb, t_new, m_pos)
+                )
 
         ntv3_t = g_data.get("base_ntv3_deltas")
         if isinstance(ntv3_t, torch.Tensor) and ntv3_t.numel() > 0 and bundle.has_ntv3:
             norms = torch.linalg.vector_norm(ntv3_t.float(), ord=2, dim=-1).tolist()
-            bundle.base_ntv3_norms = {i: float(v) for i, v in enumerate(norms) if v > 0.0}
+            bundle.base_ntv3_norms = {
+                i: float(v) for i, v in enumerate(norms) if v > 0.0
+            }
 
     if grammar_json_path is not None and grammar_json_path.is_file():
         try:
@@ -269,8 +297,16 @@ def load_grammar_bundle(
                 bundle.num_base_tokens = int(raw_g.get("num_base_tokens", 0))
                 bundle.source_path = grammar_json_path.name
                 for row in raw_g.get("merge_rules", []):
-                    w_id, ta, tb, t_new, m_pos = int(row[0]), int(row[1]), int(row[2]), int(row[3]), int(row[4])
-                    bundle.rules_by_window.setdefault(w_id, []).append((ta, tb, t_new, m_pos))
+                    w_id, ta, tb, t_new, m_pos = (
+                        int(row[0]),
+                        int(row[1]),
+                        int(row[2]),
+                        int(row[3]),
+                        int(row[4]),
+                    )
+                    bundle.rules_by_window.setdefault(w_id, []).append(
+                        (ta, tb, t_new, m_pos)
+                    )
             for vh_str, info in raw_g.get("base_tokens", {}).items():
                 bundle.hash_to_base_tok[int(vh_str)] = int(info["token_id"])
         except Exception:
@@ -296,7 +332,9 @@ def load_tier3_pt(
         rec = win_map.get(w_id)
         if rec is None:
             c_id, s_bp, e_bp = decode_window_id(w_id, window_bp)
-            rec = WindowRecord(window_id=w_id, chrom_id=c_id, start_bp=s_bp, end_bp=e_bp)
+            rec = WindowRecord(
+                window_id=w_id, chrom_id=c_id, start_bp=s_bp, end_bp=e_bp
+            )
             win_map[w_id] = rec
         return rec
 
@@ -332,7 +370,9 @@ def load_tier3_pt(
             )
             if any(v > 0.0 for v in r_norms):
                 grammar.has_ntv3 = True
-            for w_id, lin_p, dos, n_norm in zip(r_wins, r_pos, r_dos, r_norms, strict=True):
+            for w_id, lin_p, dos, n_norm in zip(
+                r_wins, r_pos, r_dos, r_norms, strict=True
+            ):
                 rec = _get_win(int(w_id))
                 rec.rare_items.append(
                     BaseVariantItem(
@@ -349,7 +389,8 @@ def load_tier3_pt(
         dos_l = payload["dosages"].float().tolist()
         toks_l = (
             payload["macro_token_ids"].tolist()
-            if "macro_token_ids" in payload and payload["macro_token_ids"].shape == payload["positions"].shape
+            if "macro_token_ids" in payload
+            and payload["macro_token_ids"].shape == payload["positions"].shape
             else [1] * len(pos_l)
         )
         for lin_p, dos, tok_id in zip(pos_l, dos_l, toks_l, strict=True):
@@ -359,12 +400,21 @@ def load_tier3_pt(
             intra_p = int(lin_p) % CHROM_LINEAR_STRIDE
             w_id = c_id * wins_per_chrom + (intra_p // window_bp)
             _get_win(w_id).common_items.append(
-                BaseVariantItem(pos=intra_p, linear_pos=int(lin_p), dosage=float(dos), base_token_id=int(tok_id))
+                BaseVariantItem(
+                    pos=intra_p,
+                    linear_pos=int(lin_p),
+                    dosage=float(dos),
+                    base_token_id=int(tok_id),
+                )
             )
     else:
-        raise ValueError(f"Unrecognized Tier-3 genomic tensor keys in {pt_path}: {list(payload.keys())}")
+        raise ValueError(
+            f"Unrecognized Tier-3 genomic tensor keys in {pt_path}: {list(payload.keys())}"
+        )
 
-    sid_title = pt_path.parent.parent.name if pt_path.parent.name == "gen" else pt_path.stem
+    sid_title = (
+        pt_path.parent.parent.name if pt_path.parent.name == "gen" else pt_path.stem
+    )
     ordered_windows = [win_map[k] for k in sorted(win_map.keys())]
     return SubjectGenomeBundle(
         title=sid_title,
@@ -420,7 +470,9 @@ def load_tier2_npz(
         else:
             rec.rare_items.append(item)
 
-    sid_title = npz_path.parent.parent.name if npz_path.parent.name == "gen" else npz_path.stem
+    sid_title = (
+        npz_path.parent.parent.name if npz_path.parent.name == "gen" else npz_path.stem
+    )
     return SubjectGenomeBundle(
         title=sid_title,
         tier_label=f"Tier-2 NPZ ({npz_path.name})",
@@ -513,7 +565,9 @@ def load_raw_vcf(
 
             sep = "|" if "|" in gt_raw else ("/" if "/" in gt_raw else None)
             alleles = gt_raw.split(sep) if sep else [gt_raw]
-            alt_list = [a.upper() for a in fixed[4].split(",") if a and not a.startswith("<")]
+            alt_list = [
+                a.upper() for a in fixed[4].split(",") if a and not a.startswith("<")
+            ]
             if not alt_list:
                 continue
 
@@ -540,7 +594,11 @@ def load_raw_vcf(
                     )
                     win_map[w_id] = rec
 
-                lbl = f"{ref}>{alt}" if len(ref) + len(alt) <= 10 else f"{ref[:4]}..>{alt[:4]}.."
+                lbl = (
+                    f"{ref}>{alt}"
+                    if len(ref) + len(alt) <= 10
+                    else f"{ref[:4]}..>{alt[:4]}.."
+                )
                 item = BaseVariantItem(
                     pos=pos_v,
                     linear_pos=c_id * CHROM_LINEAR_STRIDE + pos_v,
@@ -559,7 +617,11 @@ def load_raw_vcf(
             if kept >= max_sites:
                 break
 
-    sample_tag = f"{chosen_sample} ({active_idx + 1}/{len(samples)})" if samples else chosen_sample
+    sample_tag = (
+        f"{chosen_sample} ({active_idx + 1}/{len(samples)})"
+        if samples
+        else chosen_sample
+    )
     cap_tag = f" [capped at {max_sites:,}]" if kept >= max_sites else ""
     return SubjectGenomeBundle(
         title=sample_tag,
@@ -607,7 +669,9 @@ def resolve_input_bundle(
 
     auto_pt, auto_json, auto_cat = discover_companion_artifacts(p)
     comp_pt = grammar_arg if (grammar_arg and grammar_arg.suffix == ".pt") else auto_pt
-    comp_json = grammar_arg if (grammar_arg and grammar_arg.suffix == ".json") else auto_json
+    comp_json = (
+        grammar_arg if (grammar_arg and grammar_arg.suffix == ".json") else auto_json
+    )
     cat_path = catalog_arg or auto_cat
 
     grammar = load_grammar_bundle(comp_pt, comp_json)
@@ -619,7 +683,11 @@ def resolve_input_bundle(
         bundle = load_tier2_npz(p, grammar=grammar, catalog_path=cat_path)
     elif lower.endswith((".vcf", ".vcf.gz")):
         bundle = load_raw_vcf(
-            p, grammar=grammar, sample_name=sample_name, region=region, max_sites=max_vcf_sites
+            p,
+            grammar=grammar,
+            sample_name=sample_name,
+            region=region,
+            max_sites=max_vcf_sites,
         )
     else:
         raise ValueError(f"Unsupported genomic file extension: {p.name}")
@@ -814,7 +882,12 @@ class GenomicsExplorerState:
         """Lazily scan `unique_variants.tsv.gz` once per visited chromosome to attach `REF>ALT`."""
         win = self.current_window
         cat = self.bundle.catalog_path
-        if win is None or cat is None or not cat.is_file() or win.chrom_id in self._loaded_cat_chroms:
+        if (
+            win is None
+            or cat is None
+            or not cat.is_file()
+            or win.chrom_id in self._loaded_cat_chroms
+        ):
             return
         self._loaded_cat_chroms.add(win.chrom_id)
         target_chr_str = ID_TO_CHROM.get(win.chrom_id, f"chr{win.chrom_id}")
@@ -841,7 +914,11 @@ class GenomicsExplorerState:
                     pos_v = int(cols[2])
                     if pos_v in needed_positions:
                         ref, alt = cols[3], cols[4]
-                        lbl = f"{ref}>{alt}" if len(ref) + len(alt) <= 10 else f"{ref[:4]}..>{alt[:4]}.."
+                        lbl = (
+                            f"{ref}>{alt}"
+                            if len(ref) + len(alt) <= 10
+                            else f"{ref[:4]}..>{alt[:4]}.."
+                        )
                         self._pos_allele_cache[(win.chrom_id, pos_v)] = lbl
         except Exception:
             return
@@ -855,7 +932,8 @@ class GenomicsExplorerState:
                     dosage=it.dosage,
                     base_token_id=it.base_token_id,
                     allele_hash=it.allele_hash,
-                    allele_label=it.allele_label or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
+                    allele_label=it.allele_label
+                    or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
                     ntv3_norm=it.ntv3_norm,
                 )
                 for it in w_rec.common_items
@@ -867,7 +945,8 @@ class GenomicsExplorerState:
                     dosage=it.dosage,
                     base_token_id=it.base_token_id,
                     allele_hash=it.allele_hash,
-                    allele_label=it.allele_label or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
+                    allele_label=it.allele_label
+                    or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
                     ntv3_norm=it.ntv3_norm,
                 )
                 for it in w_rec.rare_items
@@ -875,7 +954,9 @@ class GenomicsExplorerState:
 
     def step_window(self, delta: int) -> None:
         if self.bundle.windows:
-            self.win_idx = max(0, min(len(self.bundle.windows) - 1, self.win_idx + delta))
+            self.win_idx = max(
+                0, min(len(self.bundle.windows) - 1, self.win_idx + delta)
+            )
             self.status_msg = ""
 
     def step_chrom(self, delta: int) -> None:
@@ -903,7 +984,9 @@ class GenomicsExplorerState:
         )
         self.win_idx = best_i
         w = self.bundle.windows[best_i]
-        self.status_msg = f"Nearest window: {ID_TO_CHROM.get(c_id)}:{w.start_bp:,}-{w.end_bp:,}"
+        self.status_msg = (
+            f"Nearest window: {ID_TO_CHROM.get(c_id)}:{w.start_bp:,}-{w.end_bp:,}"
+        )
 
     def cycle_vcf_sample(self) -> None:
         b = self.bundle
@@ -998,14 +1081,26 @@ def build_intra_chrom_minimap(state: GenomicsExplorerState, width: int) -> str:
         elif val == 0:
             chars.append("·")
         else:
-            lvl = max(1, min(len(SPARK_CHARS) - 1, int(round((val / peak) * (len(SPARK_CHARS) - 1)))))
+            lvl = max(
+                1,
+                min(
+                    len(SPARK_CHARS) - 1,
+                    int(round((val / peak) * (len(SPARK_CHARS) - 1))),
+                ),
+            )
             chars.append(SPARK_CHARS[lvl])
 
     c_label = ID_TO_CHROM.get(win.chrom_id, f"chr{win.chrom_id}")
-    return f"{c_label:<5} Map  : [" + "".join(chars) + f"] ({cur_pos_in_chr + 1}/{len(indices)})"
+    return (
+        f"{c_label:<5} Map  : ["
+        + "".join(chars)
+        + f"] ({cur_pos_in_chr + 1}/{len(indices)})"
+    )
 
 
-def _safe_addstr(stdscr: Any, y: int, x: int, text: str, max_w: int, attr: int = 0) -> None:
+def _safe_addstr(
+    stdscr: Any, y: int, x: int, text: str, max_w: int, attr: int = 0
+) -> None:
     max_y, max_x = stdscr.getmaxyx()
     if y < 0 or y >= max_y or x >= max_x or max_w <= 0:
         return
@@ -1054,17 +1149,21 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
             curses.start_color()
             try:
                 curses.use_default_colors()
-                curses.init_pair(1, curses.COLOR_CYAN, -1)     # Headers
+                curses.init_pair(1, curses.COLOR_CYAN, -1)  # Headers
                 curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_CYAN)  # Active row
-                curses.init_pair(3, curses.COLOR_YELLOW, -1)   # Subheaders / Macro tokens
-                curses.init_pair(4, curses.COLOR_GREEN, -1)    # Teacher / Merged
+                curses.init_pair(
+                    3, curses.COLOR_YELLOW, -1
+                )  # Subheaders / Macro tokens
+                curses.init_pair(4, curses.COLOR_GREEN, -1)  # Teacher / Merged
                 curses.init_pair(5, curses.COLOR_MAGENTA, -1)  # NTv3 demoted / Rare
                 has_colors = True
             except curses.error:
                 has_colors = False
 
         c_hdr = (curses.color_pair(1) | curses.A_BOLD) if has_colors else curses.A_BOLD
-        c_sel = (curses.color_pair(2) | curses.A_BOLD) if has_colors else curses.A_REVERSE
+        c_sel = (
+            (curses.color_pair(2) | curses.A_BOLD) if has_colors else curses.A_REVERSE
+        )
         c_yel = curses.color_pair(3) if has_colors else curses.A_BOLD
         c_grn = curses.color_pair(4) if has_colors else curses.A_NORMAL
         c_mag = curses.color_pair(5) if has_colors else curses.A_UNDERLINE
@@ -1082,7 +1181,11 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
             ntv3_state = (
                 "scored"
                 if g.has_ntv3
-                else ("SIMULATED ('n'=off)" if state.simulate_ntv3 else "unscored ('n'=simulate)")
+                else (
+                    "SIMULATED ('n'=off)"
+                    if state.simulate_ntv3
+                    else "unscored ('n'=simulate)"
+                )
             )
             hdr1 = (
                 f" MulBio Genomics Explorer | Subject: {b.title} | {b.tier_label} | "
@@ -1099,7 +1202,9 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
 
             # 2. Chromosome Density Sparkline + Intra-Chromosome Minimap
             active_c = cur_w.chrom_id if cur_w else None
-            spark_bars, spark_lbls = build_chrom_sparkline_rows(state.chrom_counts, active_c)
+            spark_bars, spark_lbls = build_chrom_sparkline_rows(
+                state.chrom_counts, active_c
+            )
             _safe_addstr(stdscr, 3, 1, spark_bars, w_usable, c_grn)
             _safe_addstr(stdscr, 4, 1, spark_lbls, w_usable, curses.A_DIM)
             minimap = build_intra_chrom_minimap(state, w_usable)
@@ -1107,9 +1212,17 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 _safe_addstr(stdscr, 5, 1, minimap, w_usable, c_hdr)
 
             if cur_w is None:
-                _safe_addstr(stdscr, 8, 2, "No non-reference variants found for current filter/region.", w_usable)
+                _safe_addstr(
+                    stdscr,
+                    8,
+                    2,
+                    "No non-reference variants found for current filter/region.",
+                    w_usable,
+                )
             else:
-                t_toks, t_fired, _, s_toks, s_fired, s_drop = state.compile_current_pair()
+                t_toks, t_fired, _, s_toks, s_fired, s_drop = (
+                    state.compile_current_pair()
+                )
 
                 # Split below row 7: Left column = 50 kb Window List, Right columns = Teacher vs Student Views
                 body_top = 7
@@ -1124,13 +1237,18 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
 
                 # --- Left Pane: 50 kb Window Navigator ---
                 _safe_addstr(
-                    stdscr, body_top, 1,
+                    stdscr,
+                    body_top,
+                    1,
                     f"50 kb LD Windows ({state.win_idx + 1}/{len(b.windows)})",
-                    left_w, c_hdr,
+                    left_w,
+                    c_hdr,
                 )
                 list_rows = max(1, main_pane_h - 1)
                 half = list_rows // 2
-                start_i = max(0, min(state.win_idx - half, max(0, len(b.windows) - list_rows)))
+                start_i = max(
+                    0, min(state.win_idx - half, max(0, len(b.windows) - list_rows))
+                )
                 for r_off in range(min(list_rows, len(b.windows) - start_i)):
                     idx = start_i + r_off
                     w_item = b.windows[idx]
@@ -1143,17 +1261,35 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                         f"v={w_item.total_variants:>3} {rule_tag}"
                     )
                     attr = c_sel if idx == state.win_idx else curses.A_NORMAL
-                    _safe_addstr(stdscr, body_top + 1 + r_off, 1, row_txt.ljust(left_w), left_w, attr)
+                    _safe_addstr(
+                        stdscr,
+                        body_top + 1 + r_off,
+                        1,
+                        row_txt.ljust(left_w),
+                        left_w,
+                        attr,
+                    )
 
                 # --- Right Pane: Side-by-Side EMA Teacher vs Online Student ---
                 c_name = ID_TO_CHROM.get(cur_w.chrom_id, f"chr{cur_w.chrom_id}")
                 t_ratio = cur_w.total_variants / float(max(1, len(t_toks)))
                 s_ratio = cur_w.total_variants / float(max(1, len(s_toks)))
 
-                t_hdr = f"EMA Teacher: {len(t_toks)} tok ({t_ratio:.1f}x, +{t_fired} mrg)"
+                t_hdr = (
+                    f"EMA Teacher: {len(t_toks)} tok ({t_ratio:.1f}x, +{t_fired} mrg)"
+                )
                 s_hdr = f"Online Student: {len(s_toks)} tok ({s_ratio:.1f}x, +{s_fired}/-{s_drop} mrg)"
-                _safe_addstr(stdscr, body_top, right_x, t_hdr, col_w, c_grn | curses.A_BOLD)
-                _safe_addstr(stdscr, body_top, right_x + col_w + 2, s_hdr, col_w, c_yel | curses.A_BOLD)
+                _safe_addstr(
+                    stdscr, body_top, right_x, t_hdr, col_w, c_grn | curses.A_BOLD
+                )
+                _safe_addstr(
+                    stdscr,
+                    body_top,
+                    right_x + col_w + 2,
+                    s_hdr,
+                    col_w,
+                    c_yel | curses.A_BOLD,
+                )
 
                 max_tok_rows = max(1, main_pane_h - 1)
                 for r_i in range(max_tok_rows):
@@ -1165,7 +1301,11 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                             if tk.token_id > 0
                             else f"[{tk.kind}] d={tk.dosage:.1f} {tk.detail}"
                         )
-                        t_attr = c_grn if tk.kind == "MACRO" else (c_mag if "NTv3" in tk.kind else curses.A_NORMAL)
+                        t_attr = (
+                            c_grn
+                            if tk.kind == "MACRO"
+                            else (c_mag if "NTv3" in tk.kind else curses.A_NORMAL)
+                        )
                         _safe_addstr(stdscr, y_pos, right_x, lbl, col_w, t_attr)
 
                     if r_i < len(s_toks):
@@ -1176,13 +1316,20 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                             if sk.token_id > 0
                             else f"[{sk.kind}] d={sk.dosage:.1f}{norm_s} {sk.detail}"
                         )
-                        s_attr = c_mag if "NTv3" in sk.kind else (c_grn if sk.kind == "MACRO" else curses.A_NORMAL)
-                        _safe_addstr(stdscr, y_pos, right_x + col_w + 2, lbl_s, col_w, s_attr)
+                        s_attr = (
+                            c_mag
+                            if "NTv3" in sk.kind
+                            else (c_grn if sk.kind == "MACRO" else curses.A_NORMAL)
+                        )
+                        _safe_addstr(
+                            stdscr, y_pos, right_x + col_w + 2, lbl_s, col_w, s_attr
+                        )
 
                 # --- Bottom Pane: Underlying Unmerged Variants in Active 50 kb Window ---
                 raw_top = body_top + main_pane_h + 1
                 all_raw = sorted(
-                    [(it, "COMMON") for it in cur_w.common_items] + [(it, "RARE") for it in cur_w.rare_items],
+                    [(it, "COMMON") for it in cur_w.common_items]
+                    + [(it, "RARE") for it in cur_w.rare_items],
                     key=lambda pair: pair[0].pos,
                 )
                 raw_hdr = (
@@ -1195,13 +1342,21 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 avail_raw_rows = max(1, raw_pane_h - 1)
                 # Render in 2 horizontal columns so up to ~12 variants are visible simultaneously
                 half_col = max(20, (w_usable - 2) // 2)
-                for idx_v, (v_it, tier_kind) in enumerate(all_raw[: avail_raw_rows * 2]):
+                for idx_v, (v_it, tier_kind) in enumerate(
+                    all_raw[: avail_raw_rows * 2]
+                ):
                     r_y = raw_top + 1 + (idx_v % avail_raw_rows)
                     r_x = 2 + (idx_v // avail_raw_rows) * (half_col + 2)
                     zyg = "1/1 Hom" if v_it.dosage >= 1.5 else "0/1 Het"
                     al_str = f" {v_it.allele_label:<7}" if v_it.allele_label else ""
-                    tok_str = f"tok#{v_it.base_token_id:<6}" if v_it.base_token_id > 0 else "ID-free   "
-                    norm_str = f" |Δf|={v_it.ntv3_norm:.2f}" if v_it.ntv3_norm > 0 else ""
+                    tok_str = (
+                        f"tok#{v_it.base_token_id:<6}"
+                        if v_it.base_token_id > 0
+                        else "ID-free   "
+                    )
+                    norm_str = (
+                        f" |Δf|={v_it.ntv3_norm:.2f}" if v_it.ntv3_norm > 0 else ""
+                    )
                     entry = f"{c_name}:{v_it.pos:>11,}{al_str}  {zyg}  [{tier_kind:<6} {tok_str}]{norm_str}"
                     v_attr = c_mag if tier_kind == "RARE" else curses.A_NORMAL
                     _safe_addstr(stdscr, r_y, r_x, entry, half_col, v_attr)
@@ -1212,8 +1367,17 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 "[-/=] p_ntv3  [n] Sim-NTv3  [g] Goto  [s] VCF Sample  [q] Quit"
             )
             if state.status_msg:
-                _safe_addstr(stdscr, max_y - 2, 1, f"Status: {state.status_msg}", w_usable, c_yel)
-            _safe_addstr(stdscr, max_y - 1, 0, help_bar.ljust(w_usable), w_usable, curses.A_REVERSE)
+                _safe_addstr(
+                    stdscr, max_y - 2, 1, f"Status: {state.status_msg}", w_usable, c_yel
+                )
+            _safe_addstr(
+                stdscr,
+                max_y - 1,
+                0,
+                help_bar.ljust(w_usable),
+                w_usable,
+                curses.A_REVERSE,
+            )
 
             stdscr.refresh()
             key = stdscr.getch()
@@ -1252,7 +1416,9 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                 state.roll_seed += 1
                 state.status_msg = f"Simulated NTv3 shattering: {'ON' if state.simulate_ntv3 else 'OFF'}"
             elif key in (ord("g"), ord("G"), ord("/")):
-                q = _prompt_bottom_line(stdscr, "Goto locus (e.g. chr19:44908684 or chr22):")
+                q = _prompt_bottom_line(
+                    stdscr, "Goto locus (e.g. chr19:44908684 or chr22):"
+                )
                 if q:
                     state.jump_to_locus(q)
             elif key in (ord("s"), ord("S")):
@@ -1278,7 +1444,9 @@ def print_stdout_summary(state: GenomicsExplorerState) -> None:
     )
     print("-" * 80)
     cur_w = state.current_window
-    bars, lbls = build_chrom_sparkline_rows(state.chrom_counts, cur_w.chrom_id if cur_w else None)
+    bars, lbls = build_chrom_sparkline_rows(
+        state.chrom_counts, cur_w.chrom_id if cur_w else None
+    )
     print(bars)
     print(lbls)
 
@@ -1299,10 +1467,14 @@ def print_stdout_summary(state: GenomicsExplorerState) -> None:
         )
         print("  EMA Teacher Tokens (top 6):")
         for tk in t_toks[:6]:
-            print(f"    - [{tk.kind:<12} id={tk.token_id:<6}] dosage={tk.dosage:.1f} | {tk.detail}")
+            print(
+                f"    - [{tk.kind:<12} id={tk.token_id:<6}] dosage={tk.dosage:.1f} | {tk.detail}"
+            )
         print("  Online Student Tokens (top 6):")
         for sk in s_toks[:6]:
-            print(f"    - [{sk.kind:<12} id={sk.token_id:<6}] dosage={sk.dosage:.1f} | {sk.detail}")
+            print(
+                f"    - [{sk.kind:<12} id={sk.token_id:<6}] dosage={sk.dosage:.1f} | {sk.detail}"
+            )
     print("=" * 80)
 
 
@@ -1316,14 +1488,38 @@ def build_parser(prog: str = "mulbio-view gen") -> argparse.ArgumentParser:
         type=str,
         help="Path to subject folder, static_gen.pt, static_variants.npz, or .vcf/.vcf.gz.",
     )
-    parser.add_argument("--sample", type=str, default=None, help="Sample ID to inspect in a multi-sample VCF.")
-    parser.add_argument("--region", type=str, default=None, help="Optional region filter (e.g. chr19:44800000-45000000).")
-    parser.add_argument("--grammar", type=Path, default=None, help="Optional path to gen_grammar_compiled.pt or .json.")
-    parser.add_argument("--catalog", type=Path, default=None, help="Optional path to unique_variants.tsv.gz.")
+    parser.add_argument(
+        "--sample",
+        type=str,
+        default=None,
+        help="Sample ID to inspect in a multi-sample VCF.",
+    )
+    parser.add_argument(
+        "--region",
+        type=str,
+        default=None,
+        help="Optional region filter (e.g. chr19:44800000-45000000).",
+    )
+    parser.add_argument(
+        "--grammar",
+        type=Path,
+        default=None,
+        help="Optional path to gen_grammar_compiled.pt or .json.",
+    )
+    parser.add_argument(
+        "--catalog",
+        type=Path,
+        default=None,
+        help="Optional path to unique_variants.tsv.gz.",
+    )
     parser.add_argument("--student-p-split", type=float, default=0.25)
     parser.add_argument("--student-p-ntv3", type=float, default=0.15)
     parser.add_argument("--max-vcf-sites", type=int, default=500_000)
-    parser.add_argument("--summary", action="store_true", help="Print non-interactive summary to stdout and exit.")
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print non-interactive summary to stdout and exit.",
+    )
     return parser
 
 

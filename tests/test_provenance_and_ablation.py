@@ -53,16 +53,21 @@ def _trunk_ckpt(tmp_path: Path, source: str | None) -> Path:
         provenance = make_provenance("tier3_real", cohorts={"adni": 20}, n_subjects=20)
     elif source == "simulated":
         provenance = make_provenance("simulated", detail="planted factors")
-    return save_checkpoint(model, tmp_path / f"jepa_{source or 'unstamped'}", provenance)
+    return save_checkpoint(
+        model, tmp_path / f"jepa_{source or 'unstamped'}", provenance
+    )
 
 
 # ------------------------------------------------------------------ 1. checkpoints
 
 
 @pytest.mark.parametrize(
-    ("source", "expected"), [("tier3_real", "tier3_real"), ("simulated", "simulated"), (None, "unknown")]
+    ("source", "expected"),
+    [("tier3_real", "tier3_real"), ("simulated", "simulated"), (None, "unknown")],
 )
-def test_provenance_round_trips_through_a_checkpoint(tmp_path: Path, source, expected) -> None:
+def test_provenance_round_trips_through_a_checkpoint(
+    tmp_path: Path, source, expected
+) -> None:
     from mulbio.eval.real_data import load_checkpoint_any
 
     path = _trunk_ckpt(tmp_path, source)
@@ -78,18 +83,24 @@ def test_a_simulated_trunk_is_refused_on_the_real_path(tmp_path: Path) -> None:
 
 def test_the_ablation_harness_can_opt_in(tmp_path: Path) -> None:
     path = _trunk_ckpt(tmp_path, "simulated")
-    encoders, _ = load_trunks({"ehr_tab": path}, device=CPU, fallback_dim=32, allow_simulated=True)
+    encoders, _ = load_trunks(
+        {"ehr_tab": path}, device=CPU, fallback_dim=32, allow_simulated=True
+    )
     assert "ehr_tab" in encoders
 
 
 def test_an_unstamped_checkpoint_still_loads(tmp_path: Path) -> None:
     """Refusing these would break every artifact written before stamping existed."""
-    encoders, _ = load_trunks({"ehr_tab": _trunk_ckpt(tmp_path, None)}, device=CPU, fallback_dim=32)
+    encoders, _ = load_trunks(
+        {"ehr_tab": _trunk_ckpt(tmp_path, None)}, device=CPU, fallback_dim=32
+    )
     assert "ehr_tab" in encoders
 
 
 def test_require_real_data_reports_what_it_found() -> None:
-    block = require_real_data({"data_provenance": {"source": "tier3_real", "n_subjects": 9}}, "x")
+    block = require_real_data(
+        {"data_provenance": {"source": "tier3_real", "n_subjects": 9}}, "x"
+    )
     assert block["n_subjects"] == 9
 
 
@@ -100,7 +111,9 @@ def _simulated(n: int = 200):
     torch.manual_seed(0)
     cohort = build_simulated_cohort(n, CPU, seed=0, grid=16, n_patches=8)
     encoders = {
-        "im": ImagingJEPA(in_channels=1, patch_size=8, embed_dim=32, num_heads=4, depth=2),
+        "im": ImagingJEPA(
+            in_channels=1, patch_size=8, embed_dim=32, num_heads=4, depth=2
+        ),
         "ehr_tab": EHRJEPA(vocab_size=512, embed_dim=32, num_heads=4, depth=2),
     }
     for enc in encoders.values():
@@ -108,7 +121,9 @@ def _simulated(n: int = 200):
     return cohort, encode_simulated_cohort(cohort, encoders)
 
 
-def test_the_planted_factors_are_recoverable_from_the_modality_that_carries_them() -> None:
+def test_the_planted_factors_are_recoverable_from_the_modality_that_carries_them() -> (
+    None
+):
     """If this fails the generator is broken, and every ablation built on it is noise."""
     from mulbio.eval.real_stages import build_real_stage4
 
@@ -117,7 +132,10 @@ def test_the_planted_factors_are_recoverable_from_the_modality_that_carries_them
     # `severity` is planted into the imaging and `inflammation` into the tabular EHR,
     # so each must be better recovered from its own modality than from the other.
     assert probes["im"]["severity"]["r2"] > probes["im"]["inflammation"]["r2"]
-    assert probes["ehr_tab"]["inflammation"]["r2"] > probes["ehr_tab"]["severity"]["r2"] - 0.5
+    assert (
+        probes["ehr_tab"]["inflammation"]["r2"]
+        > probes["ehr_tab"]["severity"]["r2"] - 0.5
+    )
 
 
 def test_a_simulated_cohort_never_labels_itself_real() -> None:
@@ -143,18 +161,31 @@ def _ablation_folder(tmp_path: Path, *, forge_schema: bool = False) -> Path:
     out = tmp_path / "ablations" / "a1"
     out.mkdir(parents=True)
     (out / "stage4_evaluation.json").write_text(
-        json.dumps({"source": "simulated", "probe_space": "im", "probes": {"im": {}},
-                    "availability": {"n_test": 5}, "unavailable": {}}),
+        json.dumps(
+            {
+                "source": "simulated",
+                "probe_space": "im",
+                "probes": {"im": {}},
+                "availability": {"n_test": 5},
+                "unavailable": {},
+            }
+        ),
         encoding="utf-8",
     )
     (out / "index.json").write_text(
-        json.dumps({
-            "schema_version": "1.0" if forge_schema else "ablation-1.0",
-            "source": "simulated", "model_id": "a1", "model_label": "A1",
-            "generated_at": "2026-01-01T00:00:00+00:00",
-            "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
-            "cohort": {}, "provenance": {}, "checkpoints": {},
-        }),
+        json.dumps(
+            {
+                "schema_version": "1.0" if forge_schema else "ablation-1.0",
+                "source": "simulated",
+                "model_id": "a1",
+                "model_label": "A1",
+                "generated_at": "2026-01-01T00:00:00+00:00",
+                "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
+                "cohort": {},
+                "provenance": {},
+                "checkpoints": {},
+            }
+        ),
         encoding="utf-8",
     )
     return out
@@ -162,9 +193,20 @@ def _ablation_folder(tmp_path: Path, *, forge_schema: bool = False) -> Path:
 
 def _render(results: Path, tmp_path: Path):
     return subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "build_pages_assets.py"),
-         "--results", str(results), "--out", str(tmp_path / "web"), "--model-id", "a1"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "build_pages_assets.py"),
+            "--results",
+            str(results),
+            "--out",
+            str(tmp_path / "web"),
+            "--model-id",
+            "a1",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
 
 

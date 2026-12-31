@@ -21,6 +21,7 @@ contract, and the `encode_*_batch` helpers that the cohort loop is built on.
 `real_stages` still calls `forward_jepa` with a real mask ratio, which is
 correct there -- measuring the masked objective is what it is for.
 """
+
 from __future__ import annotations
 
 import torch
@@ -44,7 +45,9 @@ NUM_PATCHES = (GRID // PATCH) ** 3
 
 def _imaging() -> tuple[ImagingJEPA, torch.Tensor]:
     torch.manual_seed(0)
-    model = ImagingJEPA(in_channels=1, patch_size=PATCH, embed_dim=DIM, num_heads=4, depth=2).eval()
+    model = ImagingJEPA(
+        in_channels=1, patch_size=PATCH, embed_dim=DIM, num_heads=4, depth=2
+    ).eval()
     gen = torch.Generator().manual_seed(1)
     return model, torch.randn(6, NUM_PATCHES, PATCH**3, generator=gen)
 
@@ -62,8 +65,15 @@ def _ehr() -> tuple[EHRJEPA, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
 def _genomic() -> tuple[GenomicJEPA, tuple[torch.Tensor, torch.Tensor]]:
     torch.manual_seed(0)
     model = GenomicJEPA(
-        embed_dim=DIM, block_size=8, num_heads=4, depth=2, predictor_depth=1,
-        vocab_size=VOCAB, ntv3_dim=8, num_window_set_queries=2, num_global_set_tokens=2,
+        embed_dim=DIM,
+        block_size=8,
+        num_heads=4,
+        depth=2,
+        predictor_depth=1,
+        vocab_size=VOCAB,
+        ntv3_dim=8,
+        num_window_set_queries=2,
+        num_global_set_tokens=2,
     ).eval()
     gen = torch.Generator().manual_seed(1)
     positions = torch.cumsum(torch.randint(10, 100, (6, SEQ), generator=gen), dim=1)
@@ -71,9 +81,14 @@ def _genomic() -> tuple[GenomicJEPA, tuple[torch.Tensor, torch.Tensor]]:
     return model, (positions, dosages)
 
 
-def _assert_row_zero_matches(single: torch.Tensor, batched: torch.Tensor, what: str) -> None:
+def _assert_row_zero_matches(
+    single: torch.Tensor, batched: torch.Tensor, what: str
+) -> None:
     torch.testing.assert_close(
-        single[0], batched[0], rtol=RTOL, atol=ATOL,
+        single[0],
+        batched[0],
+        rtol=RTOL,
+        atol=ATOL,
         msg=lambda default: (
             f"{what}: the same subject encoded alone and in a batch of {batched.shape[0]} "
             f"gave different embeddings, so every cohort latent depends on chunking.\n{default}"
@@ -84,7 +99,9 @@ def _assert_row_zero_matches(single: torch.Tensor, batched: torch.Tensor, what: 
 def test_imaging_encode_is_batch_invariant() -> None:
     model, patches = _imaging()
     with torch.no_grad():
-        _assert_row_zero_matches(model.encode(patches[:1]), model.encode(patches), "ImagingJEPA.encode")
+        _assert_row_zero_matches(
+            model.encode(patches[:1]), model.encode(patches), "ImagingJEPA.encode"
+        )
 
 
 def test_ehr_encode_is_batch_invariant() -> None:
@@ -139,13 +156,16 @@ def test_the_evaluation_path_sees_the_whole_scan() -> None:
     model, patches = _imaging()
     with torch.no_grad():
         kept, _ = model._trim_and_mask_patches(patches[:4], mask_ratio=0.0)
-    assert kept.shape[1] < NUM_PATCHES, (
-        "fixture no longer exercises the crop, so this test cannot catch a regression to it"
-    )
+    assert (
+        kept.shape[1] < NUM_PATCHES
+    ), "fixture no longer exercises the crop, so this test cannot catch a regression to it"
     with torch.no_grad():
         full = encode_im_batch(model, patches, CPU)
         direct = model.encode(patches)
     torch.testing.assert_close(
-        full, direct, rtol=RTOL, atol=ATOL,
+        full,
+        direct,
+        rtol=RTOL,
+        atol=ATOL,
         msg="encode_im_batch is not encoding the whole scan; it has gone back through forward_jepa",
     )

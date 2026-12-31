@@ -10,6 +10,7 @@ over the EXACT same `W` physical windows:
     variant demotion into the continuous NTv3 stream (`student_p_ntv3`).
   - Teacher view: Mostly intact haplotype macro-tokens (`teacher_p_split`, `p_ntv3=0`).
 """
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -64,7 +65,13 @@ class StochasticGenomicViewCompiler:
             self.k_dim = int(g_data.get("ntv3_dim", cfg.ntv3_dim))
             rules_t: torch.Tensor = g_data["merge_rules"]
             for row in rules_t.tolist():
-                w_id, ta, tb, t_new, m_pos = int(row[0]), int(row[1]), int(row[2]), int(row[3]), int(row[4])
+                w_id, ta, tb, t_new, m_pos = (
+                    int(row[0]),
+                    int(row[1]),
+                    int(row[2]),
+                    int(row[3]),
+                    int(row[4]),
+                )
                 self.rules_by_window.setdefault(w_id, []).append((ta, tb, t_new, m_pos))
             if isinstance(g_data.get("base_ntv3_deltas"), torch.Tensor):
                 self.ntv3_table = g_data["base_ntv3_deltas"]
@@ -96,14 +103,21 @@ class StochasticGenomicViewCompiler:
             c_items = common_by_win.get(w_id, [])
             r_items = rare_by_win.get(w_id, [])
 
-            active_id_map: dict[int, tuple[int, float]] = {}  # tok_id -> (lin_pos, dosage)
+            active_id_map: dict[int, tuple[int, float]] = (
+                {}
+            )  # tok_id -> (lin_pos, dosage)
             ntv3_accum: dict[int, torch.Tensor] = {}
-            oneoff_list: list[tuple[int, float, torch.Tensor]] = []  # (lin_pos, dosage, ntv3_vec)
+            oneoff_list: list[tuple[int, float, torch.Tensor]] = (
+                []
+            )  # (lin_pos, dosage, ntv3_vec)
 
             for lin_pos, base_tok, dos in c_items:
                 vec = (
                     self.ntv3_table[base_tok].float()
-                    if (self.ntv3_table is not None and base_tok < self.ntv3_table.shape[0])
+                    if (
+                        self.ntv3_table is not None
+                        and base_tok < self.ntv3_table.shape[0]
+                    )
                     else zero_ntv3
                 )
                 if eff_p_ntv3 > 0.0 and float(torch.rand(1).item()) < eff_p_ntv3:
@@ -127,7 +141,9 @@ class StochasticGenomicViewCompiler:
                         _, d_b = active_id_map.pop(tok_b)
                         active_id_map[new_tok] = (mid_pos, 0.5 * (d_a + d_b))
                         if self.has_ntv3:
-                            ntv3_accum[new_tok] = ntv3_accum.get(tok_a, zero_ntv3) + ntv3_accum.get(tok_b, zero_ntv3)
+                            ntv3_accum[new_tok] = ntv3_accum.get(
+                                tok_a, zero_ntv3
+                            ) + ntv3_accum.get(tok_b, zero_ntv3)
                             ntv3_accum.pop(tok_a, None)
                             ntv3_accum.pop(tok_b, None)
 
@@ -137,8 +153,7 @@ class StochasticGenomicViewCompiler:
                 (p_val, t_id, d_val, False, ntv3_accum.get(t_id, zero_ntv3))
                 for t_id, (p_val, d_val) in active_id_map.items()
             ] + [
-                (p_val, 0, d_val, True, vec_v)
-                for (p_val, d_val, vec_v) in oneoff_list
+                (p_val, 0, d_val, True, vec_v) for (p_val, d_val, vec_v) in oneoff_list
             ]
 
             if len(window_entries) > m_max:
@@ -181,17 +196,23 @@ class StochasticGenomicViewCompiler:
         for w_id, pos_v, tok_v, dos_v in zip(c_wins, c_pos, c_toks, c_dos, strict=True):
             common_by_win[int(w_id)].append((int(pos_v), int(tok_v), float(dos_v)))
 
-        rare_by_win: dict[int, list[tuple[int, float, torch.Tensor]]] = defaultdict(list)
+        rare_by_win: dict[int, list[tuple[int, float, torch.Tensor]]] = defaultdict(
+            list
+        )
         r_wins_t = raw_payload.get("rare_window_ids")
         if isinstance(r_wins_t, torch.Tensor) and r_wins_t.numel() > 0:
             r_wins = r_wins_t.tolist()
             r_pos = raw_payload["rare_positions"].tolist()
             r_dos = raw_payload["rare_dosages"].float().tolist()
             r_ntv3 = raw_payload.get("rare_ntv3_delta")
-            has_r_vec = isinstance(r_ntv3, torch.Tensor) and r_ntv3.shape[0] == len(r_wins)
+            has_r_vec = isinstance(r_ntv3, torch.Tensor) and r_ntv3.shape[0] == len(
+                r_wins
+            )
             if has_r_vec:
                 self.has_ntv3 = True
-            for idx, (w_id, pos_v, dos_v) in enumerate(zip(r_wins, r_pos, r_dos, strict=True)):
+            for idx, (w_id, pos_v, dos_v) in enumerate(
+                zip(r_wins, r_pos, r_dos, strict=True)
+            ):
                 vec = r_ntv3[idx].float() if (has_r_vec and r_ntv3.shape[-1] == k_dim) else zero_ntv3  # type: ignore[union-attr,index]
                 rare_by_win[int(w_id)].append((int(pos_v), float(dos_v), vec))
 
@@ -204,7 +225,9 @@ class StochasticGenomicViewCompiler:
             if self.is_train and n_occ > w_target:
                 edges = torch.linspace(0, n_occ, steps=w_target + 1).long()
                 widths = (edges[1:] - edges[:-1]).clamp(min=1)
-                picks = (edges[:-1] + (torch.rand(w_target) * widths.float()).long()).clamp(max=n_occ - 1)
+                picks = (
+                    edges[:-1] + (torch.rand(w_target) * widths.float()).long()
+                ).clamp(max=n_occ - 1)
                 chosen_windows = [occupied_windows[i] for i in picks.tolist()]
             else:
                 picks = torch.linspace(0, n_occ - 1, steps=w_target).long()
@@ -220,16 +243,24 @@ class StochasticGenomicViewCompiler:
             window_valid_mask[i] = True
         if n_valid_win < w_target:
             last_w = chosen_windows[-1] if chosen_windows else 0
-            window_coords[n_valid_win:] = torch.arange(1, w_target - n_valid_win + 1, dtype=torch.long) + last_w
+            window_coords[n_valid_win:] = (
+                torch.arange(1, w_target - n_valid_win + 1, dtype=torch.long) + last_w
+            )
 
         if self.is_train:
             student = self._compile_window_grid(
-                chosen_windows, common_by_win, rare_by_win,
-                p_split=self.cfg.student_p_split, p_ntv3=self.cfg.student_p_ntv3
+                chosen_windows,
+                common_by_win,
+                rare_by_win,
+                p_split=self.cfg.student_p_split,
+                p_ntv3=self.cfg.student_p_ntv3,
             )
             teacher = self._compile_window_grid(
-                chosen_windows, common_by_win, rare_by_win,
-                p_split=self.cfg.teacher_p_split, p_ntv3=self.cfg.teacher_p_ntv3
+                chosen_windows,
+                common_by_win,
+                rare_by_win,
+                p_split=self.cfg.teacher_p_split,
+                p_ntv3=self.cfg.teacher_p_ntv3,
             )
         else:
             student = self._compile_window_grid(

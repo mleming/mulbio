@@ -95,7 +95,7 @@ def build_simulated_cohort(
     n = n_subjects
     genetic = rnd(n)
     chrono_age = rnd(n)
-    severity = 0.45 * genetic + 0.86 * rnd(n)       # partly genetic, mostly not
+    severity = 0.45 * genetic + 0.86 * rnd(n)  # partly genetic, mostly not
     inflammation = rnd(n)
 
     sex_male = (torch.rand(n, generator=g) > 0.5).float()
@@ -128,7 +128,9 @@ def build_simulated_cohort(
     effect = rnd(n_variants) * 0.8
     logit = genetic.view(n, 1) * effect.view(1, n_variants)
     gen_dos = torch.binomial(
-        torch.full((n, n_variants), 2.0), torch.sigmoid(logit).clamp(0.02, 0.98), generator=g
+        torch.full((n, n_variants), 2.0),
+        torch.sigmoid(logit).clamp(0.02, 0.98),
+        generator=g,
     )
     # Loci are a property of the COHORT, not of a subject: a VCF has one fixed set of
     # variant sites and each sample carries a genotype at each of them. Drawing them
@@ -155,7 +157,9 @@ def build_simulated_cohort(
             + w_age * chrono_age.view(n, 1)
             + rnd(n, n_events) * 0.6
         )
-        times = torch.linspace(0.0, 24.0, n_events).unsqueeze(0).expand(n, -1).contiguous()
+        times = (
+            torch.linspace(0.0, 24.0, n_events).unsqueeze(0).expand(n, -1).contiguous()
+        )
         ehr[key] = (codes, vals, times)
 
     # --- clinical readout variables ---
@@ -163,8 +167,12 @@ def build_simulated_cohort(
         "polygenic_risk_score": genetic + 0.1 * rnd(n),
         "apoe4_carrier": (genetic > 0.6).float(),
         "brain_age_gap": 4.0 * chrono_age + 1.2 * severity + 0.8 * rnd(n),
-        "cognitive_score": (26.0 - 3.2 * severity - 0.9 * chrono_age + 0.7 * rnd(n)).clamp(0, 30),
-        "creatinine": (1.0 + 0.35 * inflammation + 0.12 * severity + 0.08 * rnd(n)).clamp_min(0.2),
+        "cognitive_score": (
+            26.0 - 3.2 * severity - 0.9 * chrono_age + 0.7 * rnd(n)
+        ).clamp(0, 30),
+        "creatinine": (
+            1.0 + 0.35 * inflammation + 0.12 * severity + 0.08 * rnd(n)
+        ).clamp_min(0.2),
         "haemoglobin": 13.5 - 1.1 * inflammation + 0.4 * rnd(n),
     }
 
@@ -184,9 +192,14 @@ def build_simulated_cohort(
     return SimulatedCohort(
         subject_ids=[f"SYN{i:05d}" for i in range(n)],
         cohort_of=[COHORT_LABELS[int(c)] for c in cohort_idx],
-        factors={"genetic": genetic, "chrono_age": chrono_age,
-                 "severity": severity, "inflammation": inflammation,
-                 "sex_male": sex_male, "cohort_idx": cohort_idx.float()},
+        factors={
+            "genetic": genetic,
+            "chrono_age": chrono_age,
+            "severity": severity,
+            "inflammation": inflammation,
+            "sex_male": sex_male,
+            "cohort_idx": cohort_idx.float(),
+        },
         targets=targets,
         im_patches=to(im_patches),
         volumes=to(volumes),
@@ -228,13 +241,16 @@ def encode_simulated_cohort(
                 out = enc.forward_jepa(cohort.im_patches.to(device), mask_ratio=0.0)
             elif mod == "gen":
                 out = enc.forward_jepa(
-                    cohort.gen_pos.long().to(device), cohort.gen_dos.float().to(device),
+                    cohort.gen_pos.long().to(device),
+                    cohort.gen_dos.float().to(device),
                     mask_ratio=0.0,
                 )
             elif mod in cohort.ehr:
                 codes, values, times = cohort.ehr[mod]
                 out = enc.forward_jepa(
-                    codes.long().to(device), values.float().to(device), times.float().to(device),
+                    codes.long().to(device),
+                    values.float().to(device),
+                    times.float().to(device),
                     forecast_horizon_ratio=0.0,
                 )
             else:
@@ -271,7 +287,9 @@ def encode_simulated_cohort(
         provenance={
             "source": "simulated",
             "n_subjects": n,
-            "cohorts": {c: cohort.cohort_of.count(c) for c in sorted(set(cohort.cohort_of))},
+            "cohorts": {
+                c: cohort.cohort_of.count(c) for c in sorted(set(cohort.cohort_of))
+            },
             "planted_factors": sorted(cohort.factors),
             "warning": (
                 "generative factors are planted, so every probe has a correct answer by "

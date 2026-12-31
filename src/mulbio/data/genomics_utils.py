@@ -8,6 +8,7 @@ and chromosome-partitioned 50 kb Set-BPE haplotype tensorization (`static_gen.pt
 Dataset scripts (`data/1000_genomes/*` and `data/adni/*`) call into these library
 functions with their fixed dataset constants rather than cross-executing scripts.
 """
+
 from __future__ import annotations
 
 import gc
@@ -102,7 +103,7 @@ ID_TO_CHROM: dict[int, str] = {
 class VcfStreamSource:
     outer_path: Path
     member_name: str | None = None
-    container_kind: str = "file"           # "file", "tar", or "zip"
+    container_kind: str = "file"  # "file", "tar", or "zip"
     forced_subject_id: str | None = None
 
     @property
@@ -135,7 +136,9 @@ class HashBinaryCallSpiller:
     def bucket_path(self, b_idx: int) -> Path:
         return self.spill_dir / f"calls_{b_idx:03d}.bin"
 
-    def write_call(self, sid_idx: int, chrom_id: int, pos: int, v_hash: int, dosage: int) -> None:
+    def write_call(
+        self, sid_idx: int, chrom_id: int, pos: int, v_hash: int, dosage: int
+    ) -> None:
         b = sid_idx % self.num_buckets
         fh = self._handles.get(b)
         if fh is None:
@@ -162,7 +165,11 @@ def _fast_first_vcf_in_tar(tar_path: Path) -> list[str]:
     if tar_path.name.lower().endswith(".vcf.tar"):
         with tarfile.open(tar_path, "r") as tf:
             first = tf.next()
-            if first is not None and first.isfile() and first.name.lower().endswith((".vcf", ".vcf.gz", ".vcf.bgz")):
+            if (
+                first is not None
+                and first.isfile()
+                and first.name.lower().endswith((".vcf", ".vcf.gz", ".vcf.bgz"))
+            ):
                 return [first.name]
     out: list[str] = []
     with tarfile.open(tar_path, "r:*") as tf:
@@ -193,15 +200,24 @@ def discover_vcf_sources(
                 VcfStreamSource(
                     outer_path=p,
                     container_kind="file",
-                    forced_subject_id=m_sid.group(1) if (m_sid and "_snps" in lower) else None,
+                    forced_subject_id=(
+                        m_sid.group(1) if (m_sid and "_snps" in lower) else None
+                    ),
                 )
             )
         elif include_tar and lower.endswith((".vcf.tar", ".tar", ".tar.gz", ".tgz")):
             try:
                 for member_name in _fast_first_vcf_in_tar(p):
-                    primary.append(VcfStreamSource(outer_path=p, member_name=member_name, container_kind="tar"))
+                    primary.append(
+                        VcfStreamSource(
+                            outer_path=p, member_name=member_name, container_kind="tar"
+                        )
+                    )
             except (tarfile.TarError, OSError) as err:
-                print(f"  [WARN] Could not index tar archive {p.name}: {err}", file=sys.stderr)
+                print(
+                    f"  [WARN] Could not index tar archive {p.name}: {err}",
+                    file=sys.stderr,
+                )
         elif include_snp_zips and lower.endswith(".zip"):
             try:
                 with zipfile.ZipFile(p, "r") as zf:
@@ -223,10 +239,17 @@ def discover_vcf_sources(
                             )
                         else:
                             primary.append(
-                                VcfStreamSource(outer_path=p, member_name=info.filename, container_kind="zip")
+                                VcfStreamSource(
+                                    outer_path=p,
+                                    member_name=info.filename,
+                                    container_kind="zip",
+                                )
                             )
             except (zipfile.BadZipFile, OSError) as err:
-                print(f"  [WARN] Could not index zip archive {p.name}: {err}", file=sys.stderr)
+                print(
+                    f"  [WARN] Could not index zip archive {p.name}: {err}",
+                    file=sys.stderr,
+                )
 
     return primary, fallback_zips
 
@@ -249,7 +272,9 @@ def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[IO[str]]:
             else ["unzip", "-p", str(src.outer_path), str(src.member_name)]
         )
         if src.inner_is_gz:
-            p_extract = subprocess.Popen(extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p_extract = subprocess.Popen(
+                extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
             assert p_extract.stdout is not None
             if _DECOMPRESS_BIN is not None:
                 p_decomp = subprocess.Popen(
@@ -266,7 +291,9 @@ def open_vcf_source_stream(src: VcfStreamSource) -> Iterator[IO[str]]:
                 assert p_decomp.stdout is not None
                 yield p_decomp.stdout
             else:
-                gz_wrapper = gzip.open(p_extract.stdout, mode="rt", encoding="utf-8", errors="replace")
+                gz_wrapper = gzip.open(
+                    p_extract.stdout, mode="rt", encoding="utf-8", errors="replace"
+                )
                 yield gz_wrapper
         else:
             p_decomp = subprocess.Popen(
@@ -364,7 +391,9 @@ def stream_vcf_nonref_calls(
             vcf = VCF(str(src.outer_path), samples=sorted(raw_sample_to_sid_idx.keys()))
             if vcf.samples:
                 sample_idx_list = [
-                    raw_sample_to_sid_idx[raw_s] for raw_s in vcf.samples if raw_s in raw_sample_to_sid_idx
+                    raw_sample_to_sid_idx[raw_s]
+                    for raw_s in vcf.samples
+                    if raw_s in raw_sample_to_sid_idx
                 ]
             elif len(raw_sample_to_sid_idx) == 1:
                 sample_idx_list = [next(iter(raw_sample_to_sid_idx.values()))]
@@ -393,7 +422,8 @@ def stream_vcf_nonref_calls(
                 ref = str(var.REF).upper()
                 raw_var_alts = [str(a).upper() if a else "" for a in (var.ALT or ())]
                 valid_alt_indices = [
-                    idx for idx, a in enumerate(raw_var_alts, start=1)
+                    idx
+                    for idx, a in enumerate(raw_var_alts, start=1)
                     if _is_valid_alt_allele(ref, a, snps_only)
                 ]
                 if not valid_alt_indices:
@@ -409,7 +439,9 @@ def stream_vcf_nonref_calls(
                     alt = raw_var_alts[0]
                     carriers: list[tuple[int, int]] = []
                     for s_idx, gt in zip(sample_idx_list, var.genotypes, strict=False):
-                        dos = (1 if gt[0] == 1 else 0) + (1 if (len(gt) > 1 and gt[1] == 1) else 0)
+                        dos = (1 if gt[0] == 1 else 0) + (
+                            1 if (len(gt) > 1 and gt[1] == 1) else 0
+                        )
                         if dos > 0:
                             carriers.append((s_idx, min(2, dos)))
                     if carriers:
@@ -426,7 +458,9 @@ def stream_vcf_nonref_calls(
                                 d_map[s_idx] = min(2, d_map.get(s_idx, 0) + 1)
                     for alt_idx in sorted(per_alt):
                         emitted_sites += 1
-                        yield chrom_id, int(var.POS), ref, raw_var_alts[alt_idx - 1], list(per_alt[alt_idx].items())
+                        yield chrom_id, int(var.POS), ref, raw_var_alts[
+                            alt_idx - 1
+                        ], list(per_alt[alt_idx].items())
 
                 if max_variants is not None and scanned >= max_variants:
                     break
@@ -441,7 +475,10 @@ def stream_vcf_nonref_calls(
                 continue
             if line.startswith("#CHROM"):
                 header = line.rstrip("\r\n").split("\t")
-                if src.forced_subject_id is not None and src.forced_subject_id in raw_sample_to_sid_idx:
+                if (
+                    src.forced_subject_id is not None
+                    and src.forced_subject_id in raw_sample_to_sid_idx
+                ):
                     forced_idx = raw_sample_to_sid_idx[src.forced_subject_id]
                     chosen_col = 9
                     for c_i, col_name in enumerate(header[9:], start=9):
@@ -494,7 +531,8 @@ def stream_vcf_nonref_calls(
             raw_alts = [a.upper() for a in fixed_cols[4].split(",")]
             n_alts = len(raw_alts)
             valid_alt_indices = [
-                idx for idx, a in enumerate(raw_alts, start=1)
+                idx
+                for idx, a in enumerate(raw_alts, start=1)
                 if _is_valid_alt_allele(ref, a, snps_only)
             ]
             if not valid_alt_indices:
@@ -510,7 +548,10 @@ def stream_vcf_nonref_calls(
                     if col_i >= len(parts):
                         continue
                     gt_f = parts[col_i]
-                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:")) or gt_f == "0":
+                    if (
+                        gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:"))
+                        or gt_f == "0"
+                    ):
                         continue
                     for _, dos in _parse_gt_alt_dosages(gt_f, 1):
                         carriers.append((s_idx, min(2, dos)))
@@ -524,20 +565,27 @@ def stream_vcf_nonref_calls(
                     if col_i >= len(parts):
                         continue
                     gt_f = parts[col_i]
-                    if gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:")) or gt_f == "0":
+                    if (
+                        gt_f.startswith(("0|0", "0/0", "./.", ".|.", "0:"))
+                        or gt_f == "0"
+                    ):
                         continue
                     for alt_idx, dos in _parse_gt_alt_dosages(gt_f, n_alts):
                         if alt_idx in valid_set:
                             per_alt_carriers[alt_idx].append((s_idx, min(2, dos)))
                 for alt_idx in sorted(per_alt_carriers):
                     emitted_sites += 1
-                    yield chrom_id, pos, ref, raw_alts[alt_idx - 1], per_alt_carriers[alt_idx]
+                    yield chrom_id, pos, ref, raw_alts[alt_idx - 1], per_alt_carriers[
+                        alt_idx
+                    ]
 
             if max_variants is not None and scanned >= max_variants:
                 break
 
 
-def _merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_single_pass_disjoint: bool) -> int:
+def _merge_catalog_shards(
+    shard_paths: list[Path], final_cat_path: Path, is_single_pass_disjoint: bool
+) -> int:
     if not shard_paths:
         return 0
     tmp_final = final_cat_path.parent / ".tmp_unique_variants.tsv.gz"
@@ -558,7 +606,9 @@ def _merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_sing
     part_dir = final_cat_path.parent / ".tmp_cat_parts"
     part_dir.mkdir(parents=True, exist_ok=True)
     n_parts = 32
-    part_handles = [open(part_dir / f"p_{i:02d}.tsv", "w", encoding="utf-8") for i in range(n_parts)]
+    part_handles = [
+        open(part_dir / f"p_{i:02d}.tsv", "w", encoding="utf-8") for i in range(n_parts)
+    ]
     try:
         for sp in shard_paths:
             with gzip.open(sp, "rt", encoding="utf-8") as gz_in:
@@ -589,9 +639,12 @@ def _merge_catalog_shards(shard_paths: list[Path], final_cat_path: Path, is_sing
                     else:
                         agg[vh][4] = int(cast(int, agg[vh][4])) + cnt
             for vh, meta in sorted(
-                agg.items(), key=lambda kv: (str(kv[1][0]), int(cast(int, kv[1][1])), kv[0])
+                agg.items(),
+                key=lambda kv: (str(kv[1][0]), int(cast(int, kv[1][1])), kv[0]),
             ):
-                gz_out.write(f"{vh}\t{meta[0]}\t{meta[1]}\t{meta[2]}\t{meta[3]}\t{meta[4]}\n")
+                gz_out.write(
+                    f"{vh}\t{meta[0]}\t{meta[1]}\t{meta[2]}\t{meta[3]}\t{meta[4]}\n"
+                )
                 total_unique += 1
             p_file.unlink(missing_ok=True)
 
@@ -623,13 +676,22 @@ def _commit_binary_buckets_to_tier2(
             bin_path.unlink(missing_ok=True)
             continue
 
-        ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb)
+        ensure_free_space(
+            tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb
+        )
         records = np.fromfile(bin_path, dtype=CALL_DTYPE)
         if records.size == 0:
             bin_path.unlink(missing_ok=True)
             continue
 
-        order = np.lexsort((records["allele_hash"], records["pos"], records["chrom_id"], records["sid_idx"]))
+        order = np.lexsort(
+            (
+                records["allele_hash"],
+                records["pos"],
+                records["chrom_id"],
+                records["sid_idx"],
+            )
+        )
         records = records[order]
         del order
 
@@ -709,7 +771,9 @@ def run_genomics_preprocess(
         raw_source, include_tar=include_tar, include_snp_zips=include_snp_zips
     )
     if not primary_sources and not fallback_zip_sources:
-        print(f"[GEN-DISCOVER] No VCF archives found under {raw_source}; skipping `gen`.")
+        print(
+            f"[GEN-DISCOVER] No VCF archives found under {raw_source}; skipping `gen`."
+        )
         return 0
 
     print(
@@ -718,7 +782,9 @@ def run_genomics_preprocess(
         f"decompressor={decompressor_name()}"
     )
 
-    allowed = {normalize_subject_id(str(s), dataset) for s in subjects} if subjects else None
+    allowed = (
+        {normalize_subject_id(str(s), dataset) for s in subjects} if subjects else None
+    )
     max_subj = resolve_subject_limit(max_subjects)
 
     discovered_subjects: list[str] = []
@@ -731,7 +797,12 @@ def run_genomics_preprocess(
 
     cached_panel_samples: dict[str, list[str]] = {}
     for src in primary_sources:
-        panel_prefix = re.sub(r"\.chr(?:[0-9]{1,2}|X|Y|MT|M)\b.*\.vcf(?:\.gz|\.bgz)?$", "", src.outer_path.name, flags=re.IGNORECASE)
+        panel_prefix = re.sub(
+            r"\.chr(?:[0-9]{1,2}|X|Y|MT|M)\b.*\.vcf(?:\.gz|\.bgz)?$",
+            "",
+            src.outer_path.name,
+            flags=re.IGNORECASE,
+        )
         if panel_prefix != src.outer_path.name and panel_prefix in cached_panel_samples:
             raw_samples = cached_panel_samples[panel_prefix]
         else:
@@ -753,7 +824,9 @@ def run_genomics_preprocess(
             if allowed is not None and norm_sid not in allowed:
                 continue
             gen_dir = get_subject_dir(dataset, "2_preprocessed", norm_sid, "gen")
-            if not overwrite and is_modality_complete(gen_dir, ".npz", allow_static=True):
+            if not overwrite and is_modality_complete(
+                gen_dir, ".npz", allow_static=True
+            ):
                 continue
             if norm_sid not in seen_target_set:
                 if max_subj is None or len(discovered_subjects) < max_subj:
@@ -807,7 +880,9 @@ def run_genomics_preprocess(
         )
 
     if not discovered_subjects:
-        print(f"[GEN-SUMMARY] 0 new {dataset} genomic subjects to preprocess (use --overwrite to rebuild).")
+        print(
+            f"[GEN-SUMMARY] 0 new {dataset} genomic subjects to preprocess (use --overwrite to rebuild)."
+        )
         return 0
 
     idx_to_sid = sorted(discovered_subjects)
@@ -815,7 +890,8 @@ def run_genomics_preprocess(
     tier2_root = get_tier_dir(dataset, "2_preprocessed")
 
     runnable_sources = [
-        s for s in active_sources
+        s
+        for s in active_sources
         if any(ns in sid_to_idx for ns in source_raw_to_norm.get(s, {}).values())
     ]
 
@@ -828,7 +904,9 @@ def run_genomics_preprocess(
 
     tier2_root.mkdir(parents=True, exist_ok=True)
     ensure_free_space(tier2_root, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
-    spiller = HashBinaryCallSpiller(tier2_root / ".tmp_gen_spill", num_buckets=num_buckets)
+    spiller = HashBinaryCallSpiller(
+        tier2_root / ".tmp_gen_spill", num_buckets=num_buckets
+    )
     shard_dir = tier2_root / ".tmp_cat_shards"
     if shard_dir.exists():
         shutil.rmtree(shard_dir)
@@ -838,11 +916,17 @@ def run_genomics_preprocess(
     try:
         for src_i, src in enumerate(runnable_sources):
             file_map = source_raw_to_norm.get(src, {})
-            raw_to_idx = {raw_s: sid_to_idx[norm_sid] for raw_s, norm_sid in file_map.items() if norm_sid in sid_to_idx}
+            raw_to_idx = {
+                raw_s: sid_to_idx[norm_sid]
+                for raw_s, norm_sid in file_map.items()
+                if norm_sid in sid_to_idx
+            }
             if not raw_to_idx:
                 continue
 
-            ensure_free_space(tier2_root, extra_bytes=256 * (1024**2), min_free_gb=min_free_gb)
+            ensure_free_space(
+                tier2_root, extra_bytes=256 * (1024**2), min_free_gb=min_free_gb
+            )
             print(
                 f"[VCF {src_i + 1}/{len(runnable_sources)}] Streaming {src.display_name} "
                 f"for {len(raw_to_idx):,} target subject(s) (RSS={current_rss_mb():.0f} MB)..."
@@ -860,7 +944,9 @@ def run_genomics_preprocess(
                 ):
                     v_hash = hash_variant_id(chrom_id, pos, ref, alt)
                     chrom_str = ID_TO_CHROM.get(chrom_id, f"chr{chrom_id}")
-                    shard_gz.write(f"{v_hash}\t{chrom_str}\t{pos}\t{ref}\t{alt}\t{len(carriers)}\n")
+                    shard_gz.write(
+                        f"{v_hash}\t{chrom_str}\t{pos}\t{ref}\t{alt}\t{len(carriers)}\n"
+                    )
                     wrote_shard_rows += 1
 
                     for s_idx, dosage in carriers:
@@ -881,9 +967,15 @@ def run_genomics_preprocess(
 
         if catalog_shards:
             cat_path = tier2_root / "unique_variants.tsv.gz"
-            is_disjoint_panels = (multi_sample_count == len(runnable_sources)) and (fallback_added_subjects == 0)
-            n_unique = _merge_catalog_shards(catalog_shards, cat_path, is_single_pass_disjoint=is_disjoint_panels)
-            print(f"[GEN-CATALOG] Wrote {n_unique:,} unique variants to {cat_path} (RSS={current_rss_mb():.0f} MB)")
+            is_disjoint_panels = (multi_sample_count == len(runnable_sources)) and (
+                fallback_added_subjects == 0
+            )
+            n_unique = _merge_catalog_shards(
+                catalog_shards, cat_path, is_single_pass_disjoint=is_disjoint_panels
+            )
+            print(
+                f"[GEN-CATALOG] Wrote {n_unique:,} unique variants to {cat_path} (RSS={current_rss_mb():.0f} MB)"
+            )
 
     finally:
         spiller.cleanup_dir()
@@ -904,7 +996,9 @@ def linear_window_id(chrom_id: int, pos: int, window_bp: int) -> int:
     return int(chrom_id) * windows_per_chrom + (int(pos) // window_bp)
 
 
-def _load_chrom_slice(npz_path: Path, target_chrom: int) -> tuple[np.ndarray, np.ndarray]:
+def _load_chrom_slice(
+    npz_path: Path, target_chrom: int
+) -> tuple[np.ndarray, np.ndarray]:
     with np.load(npz_path) as data:
         chroms = data["chrom_id"]
         if chroms.size == 0:
@@ -942,7 +1036,9 @@ def fit_window_set_grammar(
         if (tier2_root / sid / "gen" / "static_variants.npz").is_file()
     ]
     if not train_npz_paths:
-        raise FileNotFoundError(f"No training `static_variants.npz` files found in {tier2_root}")
+        raise FileNotFoundError(
+            f"No training `static_variants.npz` files found in {tier2_root}"
+        )
 
     present_chroms = _discover_present_chroms(train_npz_paths)
     chrom_labels = ", ".join(ID_TO_CHROM.get(c, f"chr{c}") for c in present_chroms)
@@ -1018,7 +1114,9 @@ def fit_window_set_grammar(
         t0 = time.monotonic()
 
         subj_window_sets: dict[int, list[set[int]]] = defaultdict(list)
-        tok_to_pos: dict[int, int] = {tok_id: lin_pos for tok_id, lin_pos in local_map.values()}
+        tok_to_pos: dict[int, int] = {
+            tok_id: lin_pos for tok_id, lin_pos in local_map.values()
+        }
 
         for npz_p in train_npz_paths:
             pos_arr, hash_arr = _load_chrom_slice(npz_p, c_id)
@@ -1116,7 +1214,11 @@ def _save_compiled_grammar_pt(
     min_free_gb: float,
 ) -> None:
     rules = grammar.get("merge_rules", [])
-    rules_t = torch.tensor(rules, dtype=torch.long) if rules else torch.zeros((0, 5), dtype=torch.long)
+    rules_t = (
+        torch.tensor(rules, dtype=torch.long)
+        if rules
+        else torch.zeros((0, 5), dtype=torch.long)
+    )
     obs_win_t = torch.tensor(grammar.get("observed_windows", []), dtype=torch.long)
 
     num_base = int(grammar["num_base_tokens"])
@@ -1201,7 +1303,9 @@ def _build_subject_base_tensor(
     else:
         pad_n = fallback_seq_len - all_pos.numel()
         last_p = int(all_pos[-1].item()) if all_pos.numel() > 0 else 0
-        fb_pos = torch.cat([all_pos, torch.arange(1, pad_n + 1, dtype=torch.long) + last_p], dim=0)
+        fb_pos = torch.cat(
+            [all_pos, torch.arange(1, pad_n + 1, dtype=torch.long) + last_p], dim=0
+        )
         fb_dos = torch.cat([all_dos, torch.zeros(pad_n, dtype=torch.float32)], dim=0)
 
     payload: dict[str, Any] = {
@@ -1255,12 +1359,16 @@ def run_genomics_tensorize(
     all_sids = sorted(
         d.name
         for d in tier2_root.iterdir()
-        if d.is_dir() and not d.name.startswith(".") and (d / "gen" / "static_variants.npz").is_file()
+        if d.is_dir()
+        and not d.name.startswith(".")
+        and (d / "gen" / "static_variants.npz").is_file()
     )
     if not all_sids:
         return 0
 
-    allowed = {normalize_subject_id(str(s), dataset) for s in subjects} if subjects else None
+    allowed = (
+        {normalize_subject_id(str(s), dataset) for s in subjects} if subjects else None
+    )
     filtered_sids = [s for s in all_sids if (allowed is None or s in allowed)]
     limit = resolve_subject_limit(max_subjects)
     target_sids = filtered_sids[:limit] if limit is not None else filtered_sids
@@ -1298,7 +1406,9 @@ def run_genomics_tensorize(
 
     ntv3_path = tier2_root / "ntv3_deltas.pt"
     ntv3_lookup: dict[int, torch.Tensor] | None = (
-        torch.load(ntv3_path, map_location="cpu", weights_only=True) if ntv3_path.is_file() else None
+        torch.load(ntv3_path, map_location="cpu", weights_only=True)
+        if ntv3_path.is_file()
+        else None
     )
 
     tier3_root.mkdir(parents=True, exist_ok=True)
@@ -1310,12 +1420,15 @@ def run_genomics_tensorize(
         ntv3_dim=ntv3_dim,
         min_free_gb=min_free_gb,
     )
-    print(f"[GRAMMAR:{dataset}] Wrote compiled runtime merge table -> {compiled_pt_path} (RSS={current_rss_mb():.0f} MB)")
+    print(
+        f"[GRAMMAR:{dataset}] Wrote compiled runtime merge table -> {compiled_pt_path} (RSS={current_rss_mb():.0f} MB)"
+    )
 
     eff_win_bp = int(grammar["window_bp"])
     vocab_size = int(grammar["vocab_size"])
     hash_to_base_tok: dict[int, int] = {
-        int(vh_str): int(info["token_id"]) for vh_str, info in grammar["base_tokens"].items()
+        int(vh_str): int(info["token_id"])
+        for vh_str, info in grammar["base_tokens"].items()
     }
     del grammar
     gc.collect()
@@ -1326,7 +1439,9 @@ def run_genomics_tensorize(
         npz_path = tier2_root / sid / "gen" / "static_variants.npz"
         out_gen_dir = get_subject_dir(dataset, "3_tensor", sid, "gen")
         pt_path = out_gen_dir / "static_gen.pt"
-        if not overwrite and is_modality_complete(out_gen_dir, ".pt", allow_static=True):
+        if not overwrite and is_modality_complete(
+            out_gen_dir, ".pt", allow_static=True
+        ):
             continue
 
         payload = _build_subject_base_tensor(
@@ -1343,7 +1458,9 @@ def run_genomics_tensorize(
             subject_id=sid,
             modality="gen",
             extra_covariates={
-                "num_common_base_variants": int(payload["common_base_token_ids"].numel()),
+                "num_common_base_variants": int(
+                    payload["common_base_token_ids"].numel()
+                ),
                 "num_rare_variants": int(payload["rare_positions"].numel()),
             },
         )

@@ -1,4 +1,5 @@
 """Unit tests for Hugging Face Hub weight loading (mocked) and Cloud Run FastAPI endpoints."""
+
 from __future__ import annotations
 
 from pathlib import Path

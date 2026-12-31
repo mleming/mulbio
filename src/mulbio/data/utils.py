@@ -6,6 +6,7 @@ longitudinal temporal-anchoring helpers for MulBio dataset pipelines:
 
     data/<dataset>/{1_raw,2_preprocessed,3_tensor}/<subject_id>/{im,ehr_txt,ehr_tab,gen}/
 """
+
 from __future__ import annotations
 
 import contextlib as _u_contextlib
@@ -35,7 +36,8 @@ def _iter_files_recursive(root_dir: _u_Path) -> list[_u_Path]:
     if not root_dir.is_dir():
         return []
     return sorted(
-        p for p in root_dir.rglob("*")
+        p
+        for p in root_dir.rglob("*")
         if p.is_file() and not p.name.startswith((".", ".tmp_"))
     )
 
@@ -52,8 +54,8 @@ def _scandir_recursive_files(root_dir: _u_os.PathLike[str] | str):
                 yield from _walk(ent.path)
             else:
                 yield ent
-    yield _walk(root_dir)
 
+    yield _walk(root_dir)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -122,7 +124,9 @@ def open_text_stream(path: Path) -> Iterator[IO[str]]:
             assert proc.stdout is not None
             yield proc.stdout
         elif is_gz:
-            fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
+            fh = gzip.open(
+                path, mode="rt", encoding="utf-8", errors="replace", newline=""
+            )
             yield fh
         else:
             fh = open(path, encoding="utf-8", errors="replace", newline="")
@@ -165,11 +169,14 @@ def is_modality_complete(mod_dir: Path, ext: str, allow_static: bool = False) ->
     """
     if not mod_dir.is_dir():
         return False
-    files = [p for p in mod_dir.glob(f"*{ext}") if p.is_file() and not p.name.startswith(".")]
+    files = [
+        p for p in mod_dir.glob(f"*{ext}") if p.is_file() and not p.name.startswith(".")
+    ]
     if not files:
         return False
     return all(
-        bool(TEMPORAL_PREFIX_RE.match(p.name)) or (allow_static and p.name.startswith("static_"))
+        bool(TEMPORAL_PREFIX_RE.match(p.name))
+        or (allow_static and p.name.startswith("static_"))
         for p in files
     )
 
@@ -191,7 +198,9 @@ def normalize_dicom_dt(date_str: str | None, time_str: str | None = None) -> str
         clean_t = re.sub(r"[^0-9]", "", time_str.strip().split(".")[0])
         if clean_t:
             # Handle both 4-digit HHMM and 6-digit HHMMSS (or zero-padded numeric DICOM TM)
-            t_pad = clean_t.zfill(6)[:6] if len(clean_t) in (5, 6) else (clean_t + "00")[:6]
+            t_pad = (
+                clean_t.zfill(6)[:6] if len(clean_t) in (5, 6) else (clean_t + "00")[:6]
+            )
             if len(clean_t) >= 4:
                 hh, mm, ss = int(t_pad[:2]), int(t_pad[2:4]), int(t_pad[4:6])
                 if hh < 24 and mm < 60 and ss < 60 and (hh, mm) != (0, 0):
@@ -226,12 +235,17 @@ def deterministic_train_subset(
     else:
         ordered = sorted(
             subject_ids,
-            key=lambda sid: hashlib.sha256(f"{seed}:{dataset}:{sid}".encode()).hexdigest() + f":{sid}",
+            key=lambda sid: hashlib.sha256(
+                f"{seed}:{dataset}:{sid}".encode()
+            ).hexdigest()
+            + f":{sid}",
         )
         n_train = max(1, int(len(ordered) * train_ratio))
         chosen = set(ordered[:n_train])
     if tier_root is not None:
-        write_fit_manifest(tier_root, dataset, chosen, seed=seed, train_ratio=train_ratio)
+        write_fit_manifest(
+            tier_root, dataset, chosen, seed=seed, train_ratio=train_ratio
+        )
     return chosen
 
 
@@ -292,7 +306,11 @@ def upsert_subject_timeline(
         else:
             best = min((old_t0, candidate_t0_iso), key=lambda s: parse_iso_timestamp(s))
             resolved_t0 = rebase_subject_t0_if_earlier(dataset, tier, subject_id, best)
-            resolved_src = t0_source if resolved_t0 != old_t0 and t0_source else (old_src or t0_source)
+            resolved_src = (
+                t0_source
+                if resolved_t0 != old_t0 and t0_source
+                else (old_src or t0_source)
+            )
 
     merged_mods = sorted(set(existing.get("modalities_present", [])) | {modality})
     merged_cov = {**existing.get("static_covariates", {}), **(static_covariates or {})}
@@ -323,7 +341,9 @@ def sync_tier3_timeline(
     """Propagate and merge Tier-2 `subject_timeline.json` into Tier-3 for `modality`."""
     t2_tl = read_subject_timeline(dataset, "2_preprocessed", subject_id) or {}
     t2_src = str(t2_tl.get("t0_source") or "")
-    t2_t0 = t2_tl.get("t0_iso") if isinstance(t2_tl.get("t0_iso"), str) else fallback_t0_iso
+    t2_t0 = (
+        t2_tl.get("t0_iso") if isinstance(t2_tl.get("t0_iso"), str) else fallback_t0_iso
+    )
     is_placeholder = (t2_src == STATIC_PLACEHOLDER_SOURCE) and (fallback_t0_iso is None)
 
     return upsert_subject_timeline(
@@ -334,10 +354,14 @@ def sync_tier3_timeline(
         candidate_t0_iso=t2_t0,
         t0_source=t2_src,
         date_shift_note=str(t2_tl.get("date_shift_note") or ""),
-        static_covariates={**t2_tl.get("static_covariates", {}), **(extra_covariates or {})},
+        static_covariates={
+            **t2_tl.get("static_covariates", {}),
+            **(extra_covariates or {}),
+        },
         censoring=t2_tl.get("censoring", {}),
         is_static_placeholder=is_placeholder,
     )
+
 
 class DiskSpaceError(RuntimeError):
     """Raised when free disk space would drop below the configured safety floor."""
@@ -347,9 +371,12 @@ class DiskSpaceError(RuntimeError):
 # Directory & Path Helpers
 # ---------------------------------------------------------------------------
 
+
 def get_tier_dir(dataset: str, tier: TierName) -> Path:
     if tier not in VALID_TIERS:
-        raise ValueError(f"Invalid tier {tier!r}; expected one of {sorted(VALID_TIERS)}")
+        raise ValueError(
+            f"Invalid tier {tier!r}; expected one of {sorted(VALID_TIERS)}"
+        )
     path = DATA_ROOT / dataset / tier
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -357,7 +384,9 @@ def get_tier_dir(dataset: str, tier: TierName) -> Path:
 
 def get_subject_root(dataset: str, tier: TierName, subject_id: str) -> Path:
     if tier == "1_raw":
-        raise ValueError("1_raw remains unsplit by subject; use 2_preprocessed or 3_tensor.")
+        raise ValueError(
+            "1_raw remains unsplit by subject; use 2_preprocessed or 3_tensor."
+        )
     return get_tier_dir(dataset, tier) / str(subject_id)
 
 
@@ -393,6 +422,7 @@ def iter_subject_modality_dirs(
 # ---------------------------------------------------------------------------
 # Disk Guardrails & Atomic Staging
 # ---------------------------------------------------------------------------
+
 
 def ensure_free_space(
     target_path: Path,
@@ -445,7 +475,9 @@ def save_tensor_atomic(
     import torch
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    ensure_free_space(out_path.parent, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb)
+    ensure_free_space(
+        out_path.parent, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb
+    )
     fd, tmp_name = tempfile.mkstemp(
         dir=out_path.parent,
         prefix=f".tmp_{out_path.stem}_",
@@ -464,6 +496,7 @@ def save_tensor_atomic(
 # ---------------------------------------------------------------------------
 # Zip Indexing & Streaming Extraction
 # ---------------------------------------------------------------------------
+
 
 def index_zip_by_regex(
     zf: zipfile.ZipFile,
@@ -524,7 +557,9 @@ def extract_folder_from_zip(
                 continue
             target = (dest_dir / rel_name).resolve()
             if not str(target).startswith(str(dest_resolved)):
-                raise ValueError(f"Unsafe zip path traversal detected: {member.filename}")
+                raise ValueError(
+                    f"Unsafe zip path traversal detected: {member.filename}"
+                )
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(member, "r") as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst, length=1024 * 1024)
@@ -538,6 +573,7 @@ def extract_folder_from_zip(
 # ---------------------------------------------------------------------------
 # Longitudinal Timestamps, Filenames & Subject Timelines
 # ---------------------------------------------------------------------------
+
 
 def parse_iso_timestamp(iso_str: str) -> datetime:
     """Parse `YYYY-MM-DD`, `YYYY-MM-DDTHHMM`, or full ISO-8601 into a naive datetime."""
@@ -572,7 +608,9 @@ def format_temporal_filename(
     Format `YYYY-MM-DD[THHMM]_d±NNNNN_<descriptor><ext>`, sorting chronologically via `ls`.
     """
     dt = parse_iso_timestamp(acq_iso)
-    date_token = dt.strftime("%Y-%m-%dT%H%M") if include_time_hm else dt.strftime("%Y-%m-%d")
+    date_token = (
+        dt.strftime("%Y-%m-%dT%H%M") if include_time_hm else dt.strftime("%Y-%m-%d")
+    )
     day_offset = int(round(compute_days_from_t0(acq_iso, t0_iso)))
     sign = "+" if day_offset >= 0 else "-"
     day_token = f"d{sign}{abs(day_offset):05d}"
@@ -793,7 +831,12 @@ def rebase_subject_t0_if_earlier(
 def parse_dataset_list(dataset_spec: object) -> list[str]:
     """Normalize a single cohort name, `+`/`,`-delimited string, or list of cohorts into ordered cohort names."""
     if isinstance(dataset_spec, str):
-        tokens = [t.strip() for part in dataset_spec.split("+") for t in part.split(",") if t.strip()]
+        tokens = [
+            t.strip()
+            for part in dataset_spec.split("+")
+            for t in part.split(",")
+            if t.strip()
+        ]
     elif isinstance(dataset_spec, (list, tuple, set)):
         tokens = []
         for item in dataset_spec:
@@ -813,12 +856,18 @@ def format_dataset_label(dataset_spec: object) -> str:
 
 def get_tier_dirs(dataset_spec: object, tier: TierName = "3_tensor") -> dict[str, Path]:
     """Return `{cohort: Path}` mapping for all cohorts in `dataset_spec`."""
-    return {c: _orig_get_tier_dir_single(c, tier) for c in parse_dataset_list(dataset_spec)}
+    return {
+        c: _orig_get_tier_dir_single(c, tier) for c in parse_dataset_list(dataset_spec)
+    }
 
 
 def has_tier3_tensors(dataset_spec: object, tier_root: Path | None = None) -> bool:
     """Return True if at least one `.pt` event shard exists across any cohort in `dataset_spec`."""
-    roots = [Path(tier_root)] if isinstance(tier_root, Path) else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    roots = (
+        [Path(tier_root)]
+        if isinstance(tier_root, Path)
+        else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    )
     for r in roots:
         if r.is_dir() and any(
             p.is_file() and not p.name.startswith((".", ".tmp_"))
@@ -828,9 +877,15 @@ def has_tier3_tensors(dataset_spec: object, tier_root: Path | None = None) -> bo
     return False
 
 
-def discover_tier3_modalities(dataset_spec: object, tier_root: Path | None = None) -> list[str]:
+def discover_tier3_modalities(
+    dataset_spec: object, tier_root: Path | None = None
+) -> list[str]:
     """Discover union of `VALID_MODALITIES` directories present across `dataset_spec`."""
-    roots = [Path(tier_root)] if isinstance(tier_root, Path) else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    roots = (
+        [Path(tier_root)]
+        if isinstance(tier_root, Path)
+        else list(get_tier_dirs(dataset_spec, "3_tensor").values())
+    )
     found: set[str] = set()
     for r in roots:
         if not r.is_dir():
@@ -844,7 +899,9 @@ def discover_tier3_modalities(dataset_spec: object, tier_root: Path | None = Non
     return sorted(found)
 
 
-if "get_tier_dir" in globals() and not getattr(get_tier_dir, "_multi_cohort_wrapped", False):
+if "get_tier_dir" in globals() and not getattr(
+    get_tier_dir, "_multi_cohort_wrapped", False
+):
     _orig_get_tier_dir_single = get_tier_dir
 
     # Deliberate widening: this wrapper also accepts a cohort list, so its signature
@@ -889,7 +946,9 @@ def collect_text_tokenizer_ids(
     """
     import torch  # lazy, matching this module's convention (see `save_tensor_atomic`)
 
-    root_list = [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    root_list = (
+        [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    )
     counts: dict[str, int] = {}
     seen = 0
     for root in root_list:
@@ -905,7 +964,9 @@ def collect_text_tokenizer_ids(
                 if rank >= len(files) or seen >= max_files:
                     continue
                 try:
-                    payload = torch.load(files[rank], map_location="cpu", weights_only=True)
+                    payload = torch.load(
+                        files[rank], map_location="cpu", weights_only=True
+                    )
                 except Exception:  # unreadable payload is a separate problem
                     continue
                 seen += 1
@@ -935,7 +996,9 @@ def verify_age_prefix_consistency(
     """
     import torch
 
-    root_list = [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    root_list = (
+        [Path(roots)] if isinstance(roots, (str, Path)) else [Path(r) for r in roots]
+    )
     modes: dict[bool, int] = {}
     seen = 0
     for root in root_list:
@@ -982,7 +1045,10 @@ def verify_text_tokenizer_consistency(
     counts = collect_text_tokenizer_ids(roots, max_files=max_files)
     if len(counts) <= 1:
         return next(iter(counts), None)
-    summary = ", ".join(f"{name!r} ({n} file{'s' if n != 1 else ''})" for name, n in sorted(counts.items()))
+    summary = ", ".join(
+        f"{name!r} ({n} file{'s' if n != 1 else ''})"
+        for name, n in sorted(counts.items())
+    )
     raise ValueError(
         f"`ehr_txt` tensors were built by {len(counts)} different tokenizers: {summary}. "
         "These id spaces are not comparable, and the trunk cannot detect the difference. "

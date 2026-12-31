@@ -15,6 +15,7 @@ Guarantees:
   splits reproducible across OSes, Python sessions, and DDP ranks without
   external dependencies.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -64,7 +65,9 @@ class SubjectSplitAssignment:
         s_tr, s_va, s_te = set(self.train), set(self.val), set(self.test)
         overlap = (s_tr & s_va) | (s_tr & s_te) | (s_va & s_te)
         if overlap:
-            raise RuntimeError(f"Subject leakage detected across splits: {sorted(overlap)[:10]}")
+            raise RuntimeError(
+                f"Subject leakage detected across splits: {sorted(overlap)[:10]}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -101,7 +104,9 @@ class SubjectSplitAssignment:
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.parent / f".tmp_{path.name}"
-        tmp_path.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
+        tmp_path.write_text(
+            json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8"
+        )
         tmp_path.replace(path)
         return path
 
@@ -145,13 +150,17 @@ class SubjectSplitAssignment:
 
         mismatches: list[str] = []
         if expect_dataset is not None and inst.dataset != expect_dataset:
-            mismatches.append(f"dataset: file={inst.dataset!r} requested={expect_dataset!r}")
+            mismatches.append(
+                f"dataset: file={inst.dataset!r} requested={expect_dataset!r}"
+            )
         if expect_seed is not None and inst.seed != int(expect_seed):
             mismatches.append(f"seed: file={inst.seed} requested={int(expect_seed)}")
         if expect_ratios is not None and not all(
             abs(a - b) < 1e-6 for a, b in zip(inst.ratios, expect_ratios, strict=True)
         ):
-            mismatches.append(f"ratios: file={inst.ratios} requested={tuple(expect_ratios)}")
+            mismatches.append(
+                f"ratios: file={inst.ratios} requested={tuple(expect_ratios)}"
+            )
         if expect_source is not None and inst.split_source != expect_source:
             mismatches.append(
                 f"split_source: file={inst.split_source!r} requested={expect_source!r}"
@@ -359,8 +368,12 @@ def build_stratified_subject_splits(
                 n_va -= deficit - take_from_test
 
         tr_slice = ordered[:n_tr] + [s for s, f in ext_here.items() if f == "train"]
-        va_slice = ordered[n_tr : n_tr + n_va] + [s for s, f in ext_here.items() if f == "val"]
-        te_slice = ordered[n_tr + n_va :] + [s for s, f in ext_here.items() if f == "test"]
+        va_slice = ordered[n_tr : n_tr + n_va] + [
+            s for s, f in ext_here.items() if f == "val"
+        ]
+        te_slice = ordered[n_tr + n_va :] + [
+            s for s, f in ext_here.items() if f == "test"
+        ]
 
         train_ids.extend(tr_slice)
         val_ids.extend(va_slice)
@@ -426,7 +439,10 @@ def build_stratified_subject_splits(
         split_provenance={
             **dict(split_provenance or {}),
             "external_subjects": external_used,
-            "local_subjects": len(train_ids) + len(val_ids) + len(test_ids) - external_used,
+            "local_subjects": len(train_ids)
+            + len(val_ids)
+            + len(test_ids)
+            - external_used,
         },
     )
     assignment.verify_disjoint()
@@ -436,6 +452,7 @@ def build_stratified_subject_splits(
 # ---------------------------------------------------------------------------
 # Factory Builders for LongitudinalSubjectDataset & LongitudinalPairDataset
 # ---------------------------------------------------------------------------
+
 
 def resolve_official_split(
     dataset: str,
@@ -637,7 +654,8 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
         for p in _orig_splits_sig.parameters.values()
     )
     _VAR_KW_NAMES = {
-        name for name, p in _orig_splits_sig.parameters.items()
+        name
+        for name, p in _orig_splits_sig.parameters.items()
         if p.kind == _sp_inspect.Parameter.VAR_KEYWORD
     }
 
@@ -679,22 +697,32 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                     kw_args[k] = v
         return _orig_build_subject_dataset_splits(*pos_args, **kw_args)
 
-    def _run_single_cohort_splits(cohort: str, c_root: _sp_Path | None, bound_args: dict):
+    def _run_single_cohort_splits(
+        cohort: str, c_root: _sp_Path | None, bound_args: dict
+    ):
         call_args = dict(bound_args)
         call_args["dataset"] = cohort
         call_args["tier_root"] = c_root
 
-        if c_root is not None and call_args.get("split_file") is None and "split_file" in _orig_splits_sig.parameters:
+        if (
+            c_root is not None
+            and call_args.get("split_file") is None
+            and "split_file" in _orig_splits_sig.parameters
+        ):
             default_t3 = _sp_get_tier_dir(cohort, "3_tensor").resolve()
             if c_root.resolve() != default_t3:
                 seed_val = call_args.get("seed", 42)
-                call_args["split_file"] = c_root.resolve() / f"splits_seed{seed_val}.json"
+                call_args["split_file"] = (
+                    c_root.resolve() / f"splits_seed{seed_val}.json"
+                )
 
         req_mods = call_args.get("modalities")
         has_sub_mod = req_mods is not None and any("/" in str(m) for m in req_mods)
         req_list = [str(m) for m in req_mods] if req_mods is not None else None
         if has_sub_mod and req_list is not None:
-            call_args["modalities"] = list(dict.fromkeys(m.split("/", 1)[0] for m in req_list))
+            call_args["modalities"] = list(
+                dict.fromkeys(m.split("/", 1)[0] for m in req_list)
+            )
 
         splits, assignment = _invoke_orig_splits(call_args)
 
@@ -703,7 +731,8 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
             for sp_name, ds in splits.items():
                 for sid in list(ds.subject_events.keys()):
                     kept = [
-                        r for r in ds.subject_events[sid]
+                        r
+                        for r in ds.subject_events[sid]
                         if _sp_matches_modality_filter(r.modality, r.rel_path, req_list)
                     ]
                     dyn_n = sum(1 for r in kept if not getattr(r, "is_static", False))
@@ -712,8 +741,14 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                     else:
                         del ds.subject_events[sid]
                 ds.subjects = [s for s in ds.subjects if s in ds.subject_events]
-                if isinstance(assignment, dict) and sp_name in assignment and isinstance(assignment[sp_name], list):
-                    assignment[sp_name] = [s for s in assignment[sp_name] if s in ds.subject_events]
+                if (
+                    isinstance(assignment, dict)
+                    and sp_name in assignment
+                    and isinstance(assignment[sp_name], list)
+                ):
+                    assignment[sp_name] = [
+                        s for s in assignment[sp_name] if s in ds.subject_events
+                    ]
 
         return splits, assignment
 
@@ -743,7 +778,7 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                 _preloaded_events=ev_map,
                 _resolved_source=full_ds.resolved_index_source,
             )
-            ds_sp.is_train = (sp_name == "train")  # type: ignore[attr-defined]
+            ds_sp.is_train = sp_name == "train"  # type: ignore[attr-defined]
             out_splits[sp_name] = ds_sp
         return out_splits, assign
 
@@ -754,16 +789,26 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
         cohorts = _sp_parse_dataset_list(b_args["dataset"])
         if len(cohorts) == 1:
             t_root = b_args.get("tier_root")
-            c_root = _sp_Path(t_root).resolve() if isinstance(t_root, (str, _sp_Path)) else None
+            c_root = (
+                _sp_Path(t_root).resolve()
+                if isinstance(t_root, (str, _sp_Path))
+                else None
+            )
             return _run_single_cohort_splits(cohorts[0], c_root, b_args)
 
         raw_tier_root = b_args.get("tier_root")
-        pooled_split_file = _sp_Path(b_args["split_file"]) if b_args.get("split_file") is not None else None
+        pooled_split_file = (
+            _sp_Path(b_args["split_file"])
+            if b_args.get("split_file") is not None
+            else None
+        )
 
         saved_lookup: dict[str, str] = {}
         if pooled_split_file is not None and pooled_split_file.is_file():
             try:
-                saved_obj = _sp_json.loads(pooled_split_file.read_text(encoding="utf-8"))
+                saved_obj = _sp_json.loads(
+                    pooled_split_file.read_text(encoding="utf-8")
+                )
                 if isinstance(saved_obj, dict):
                     for sp_k in ("train", "val", "test"):
                         for sid_k in saved_obj.get(sp_k, []):
@@ -793,7 +838,9 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
                 if ds.subjects:
                     resolved_sources.append(ds.resolved_index_source)
                 for raw_sid, evs in ds.subject_events.items():
-                    ns_sid = raw_sid if raw_sid.startswith(f"{c}:") else f"{c}:{raw_sid}"
+                    ns_sid = (
+                        raw_sid if raw_sid.startswith(f"{c}:") else f"{c}:{raw_sid}"
+                    )
                     target_sp = saved_lookup.get(ns_sid, sp_name)
                     ns_evs = [_sp_replace(r, dataset=c, subject_id=ns_sid) for r in evs]
                     merged_events[target_sp][ns_sid] = ns_evs
@@ -813,22 +860,30 @@ if not getattr(build_subject_dataset_splits, "_multi_cohort_splits_wrapped", Fal
         if pooled_split_file is not None:
             pooled_split_file.parent.mkdir(parents=True, exist_ok=True)
             tmp_sf = pooled_split_file.parent / f".tmp_{pooled_split_file.name}"
-            tmp_sf.write_text(_sp_json.dumps(pooled_assignment, indent=2) + "\n", encoding="utf-8")
+            tmp_sf.write_text(
+                _sp_json.dumps(pooled_assignment, indent=2) + "\n", encoding="utf-8"
+            )
             tmp_sf.replace(pooled_split_file)
 
-        src_tag = "+".join(dict.fromkeys(resolved_sources)) if resolved_sources else "scan"
+        src_tag = (
+            "+".join(dict.fromkeys(resolved_sources)) if resolved_sources else "scan"
+        )
         pooled_splits = {}
         for sp_name in ("train", "val", "test"):
             ds_sp = _sp_LongitudinalSubjectDataset(
                 dataset=cohorts,
-                tier_root=raw_tier_root if isinstance(raw_tier_root, (_sp_Path, _sp_Mapping)) else None,
+                tier_root=(
+                    raw_tier_root
+                    if isinstance(raw_tier_root, (_sp_Path, _sp_Mapping))
+                    else None
+                ),
                 max_events_per_subject=b_args.get("max_events_per_subject"),
                 weights_only=bool(b_args.get("weights_only", True)),
                 transform=b_args.get("transform"),
                 _preloaded_events=merged_events[sp_name],
                 _resolved_source=src_tag,
             )
-            ds_sp.is_train = (sp_name == "train")  # type: ignore[attr-defined]
+            ds_sp.is_train = sp_name == "train"  # type: ignore[attr-defined]
             pooled_splits[sp_name] = ds_sp
         return pooled_splits, pooled_assignment
 

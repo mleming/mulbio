@@ -68,7 +68,9 @@ def test_several_modalities_intersect_rather_than_union(tree: Path) -> None:
     assert resolve_datasets(["gen", "im/brain"], tree) == ["adni"]
 
 
-def test_resolving_to_nothing_raises_rather_than_training_on_an_empty_set(tree: Path) -> None:
+def test_resolving_to_nothing_raises_rather_than_training_on_an_empty_set(
+    tree: Path,
+) -> None:
     with pytest.raises(DiscoveryError, match="no tensorized cohort"):
         resolve_datasets(["im/abdomen"], tree)
 

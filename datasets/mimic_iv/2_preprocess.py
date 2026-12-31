@@ -189,7 +189,9 @@ class HashBucketSpiller:
         self._im_handles: dict[int, TextIO] = {}
 
     def bucket_for(self, sid: str) -> int:
-        h = hashlib.md5(sid.encode("ascii", errors="ignore"), usedforsecurity=False).digest()
+        h = hashlib.md5(
+            sid.encode("ascii", errors="ignore"), usedforsecurity=False
+        ).digest()
         return ((h[0] << 8) | h[1]) % self.num_buckets
 
     def tab_path(self, b_idx: int) -> Path:
@@ -202,7 +204,14 @@ class HashBucketSpiller:
         return self.spill_dir / f"im_{b_idx:03d}.jsonl"
 
     def write_tab(
-        self, sid: str, enc_key: str, ts_iso: str, feat_key: str, val: float, uom: str, flag: str
+        self,
+        sid: str,
+        enc_key: str,
+        ts_iso: str,
+        feat_key: str,
+        val: float,
+        uom: str,
+        flag: str,
     ) -> None:
         b = self.bucket_for(sid)
         fh = self._tab_handles.get(b)
@@ -211,7 +220,9 @@ class HashBucketSpiller:
             self._tab_handles[b] = fh
         clean_uom = uom.replace("\t", " ").replace("\n", " ")
         clean_flag = flag.replace("\t", " ").replace("\n", " ")
-        fh.write(f"{sid}\t{enc_key}\t{ts_iso}\t{feat_key}\t{val:.6g}\t{clean_uom}\t{clean_flag}\n")
+        fh.write(
+            f"{sid}\t{enc_key}\t{ts_iso}\t{feat_key}\t{val:.6g}\t{clean_uom}\t{clean_flag}\n"
+        )
 
     def write_txt(self, sid: str, record: dict[str, str]) -> None:
         b = self.bucket_for(sid)
@@ -303,7 +314,9 @@ def open_csv_reader(path: Path) -> Iterator[tuple[list[str], Iterator[list[str]]
             assert proc.stdout is not None
             reader = csv.reader(proc.stdout)
         elif is_gz:
-            fh = gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="")
+            fh = gzip.open(
+                path, mode="rt", encoding="utf-8", errors="replace", newline=""
+            )
             reader = csv.reader(fh)
         else:
             fh = open(path, mode="r", encoding="utf-8", errors="replace", newline="")
@@ -360,7 +373,9 @@ def normalize_mimic_ts(raw_ts: str | None) -> str | None:
     return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def normalize_cxr_study_dt(study_date: str | None, study_time: str | None) -> str | None:
+def normalize_cxr_study_dt(
+    study_date: str | None, study_time: str | None
+) -> str | None:
     if not study_date:
         return None
     d = re.sub(r"[^0-9]", "", study_date.strip())
@@ -382,8 +397,12 @@ def normalize_cxr_study_dt(study_date: str | None, study_time: str | None) -> st
     return iso_d
 
 
-def resolve_cxr_jpg_path(cxr_base: Path, raw_root: Path, sid: str, study_id: str, dicom_id: str) -> Path | None:
-    rel_jpg = Path("files") / f"p{sid[:2]}" / f"p{sid}" / f"s{study_id}" / f"{dicom_id}.jpg"
+def resolve_cxr_jpg_path(
+    cxr_base: Path, raw_root: Path, sid: str, study_id: str, dicom_id: str
+) -> Path | None:
+    rel_jpg = (
+        Path("files") / f"p{sid[:2]}" / f"p{sid}" / f"s{study_id}" / f"{dicom_id}.jpg"
+    )
     for base in (cxr_base, raw_root, raw_root / "mimic_cxr_jpg"):
         cand = base / rel_jpg
         if cand.is_file():
@@ -391,7 +410,9 @@ def resolve_cxr_jpg_path(cxr_base: Path, raw_root: Path, sid: str, study_id: str
     return None
 
 
-def discover_downloaded_cxr_subjects(tables: dict[str, Path], raw_root: Path) -> set[str]:
+def discover_downloaded_cxr_subjects(
+    tables: dict[str, Path], raw_root: Path
+) -> set[str]:
     """Return subject IDs that have at least one downloaded MIMIC-CXR-JPG `.jpg` file on disk."""
     if "cxr_metadata" not in tables:
         return set()
@@ -404,7 +425,12 @@ def discover_downloaded_cxr_subjects(tables: dict[str, Path], raw_root: Path) ->
             continue
         study_id = (row.get("study_id") or "").strip()
         dicom_id = (row.get("dicom_id") or "").strip()
-        if study_id and dicom_id and resolve_cxr_jpg_path(cxr_base, raw_root, sid, study_id, dicom_id) is not None:
+        if (
+            study_id
+            and dicom_id
+            and resolve_cxr_jpg_path(cxr_base, raw_root, sid, study_id, dicom_id)
+            is not None
+        ):
             available.add(sid)
     return available
 
@@ -447,8 +473,12 @@ def select_cohort_and_metadata(
     cohort: dict[str, SubjectMeta] = {}
     mod_ext = {"ehr_tab": ".csv", "ehr_txt": ".json", "im": ".jpg"}
     mod_available = {
-        "ehr_tab": any(t in tables for t in ("labevents", "chartevents", "machine_measurements")),
-        "ehr_txt": any(t in tables for t in ("discharge", "radiology", "machine_measurements")),
+        "ehr_tab": any(
+            t in tables for t in ("labevents", "chartevents", "machine_measurements")
+        ),
+        "ehr_txt": any(
+            t in tables for t in ("discharge", "radiology", "machine_measurements")
+        ),
         "im": "cxr_metadata" in tables,
     }
     active_check_mods = [m for m in requested_mods if mod_available.get(m, False)]
@@ -461,8 +491,14 @@ def select_cohort_and_metadata(
     # to those with downloaded CXR JPEGs on disk so `--max-subjects N` doesn't pick CXR-empty rows.
     if require_cxr or requested_mods == {"im"}:
         cxr_on_disk = discover_downloaded_cxr_subjects(tables, raw_root)
-        print(f"[COHORT] Discovered {len(cxr_on_disk):,} subject(s) with downloaded CXR JPEGs on disk.")
-        allowed_subjects = (allowed_subjects & cxr_on_disk) if allowed_subjects is not None else cxr_on_disk
+        print(
+            f"[COHORT] Discovered {len(cxr_on_disk):,} subject(s) with downloaded CXR JPEGs on disk."
+        )
+        allowed_subjects = (
+            (allowed_subjects & cxr_on_disk)
+            if allowed_subjects is not None
+            else cxr_on_disk
+        )
 
     def _needs_work(sid: str) -> bool:
         if overwrite or not active_check_mods or not has_existing_tier2:
@@ -470,13 +506,19 @@ def select_cohort_and_metadata(
         subj_dir = tier2_root / sid
         if not subj_dir.is_dir():
             return True
-        return any(not is_modality_complete(subj_dir, m, mod_ext[m]) for m in active_check_mods)
+        return any(
+            not is_modality_complete(subj_dir, m, mod_ext[m]) for m in active_check_mods
+        )
 
     if "patients" in tables:
-        print(f"[COHORT] Scanning {tables['patients'].name} (RSS={current_rss_mb():.0f} MB)...")
+        print(
+            f"[COHORT] Scanning {tables['patients'].name} (RSS={current_rss_mb():.0f} MB)..."
+        )
         for row in open_csv_dicts(tables["patients"]):
             sid = (row.get("subject_id") or "").strip()
-            if not sid or (allowed_subjects is not None and sid not in allowed_subjects):
+            if not sid or (
+                allowed_subjects is not None and sid not in allowed_subjects
+            ):
                 continue
             if not _needs_work(sid):
                 continue
@@ -492,14 +534,24 @@ def select_cohort_and_metadata(
             if max_subjects is not None and len(cohort) >= max_subjects:
                 break
     else:
-        for fallback_tbl in ("admissions", "cxr_metadata", "machine_measurements", "discharge", "radiology"):
+        for fallback_tbl in (
+            "admissions",
+            "cxr_metadata",
+            "machine_measurements",
+            "discharge",
+            "radiology",
+        ):
             if fallback_tbl not in tables:
                 continue
             if max_subjects is not None and len(cohort) >= max_subjects:
                 break
             for row in open_csv_dicts(tables[fallback_tbl]):
                 sid = (row.get("subject_id") or "").strip()
-                if not sid or sid in cohort or (allowed_subjects is not None and sid not in allowed_subjects):
+                if (
+                    not sid
+                    or sid in cohort
+                    or (allowed_subjects is not None and sid not in allowed_subjects)
+                ):
                     continue
                 if not _needs_work(sid):
                     continue
@@ -508,7 +560,9 @@ def select_cohort_and_metadata(
                     break
 
     if "admissions" in tables and cohort:
-        print(f"[COHORT] Indexing admission/death anchors across {len(cohort):,} subject(s)...")
+        print(
+            f"[COHORT] Indexing admission/death anchors across {len(cohort):,} subject(s)..."
+        )
         for header, rows in open_csv_reader(tables["admissions"]):
             col = {name: i for i, name in enumerate(header)}
             i_sid = col.get("subject_id", -1)
@@ -525,10 +579,14 @@ def select_cohort_and_metadata(
                     meta.observe_time(normalize_mimic_ts(r[i_adm]))
                 if i_dth >= 0 and i_dth < len(r) and r[i_dth]:
                     d_iso = normalize_mimic_ts(r[i_dth])
-                    if d_iso and (meta.deathtime_iso is None or d_iso < meta.deathtime_iso):
+                    if d_iso and (
+                        meta.deathtime_iso is None or d_iso < meta.deathtime_iso
+                    ):
                         meta.deathtime_iso = d_iso
 
-    print(f"[COHORT] Ready with {len(cohort):,} target subject(s) (RSS={current_rss_mb():.0f} MB).")
+    print(
+        f"[COHORT] Ready with {len(cohort):,} target subject(s) (RSS={current_rss_mb():.0f} MB)."
+    )
     return cohort
 
 
@@ -560,7 +618,9 @@ def spill_notes_for_cohort(
             if meta is None:
                 continue
             text = (row.get("text") or "").strip()
-            ts_iso = normalize_mimic_ts(row.get("charttime")) or normalize_mimic_ts(row.get("storetime"))
+            ts_iso = normalize_mimic_ts(row.get("charttime")) or normalize_mimic_ts(
+                row.get("storetime")
+            )
             if not text or not ts_iso:
                 continue
 
@@ -626,7 +686,10 @@ def spill_tabular_events_for_cohort(
             i_flag = col.get("flag", col.get("warning", -1))
 
             if min(i_sid, i_item, i_time, i_val) < 0:
-                print(f"  [WARN] Skipping {path.name}: missing required columns in {header}", file=sys.stderr)
+                print(
+                    f"  [WARN] Skipping {path.name}: missing required columns in {header}",
+                    file=sys.stderr,
+                )
                 break
 
             req_len = max(i_sid, i_item, i_time, i_val) + 1
@@ -728,7 +791,11 @@ def spill_ecg_machine_measurements(
             continue
 
         if want_txt:
-            phrases = [(row.get(c) or "").strip() for c in report_cols if (row.get(c) or "").strip()]
+            phrases = [
+                (row.get(c) or "").strip()
+                for c in report_cols
+                if (row.get(c) or "").strip()
+            ]
             if phrases:
                 meta.observe_time(ts_iso)
                 meta.mod_mask |= MOD_BIT_TXT
@@ -814,7 +881,9 @@ def spill_cxr_for_cohort(
     meta_csv = tables["cxr_metadata"]
     cxr_base = meta_csv.parent
     chexpert_by_study = load_chexpert_for_cohort(tables, cohort)
-    print(f"[CXR->IM/CHEST] Streaming {meta_csv.name} for {len(cohort):,} subject(s)...")
+    print(
+        f"[CXR->IM/CHEST] Streaming {meta_csv.name} for {len(cohort):,} subject(s)..."
+    )
     kept = 0
 
     for row in open_csv_dicts(meta_csv):
@@ -849,7 +918,9 @@ def spill_cxr_for_cohort(
         spiller.write_im(sid, rec)
         kept += 1
 
-    print(f"[CXR->IM/CHEST] Spilled {kept:,} chest radiograph record(s) (RSS={current_rss_mb():.0f} MB).")
+    print(
+        f"[CXR->IM/CHEST] Spilled {kept:,} chest radiograph record(s) (RSS={current_rss_mb():.0f} MB)."
+    )
     return kept
 
 
@@ -875,7 +946,15 @@ def write_feature_spec(
     spec_path = tier2_root / "ehr_tab_feature_spec.json"
     tmp_path = tier2_root / ".tmp_ehr_tab_feature_spec.json"
     tmp_path.write_text(
-        json.dumps({"dataset": DATASET_NAME, "num_features": len(features), "features": features}, indent=2) + "\n",
+        json.dumps(
+            {
+                "dataset": DATASET_NAME,
+                "num_features": len(features),
+                "features": features,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     tmp_path.replace(spec_path)
@@ -892,7 +971,11 @@ def persist_subject_tier2(
 ) -> dict[str, int]:
     counts = {"ehr_txt": 0, "ehr_tab": 0, "im": 0}
     existing_tl = read_subject_timeline(dataset, "2_preprocessed", sid) or {}
-    candidates = [s for s in (meta.earliest_iso, existing_tl.get("t0_iso")) if isinstance(s, str) and s]
+    candidates = [
+        s
+        for s in (meta.earliest_iso, existing_tl.get("t0_iso"))
+        if isinstance(s, str) and s
+    ]
     if not candidates:
         return counts
 
@@ -903,55 +986,101 @@ def persist_subject_tier2(
         txt_dir = get_subject_dir(dataset, "2_preprocessed", sid, "ehr_txt")
         with atomic_subject_dir(txt_dir) as staging_txt:
             used_txt: set[str] = set()
-            for idx, note in enumerate(sorted(notes, key=lambda d: (d["charttime_iso"], d["note_id"])), start=1):
+            for idx, note in enumerate(
+                sorted(notes, key=lambda d: (d["charttime_iso"], d["note_id"])), start=1
+            ):
                 acq_iso = note["charttime_iso"]
                 clean_id = re.sub(r"[^A-Za-z0-9_-]+", "-", note["note_id"]).strip("-")
                 desc = f"{note['note_category']}_{clean_id}"
-                fname = format_temporal_filename(acq_iso, t0_iso, desc, ".json", include_time_hm=("T" in acq_iso))
+                fname = format_temporal_filename(
+                    acq_iso, t0_iso, desc, ".json", include_time_hm=("T" in acq_iso)
+                )
                 if fname in used_txt:
                     fname = format_temporal_filename(
-                        acq_iso, t0_iso, f"{desc}_{idx:02d}", ".json", include_time_hm=("T" in acq_iso)
+                        acq_iso,
+                        t0_iso,
+                        f"{desc}_{idx:02d}",
+                        ".json",
+                        include_time_hm=("T" in acq_iso),
                     )
                 used_txt.add(fname)
-                record = {**note, "t0_iso": t0_iso, "days_from_t0": round(compute_days_from_t0(acq_iso, t0_iso), 6)}
-                (staging_txt / fname).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+                record = {
+                    **note,
+                    "t0_iso": t0_iso,
+                    "days_from_t0": round(compute_days_from_t0(acq_iso, t0_iso), 6),
+                }
+                (staging_txt / fname).write_text(
+                    json.dumps(record, indent=2) + "\n", encoding="utf-8"
+                )
                 counts["ehr_txt"] += 1
 
     if encounters:
         tab_dir = get_subject_dir(dataset, "2_preprocessed", sid, "ehr_tab")
         with atomic_subject_dir(tab_dir) as staging_tab:
             used_tab: set[str] = set()
-            for enc_idx, (enc_key, rows) in enumerate(sorted(encounters.items()), start=1):
+            for enc_idx, (enc_key, rows) in enumerate(
+                sorted(encounters.items()), start=1
+            ):
                 if not rows:
                     continue
                 rows_sorted = sorted(rows, key=lambda r: (r[0], r[1]))
                 start_iso = rows_sorted[0][0]
                 desc = f"{enc_key}_events"
-                fname = format_temporal_filename(start_iso, t0_iso, desc, ".csv", include_time_hm=("T" in start_iso))
+                fname = format_temporal_filename(
+                    start_iso, t0_iso, desc, ".csv", include_time_hm=("T" in start_iso)
+                )
                 if fname in used_tab:
                     fname = format_temporal_filename(
-                        start_iso, t0_iso, f"{desc}_{enc_idx:02d}", ".csv", include_time_hm=("T" in start_iso)
+                        start_iso,
+                        t0_iso,
+                        f"{desc}_{enc_idx:02d}",
+                        ".csv",
+                        include_time_hm=("T" in start_iso),
                     )
                 used_tab.add(fname)
-                with open(staging_tab / fname, "w", newline="", encoding="utf-8") as f_csv:
+                with open(
+                    staging_tab / fname, "w", newline="", encoding="utf-8"
+                ) as f_csv:
                     writer = csv.writer(f_csv)
-                    writer.writerow(["charttime_iso", "days_from_t0", "feature_key", "valuenum", "valueuom", "flag"])
+                    writer.writerow(
+                        [
+                            "charttime_iso",
+                            "days_from_t0",
+                            "feature_key",
+                            "valuenum",
+                            "valueuom",
+                            "flag",
+                        ]
+                    )
                     for ts_iso, feat_key, val_str, uom, flag in rows_sorted:
                         d_rel = round(compute_days_from_t0(ts_iso, t0_iso), 6)
-                        writer.writerow([ts_iso, f"{d_rel:.6f}", feat_key, val_str, uom, flag])
+                        writer.writerow(
+                            [ts_iso, f"{d_rel:.6f}", feat_key, val_str, uom, flag]
+                        )
                 counts["ehr_tab"] += 1
 
     if cxr_records:
-        im_chest_dir = get_subject_dir(dataset, "2_preprocessed", sid, "im") / CXR_BODY_PART
+        im_chest_dir = (
+            get_subject_dir(dataset, "2_preprocessed", sid, "im") / CXR_BODY_PART
+        )
         with atomic_subject_dir(im_chest_dir) as staging_im:
             used_im: set[str] = set()
-            for idx, cxr in enumerate(sorted(cxr_records, key=lambda d: (d["acq_date_iso"], d["dicom_id"])), start=1):
+            for idx, cxr in enumerate(
+                sorted(cxr_records, key=lambda d: (d["acq_date_iso"], d["dicom_id"])),
+                start=1,
+            ):
                 acq_iso = str(cxr["acq_date_iso"])
                 desc = f"cxr-{cxr['view_position']}-{cxr['dicom_id'][:12]}"
-                fname = format_temporal_filename(acq_iso, t0_iso, desc, ".jpg", include_time_hm=("T" in acq_iso))
+                fname = format_temporal_filename(
+                    acq_iso, t0_iso, desc, ".jpg", include_time_hm=("T" in acq_iso)
+                )
                 if fname in used_im:
                     fname = format_temporal_filename(
-                        acq_iso, t0_iso, f"{desc}_{idx:02d}", ".jpg", include_time_hm=("T" in acq_iso)
+                        acq_iso,
+                        t0_iso,
+                        f"{desc}_{idx:02d}",
+                        ".jpg",
+                        include_time_hm=("T" in acq_iso),
                     )
                 used_im.add(fname)
                 shutil.copy2(cxr["src_jpg"], staging_im / fname)
@@ -964,7 +1093,9 @@ def persist_subject_tier2(
                     "modality_subtype": "CXR",
                     "mulbio_acq_date_iso": acq_iso,
                     "mulbio_t0_iso": t0_iso,
-                    "mulbio_days_from_t0": round(compute_days_from_t0(acq_iso, t0_iso), 6),
+                    "mulbio_days_from_t0": round(
+                        compute_days_from_t0(acq_iso, t0_iso), 6
+                    ),
                 }
                 if "chexpert_labels" in cxr:
                     sidecar["chexpert_labels"] = cxr["chexpert_labels"]
@@ -981,19 +1112,28 @@ def persist_subject_tier2(
     if death_iso is not None or "deceased" not in censoring:
         censoring["deceased"] = death_iso is not None
     if death_iso is not None:
-        censoring["death_days_from_t0"] = round(compute_days_from_t0(death_iso, t0_iso), 6)
+        censoring["death_days_from_t0"] = round(
+            compute_days_from_t0(death_iso, t0_iso), 6
+        )
     # Follow-up end for everyone, so a survivor is right-censored at a real time
     # rather than at whatever their last tensorized event happened to be.
     followup_iso = meta.latest_iso or death_iso
     if followup_iso is not None:
-        censoring["censor_days_from_t0"] = round(compute_days_from_t0(followup_iso, t0_iso), 6)
+        censoring["censor_days_from_t0"] = round(
+            compute_days_from_t0(followup_iso, t0_iso), 6
+        )
 
     prev_cov = existing_tl.get("static_covariates", {})
     static_cov = {
         **prev_cov,
         "gender": meta.gender if meta.gender != "U" else prev_cov.get("gender", "U"),
-        "anchor_age": meta.anchor_age if meta.anchor_age is not None else prev_cov.get("anchor_age"),
-        "anchor_year_group": meta.anchor_year_group or prev_cov.get("anchor_year_group", ""),
+        "anchor_age": (
+            meta.anchor_age
+            if meta.anchor_age is not None
+            else prev_cov.get("anchor_age")
+        ),
+        "anchor_year_group": meta.anchor_year_group
+        or prev_cov.get("anchor_year_group", ""),
     }
     written_mods = {m for m, c in counts.items() if c > 0}
     all_mods = sorted(set(existing_tl.get("modalities_present", [])) | written_mods)
@@ -1033,7 +1173,9 @@ def commit_spill_buckets_to_tier2(
     )
 
     for b_idx in range(spiller.num_buckets):
-        ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb)
+        ensure_free_space(
+            tier2_root, extra_bytes=128 * (1024**2), min_free_gb=min_free_gb
+        )
 
         tab_file = spiller.tab_path(b_idx)
         txt_file = spiller.txt_path(b_idx)
@@ -1043,8 +1185,8 @@ def commit_spill_buckets_to_tier2(
             continue
 
         b_notes: dict[str, list[dict[str, str]]] = defaultdict(list)
-        b_encounters: dict[str, dict[str, list[tuple[str, str, str, str, str]]]] = defaultdict(
-            lambda: defaultdict(list)
+        b_encounters: dict[str, dict[str, list[tuple[str, str, str, str, str]]]] = (
+            defaultdict(lambda: defaultdict(list))
         )
         b_cxr: dict[str, list[dict[str, Any]]] = defaultdict(list)
         active_sids: set[str] = set()
@@ -1065,10 +1207,18 @@ def commit_spill_buckets_to_tier2(
                     parts = line.rstrip("\n").split("\t")
                     if len(parts) < 5:
                         continue
-                    sid, enc_key, ts_iso, feat_key, val_str = parts[0], parts[1], parts[2], parts[3], parts[4]
+                    sid, enc_key, ts_iso, feat_key, val_str = (
+                        parts[0],
+                        parts[1],
+                        parts[2],
+                        parts[3],
+                        parts[4],
+                    )
                     uom = parts[5] if len(parts) > 5 else ""
                     flag = parts[6] if len(parts) > 6 else ""
-                    b_encounters[sid][enc_key].append((ts_iso, feat_key, val_str, uom, flag))
+                    b_encounters[sid][enc_key].append(
+                        (ts_iso, feat_key, val_str, uom, flag)
+                    )
                     active_sids.add(sid)
 
         if im_file.is_file():
@@ -1118,7 +1268,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     parser.add_argument("--dataset", type=str, default=DATASET_NAME)
-    parser.add_argument("--modalities", nargs="+", choices=MIMIC_MODALITIES, default=list(MIMIC_MODALITIES))
+    parser.add_argument(
+        "--modalities",
+        nargs="+",
+        choices=MIMIC_MODALITIES,
+        default=list(MIMIC_MODALITIES),
+    )
     parser.add_argument("--subjects", nargs="+", default=None)
     parser.add_argument(
         "--max-subjects",
@@ -1132,7 +1287,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Restrict cohort selection to subjects with at least one downloaded chest X-ray JPEG on disk.",
     )
     parser.add_argument("--top-k-items", type=int, default=128)
-    parser.add_argument("--num-buckets", type=int, default=256, help="Number of disk spill hash partitions.")
+    parser.add_argument(
+        "--num-buckets",
+        type=int,
+        default=256,
+        help="Number of disk spill hash partitions.",
+    )
     parser.add_argument(
         "--log-every-rows",
         type=int,
@@ -1175,7 +1335,9 @@ def main() -> int:
         dataset=args.dataset,
     )
     if not cohort:
-        print("[SUMMARY] 0 eligible new MIMIC subjects to preprocess (use --overwrite to rebuild).")
+        print(
+            "[SUMMARY] 0 eligible new MIMIC subjects to preprocess (use --overwrite to rebuild)."
+        )
         return 0
 
     tier2_root = get_tier_dir(args.dataset, "2_preprocessed")
@@ -1189,8 +1351,12 @@ def main() -> int:
         return 0
 
     tier2_root.mkdir(parents=True, exist_ok=True)
-    ensure_free_space(tier2_root, extra_bytes=512 * (1024**2), min_free_gb=args.min_free_gb)
-    spiller = HashBucketSpiller(tier2_root / ".tmp_spill_buckets", num_buckets=args.num_buckets)
+    ensure_free_space(
+        tier2_root, extra_bytes=512 * (1024**2), min_free_gb=args.min_free_gb
+    )
+    spiller = HashBucketSpiller(
+        tier2_root / ".tmp_spill_buckets", num_buckets=args.num_buckets
+    )
 
     try:
         want_txt = "ehr_txt" in requested_mods
@@ -1198,7 +1364,9 @@ def main() -> int:
         want_im = "im" in requested_mods
 
         if want_txt:
-            spill_notes_for_cohort(tables, cohort, spiller, log_every_rows=args.log_every_rows)
+            spill_notes_for_cohort(
+                tables, cohort, spiller, log_every_rows=args.log_every_rows
+            )
 
         if want_tab:
             item_freq, item_moments, _ = spill_tabular_events_for_cohort(
@@ -1227,8 +1395,12 @@ def main() -> int:
 
         if item_freq:
             labels = load_item_labels(tables)
-            spec_path = write_feature_spec(tier2_root, args.top_k_items, item_freq, item_moments, labels)
-            print(f"[SPEC] Wrote {len(item_freq.most_common(args.top_k_items))}-feature spec to {spec_path}")
+            spec_path = write_feature_spec(
+                tier2_root, args.top_k_items, item_freq, item_moments, labels
+            )
+            print(
+                f"[SPEC] Wrote {len(item_freq.most_common(args.top_k_items))}-feature spec to {spec_path}"
+            )
 
         written_subjects, totals = commit_spill_buckets_to_tier2(
             dataset=args.dataset,

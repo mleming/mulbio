@@ -1,4 +1,5 @@
 """Genomic Zarr window dataset and hierarchical variant set grouping utilities."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -31,7 +32,9 @@ class GenomicWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         self.num_windows = int(self.gt_array.shape[0]) // window_size
 
     @classmethod
-    def from_zarr_path(cls, zarr_path: Path | str, window_size: int = 1024) -> GenomicWindowDataset:
+    def from_zarr_path(
+        cls, zarr_path: Path | str, window_size: int = 1024
+    ) -> GenomicWindowDataset:
         """Open a local Zarr group in read-only mode and wrap it as a `GenomicWindowDataset`.
 
         Args:
@@ -42,7 +45,9 @@ class GenomicWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             Initialized `GenomicWindowDataset`.
         """
         callset = zarr.open_group(str(zarr_path), mode="r")
-        return cls(callset["calldata/GT"], callset["variants/POS"], window_size=window_size)
+        return cls(
+            callset["calldata/GT"], callset["variants/POS"], window_size=window_size
+        )
 
     def __len__(self) -> int:
         """Return total number of full genomic windows in the subject store."""
@@ -60,7 +65,9 @@ class GenomicWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             with values in `{0.0, 1.0, 2.0}` (missing `-1` calls clipped to `0.0`).
         """
         if idx < 0 or idx >= self.num_windows:
-            raise IndexError(f"Window index {idx} out of range for {self.num_windows} windows.")
+            raise IndexError(
+                f"Window index {idx} out of range for {self.num_windows} windows."
+            )
 
         start = idx * self.window_size
         end = start + self.window_size
@@ -68,7 +75,9 @@ class GenomicWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         gt_window = np.asarray(self.gt_array[start:end, 0, :])
         pos_window = np.asarray(self.pos_array[start:end])
 
-        gt_tensor = torch.as_tensor(gt_window, dtype=torch.float32).clamp(min=0.0).sum(dim=-1)
+        gt_tensor = (
+            torch.as_tensor(gt_window, dtype=torch.float32).clamp(min=0.0).sum(dim=-1)
+        )
         pos_tensor = torch.as_tensor(pos_window, dtype=torch.long)
         return pos_tensor, gt_tensor
 
@@ -99,14 +108,24 @@ def compress_variant_sets(
         raise ValueError(f"seq_len ({seq_len}) must be >= block_size ({block_size}).")
 
     trimmed_len = num_blocks * block_size
-    pos_blocks = positions[:, :trimmed_len].float().view(batch_size, num_blocks, block_size)
-    dos_blocks = dosages[:, :trimmed_len].float().view(batch_size, num_blocks, block_size)
+    pos_blocks = (
+        positions[:, :trimmed_len].float().view(batch_size, num_blocks, block_size)
+    )
+    dos_blocks = (
+        dosages[:, :trimmed_len].float().view(batch_size, num_blocks, block_size)
+    )
 
     block_centers = pos_blocks.mean(dim=-1)
     alt_burden = dos_blocks.mean(dim=-1)
     het_fraction = (dos_blocks == 1.0).float().mean(dim=-1)
     hom_alt_fraction = (dos_blocks >= 2.0).float().mean(dim=-1)
-    local_span = (pos_blocks.max(dim=-1).values - pos_blocks.min(dim=-1).values).clamp(min=1.0).log1p()
+    local_span = (
+        (pos_blocks.max(dim=-1).values - pos_blocks.min(dim=-1).values)
+        .clamp(min=1.0)
+        .log1p()
+    )
 
-    block_features = torch.stack([alt_burden, het_fraction, hom_alt_fraction, local_span], dim=-1)
+    block_features = torch.stack(
+        [alt_burden, het_fraction, hom_alt_fraction, local_span], dim=-1
+    )
     return block_centers, block_features

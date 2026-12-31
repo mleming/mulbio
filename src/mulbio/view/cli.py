@@ -1,4 +1,5 @@
 """Unified `mulbio-view` CLI dispatcher for medical imaging and genomics inspection."""
+
 from __future__ import annotations
 
 import sys
@@ -99,14 +100,18 @@ def _directory_has_medical(directory: Path) -> bool:
     return any(
         p.is_file()
         and not p.name.startswith(".")
-        and p.suffix.lower() not in {".json", ".txt", ".csv", ".tsv", ".gz", ".pt", ".npz", ".vcf"}
+        and p.suffix.lower()
+        not in {".json", ".txt", ".csv", ".tsv", ".gz", ".pt", ".npz", ".vcf"}
         for p in directory.iterdir()
     )
 
 
 def _inspect_pt_mode(pt_path: Path) -> ViewMode:
     low = pt_path.name.lower()
-    if low in {"static_gen.pt", "gen_grammar_compiled.pt"} or pt_path.parent.name == "gen":
+    if (
+        low in {"static_gen.pt", "gen_grammar_compiled.pt"}
+        or pt_path.parent.name == "gen"
+    ):
         return "genomics"
     try:
         obj = torch.load(pt_path, map_location="cpu", weights_only=True)
@@ -159,7 +164,9 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
         elif val in GENOMICS_SUBCOMMANDS:
             explicit_mode = "genomics"
         else:
-            raise ValueError(f"Unknown --mode {val!r}; expected 'im'/'medical' or 'gen'/'genomics'.")
+            raise ValueError(
+                f"Unknown --mode {val!r}; expected 'im'/'medical' or 'gen'/'genomics'."
+            )
 
     if explicit_mode is not None:
         return explicit_mode, cleaned

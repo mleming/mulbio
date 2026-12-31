@@ -4,13 +4,18 @@ The pre-existing suite asserts shapes only, so a JEPA whose context encoder coul
 own prediction targets -- the one thing the architecture must forbid -- passed every test.
 These assert the behaviour instead.
 """
+
 from __future__ import annotations
 
 import copy
 
 import torch
 
-from mulbio.models.base import clone_as_ema_target, update_ema_encoder, vicreg_variance_floor
+from mulbio.models.base import (
+    clone_as_ema_target,
+    update_ema_encoder,
+    vicreg_variance_floor,
+)
 from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
 
@@ -32,6 +37,7 @@ def test_context_encoder_never_receives_the_masked_targets() -> None:
     def record(key: str):
         def hook(_module, inputs):
             seen[key] = int(inputs[0].shape[1])
+
         return hook
 
     h1 = model.context_encoder.register_forward_pre_hook(record("context"))
@@ -89,7 +95,9 @@ def test_ema_target_tracks_online_encoder() -> None:
     after = model.target_encoder.state_dict()
 
     moved = sum(
-        1 for k in before if not torch.allclose(before[k].float(), after[k].float(), atol=1e-9)
+        1
+        for k in before
+        if not torch.allclose(before[k].float(), after[k].float(), atol=1e-9)
     )
     assert moved > 0, "step_ema left the target encoder unchanged"
 

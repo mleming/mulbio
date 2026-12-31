@@ -42,7 +42,9 @@ def _masked_distance(
     m = (mask > 0).to(pred.dtype)
     denom = m.sum().clamp_min(1.0)
     if mode == "cosine":
-        err = 1.0 - (F.normalize(pred, dim=-1) * F.normalize(target_sg, dim=-1)).sum(dim=-1)
+        err = 1.0 - (F.normalize(pred, dim=-1) * F.normalize(target_sg, dim=-1)).sum(
+            dim=-1
+        )
     elif mode == "smooth_l1":
         err = F.smooth_l1_loss(pred, target_sg, reduction="none").mean(dim=-1)
     else:
@@ -127,7 +129,12 @@ class JointJEPALoss(nn.Module):
             for (src, dst), z_hat in z_pred_xmod.items():
                 if src in mask_t1 and dst in z_target_t2 and dst in mask_t2:
                     pw = self.pair_weights.get((src, dst), 1.0)
-                    d = _masked_distance(z_hat, z_target_t2[dst], mask_t1[src] * mask_t2[dst], mode=self.distance_mode)
+                    d = _masked_distance(
+                        z_hat,
+                        z_target_t2[dst],
+                        mask_t1[src] * mask_t2[dst],
+                        mode=self.distance_mode,
+                    )
                     xmod_terms.append(pw * d)
         loss_xmod = torch.stack(xmod_terms).mean() if xmod_terms else zero
 
@@ -140,7 +147,9 @@ class JointJEPALoss(nn.Module):
                     if ma in mask_t1 and mb in mask_t1:
                         align_terms.append(
                             symmetric_infonce(
-                                z_online_t1[ma], z_online_t1[mb], mask_t1[ma] * mask_t1[mb],
+                                z_online_t1[ma],
+                                z_online_t1[mb],
+                                mask_t1[ma] * mask_t1[mb],
                                 temperature=self.w.temperature,
                             )
                         )
@@ -152,7 +161,9 @@ class JointJEPALoss(nn.Module):
                 if m in mask_t1:
                     idx = (mask_t1[m] > 0).nonzero(as_tuple=False).squeeze(-1)
                     if idx.numel() >= 2:
-                        vl, cl = vicreg_reg(z_m[idx], var_target=self.w.var_target, eps=self.w.eps)
+                        vl, cl = vicreg_reg(
+                            z_m[idx], var_target=self.w.var_target, eps=self.w.eps
+                        )
                         var_terms.append(vl)
                         cov_terms.append(cl)
         loss_var = torch.stack(var_terms).mean() if var_terms else zero

@@ -1,4 +1,5 @@
 """Tests for `<subject_id>/im/<body_part>/` Tier-3 discovery and compound modality filtering."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,7 +14,9 @@ def test_body_part_normalization_and_extraction() -> None:
     assert normalize_body_part("BRAIN") == "brain"
     assert normalize_body_part("Thorax") == "chest"
     assert extract_im_body_part("im/brain/2000-01-01_d+00000_mpr1.pt") == "brain"
-    assert extract_im_body_part("002_S_0413/im/chest/2000-01-01_d+00000_cxr.pt") == "chest"
+    assert (
+        extract_im_body_part("002_S_0413/im/chest/2000-01-01_d+00000_cxr.pt") == "chest"
+    )
     assert extract_im_body_part("im/legacy_flat_scan.pt") == "brain"
 
 
@@ -25,11 +28,19 @@ def test_tier3_nested_im_body_part_splits(tmp_path: Path) -> None:
         brain_dir.mkdir(parents=True)
         chest_dir.mkdir(parents=True)
         torch.save(
-            {"volume": torch.zeros(1, 16, 16, 16), "body_part": "brain", "days_from_t0": torch.tensor(0.0)},
+            {
+                "volume": torch.zeros(1, 16, 16, 16),
+                "body_part": "brain",
+                "days_from_t0": torch.tensor(0.0),
+            },
             brain_dir / "2000-01-01_d+00000_t1w.pt",
         )
         torch.save(
-            {"volume": torch.zeros(1, 16, 16, 16), "body_part": "chest", "days_from_t0": torch.tensor(0.0)},
+            {
+                "volume": torch.zeros(1, 16, 16, 16),
+                "body_part": "chest",
+                "days_from_t0": torch.tensor(0.0),
+            },
             chest_dir / "2000-01-01_d+00000_cxr.pt",
         )
 

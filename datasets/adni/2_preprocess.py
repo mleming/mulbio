@@ -63,7 +63,9 @@ ADNI_SID_EXACT_RE = re.compile(r"^\d{3}_S_\d{4}$")
 ADNI_PATH_DATE_RE = re.compile(
     r"((?:19|20)\d{2}-\d{2}-\d{2})(?:[_T](\d{2})[_:](\d{2})(?:[_:](\d{2}))?)?"
 )
-DCM2NIIX_TIME_RE = re.compile(r"ses-((?:19|20)\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})")
+DCM2NIIX_TIME_RE = re.compile(
+    r"ses-((?:19|20)\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})"
+)
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")
 
 
@@ -113,7 +115,11 @@ def extract_dicom_dates_fallback(dicom_root: Path) -> list[str]:
         m = ADNI_PATH_DATE_RE.search(str(p.relative_to(dicom_root)))
         if m:
             ymd, hh, mm, ss = m.group(1), m.group(2), m.group(3), m.group(4)
-            dates.append(f"{ymd}T{hh}:{mm}:{ss or '00'}" if (hh and mm and (hh, mm) != ("00", "00")) else ymd)
+            dates.append(
+                f"{ymd}T{hh}:{mm}:{ss or '00'}"
+                if (hh and mm and (hh, mm) != ("00", "00"))
+                else ymd
+            )
 
     if dates:
         return sorted(set(dates))
@@ -123,22 +129,38 @@ def extract_dicom_dates_fallback(dicom_root: Path) -> list[str]:
 
         inspected = 0
         for p in sorted(dicom_root.rglob("*")):
-            if not p.is_file() or p.name.startswith(".") or p.suffix.lower() in {".nii", ".gz", ".json"}:
+            if (
+                not p.is_file()
+                or p.name.startswith(".")
+                or p.suffix.lower() in {".nii", ".gz", ".json"}
+            ):
                 continue
             try:
                 ds = pydicom.dcmread(
                     str(p),
                     stop_before_pixels=True,
                     specific_tags=[
-                        "AcquisitionDateTime", "AcquisitionDate", "StudyDate", "AcquisitionTime", "StudyTime"
+                        "AcquisitionDateTime",
+                        "AcquisitionDate",
+                        "StudyDate",
+                        "AcquisitionTime",
+                        "StudyTime",
                     ],
                 )
                 acq_dt = str(getattr(ds, "AcquisitionDateTime", "") or "")
                 if len(acq_dt) >= 8:
                     iso = normalize_dicom_dt(acq_dt[:8], acq_dt[8:])
                 else:
-                    d_val = str(getattr(ds, "AcquisitionDate", "") or getattr(ds, "StudyDate", "") or "")
-                    t_val = str(getattr(ds, "AcquisitionTime", "") or getattr(ds, "StudyTime", "") or "")
+                    d_val = str(
+                        getattr(ds, "AcquisitionDate", "")
+                        or getattr(ds, "StudyDate", "")
+                        or ""
+                    )
+                    t_val = str(
+                        getattr(ds, "AcquisitionTime", "")
+                        or getattr(ds, "StudyTime", "")
+                        or ""
+                    )
                     iso = normalize_dicom_dt(d_val, t_val)
                 if iso:
                     dates.append(iso)
@@ -164,7 +186,11 @@ def infer_nifti_acquisition_iso(
             raw = val.strip()
             try:
                 dt = parse_iso_timestamp(raw)
-                return dt.strftime("%Y-%m-%dT%H:%M:%S") if (dt.hour, dt.minute) != (0, 0) else dt.strftime("%Y-%m-%d")
+                return (
+                    dt.strftime("%Y-%m-%dT%H:%M:%S")
+                    if (dt.hour, dt.minute) != (0, 0)
+                    else dt.strftime("%Y-%m-%d")
+                )
             except ValueError:
                 iso = normalize_dicom_dt(raw[:8], raw[8:])
                 if iso:
@@ -186,8 +212,17 @@ def infer_nifti_acquisition_iso(
 
     m_path = ADNI_PATH_DATE_RE.search(nii_path.name)
     if m_path:
-        ymd, hh, mm, ss = m_path.group(1), m_path.group(2), m_path.group(3), m_path.group(4)
-        return f"{ymd}T{hh}:{mm}:{ss or '00'}" if (hh and mm and (hh, mm) != ("00", "00")) else ymd
+        ymd, hh, mm, ss = (
+            m_path.group(1),
+            m_path.group(2),
+            m_path.group(3),
+            m_path.group(4),
+        )
+        return (
+            f"{ymd}T{hh}:{mm}:{ss or '00'}"
+            if (hh and mm and (hh, mm) != ("00", "00"))
+            else ymd
+        )
 
     if fallback_dates:
         return fallback_dates[0]
@@ -225,7 +260,10 @@ def copy_existing_niftis(src_dir: Path, out_dir: Path) -> int:
             copied += 1
         elif nii.name.endswith(".nii"):
             dst = out_dir / f"{date_hint}{nii.name}.gz"
-            with open(nii, "rb") as f_in, gzip.open(dst, "wb", compresslevel=6) as f_out:
+            with (
+                open(nii, "rb") as f_in,
+                gzip.open(dst, "wb", compresslevel=6) as f_out,
+            ):
                 shutil.copyfileobj(f_in, f_out, length=1024 * 1024)
             src_json = nii.with_suffix(".json")
             if src_json.is_file():
@@ -277,19 +315,35 @@ def convert_and_anchor_subject(
         dcm2niix_bin = shutil.which("dcm2niix")
         if dcm2niix_bin is not None:
             cmd = [
-                dcm2niix_bin, "-z", "y", "-b", "y", "-i", "y",
-                "-f", "ses-%t_%p_s%s", "-o", str(staging_dir), str(dicom_root),
+                dcm2niix_bin,
+                "-z",
+                "y",
+                "-b",
+                "y",
+                "-i",
+                "y",
+                "-f",
+                "ses-%t_%p_s%s",
+                "-o",
+                str(staging_dir),
+                str(dicom_root),
             ]
             res = subprocess.run(cmd, capture_output=True, text=True)
             if not list(staging_dir.glob("*.nii.gz")) and res.returncode != 0:
                 err_tail = res.stderr.strip() or res.stdout.strip()
-                raise RuntimeError(f"dcm2niix produced 0 NIfTIs for {sid}: {err_tail[-300:]}")
+                raise RuntimeError(
+                    f"dcm2niix produced 0 NIfTIs for {sid}: {err_tail[-300:]}"
+                )
         else:
             try:
                 import dicom2nifti  # type: ignore[import-not-found]
             except ImportError as exc:
-                raise RuntimeError("Neither `dcm2niix` CLI nor `dicom2nifti` package is installed.") from exc
-            dicom2nifti.convert_directory(str(dicom_root), str(staging_dir), compression=True, reorient=True)
+                raise RuntimeError(
+                    "Neither `dcm2niix` CLI nor `dicom2nifti` package is installed."
+                ) from exc
+            dicom2nifti.convert_directory(
+                str(dicom_root), str(staging_dir), compression=True, reorient=True
+            )
 
     for nii_path in sorted(staging_dir.glob("*.nii.gz")):
         if series_filter is not None and not series_filter.search(nii_path.name):
@@ -315,7 +369,15 @@ def convert_and_anchor_subject(
         acq_iso = infer_nifti_acquisition_iso(nii_path, sidecar, fallback_dates)
         desc = clean_series_descriptor(nii_path.name, sidecar)
         discovered_isos.append(acq_iso)
-        records.append((nii_path, json_path if json_path.is_file() else None, sidecar, acq_iso, desc))
+        records.append(
+            (
+                nii_path,
+                json_path if json_path.is_file() else None,
+                sidecar,
+                acq_iso,
+                desc,
+            )
+        )
 
     earliest_mri_iso = min(discovered_isos, key=lambda s: parse_iso_timestamp(s))
 
@@ -324,17 +386,27 @@ def convert_and_anchor_subject(
     old_src = str(existing_tl.get("t0_source") or "")
     if isinstance(old_t0, str) and old_t0 and old_src != "static_germline_cohort":
         best_t0 = min((earliest_mri_iso, old_t0), key=lambda s: parse_iso_timestamp(s))
-        t0_iso = rebase_subject_t0_if_earlier(DATASET_NAME, "2_preprocessed", sid, best_t0)
+        t0_iso = rebase_subject_t0_if_earlier(
+            DATASET_NAME, "2_preprocessed", sid, best_t0
+        )
     else:
         t0_iso = earliest_mri_iso
 
     used_names: set[str] = set()
-    for idx, (nii_path, json_path, sidecar, acq_iso, desc) in enumerate(records, start=1):
+    for idx, (nii_path, json_path, sidecar, acq_iso, desc) in enumerate(
+        records, start=1
+    ):
         include_hm = "T" in acq_iso and not acq_iso.endswith("T00:00:00")
-        target_name = format_temporal_filename(acq_iso, t0_iso, desc, ".nii.gz", include_time_hm=include_hm)
+        target_name = format_temporal_filename(
+            acq_iso, t0_iso, desc, ".nii.gz", include_time_hm=include_hm
+        )
         if target_name in used_names:
             target_name = format_temporal_filename(
-                acq_iso, t0_iso, f"{desc}_{idx:02d}", ".nii.gz", include_time_hm=include_hm
+                acq_iso,
+                t0_iso,
+                f"{desc}_{idx:02d}",
+                ".nii.gz",
+                include_time_hm=include_hm,
             )
         used_names.add(target_name)
 
@@ -351,7 +423,9 @@ def convert_and_anchor_subject(
             nii_path.replace(target_nii)
         if json_path is not None and json_path.exists() and json_path != target_json:
             json_path.unlink(missing_ok=True)
-        target_json.write_text(json.dumps(enriched_sidecar, indent=2) + "\n", encoding="utf-8")
+        target_json.write_text(
+            json.dumps(enriched_sidecar, indent=2) + "\n", encoding="utf-8"
+        )
 
     t0_iso = upsert_subject_timeline(
         dataset=DATASET_NAME,
@@ -375,13 +449,17 @@ def process_zip_source(
     overwrite: bool,
     dry_run: bool,
 ) -> int:
-    print(f"[IM-ZIP] Indexing central directory of {zip_path} (RSS={current_rss_mb():.0f} MB)...")
+    print(
+        f"[IM-ZIP] Indexing central directory of {zip_path} (RSS={current_rss_mb():.0f} MB)..."
+    )
     processed = 0
     scratch_parent = get_tier_dir(DATASET_NAME, "2_preprocessed")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         subject_index = index_zip_by_regex(zf, ADNI_SUBJECT_RE)
-        print(f"         Found {len(subject_index)} imaging subject(s) inside {zip_path.name}.")
+        print(
+            f"         Found {len(subject_index)} imaging subject(s) inside {zip_path.name}."
+        )
 
         for sid, (archive_prefix, members) in subject_index.items():
             if remaining_limit is not None and processed >= remaining_limit:
@@ -403,11 +481,19 @@ def process_zip_source(
                 processed += 1
                 continue
 
-            print(f"  [ZIP->NIFTI] {sid} ({len(members)} files, {raw_mb:.1f} MB scratch) -> {out_dir}")
-            ensure_free_space(scratch_parent, extra_bytes=raw_bytes + 512 * (1024**2), min_free_gb=min_free_gb)
+            print(
+                f"  [ZIP->NIFTI] {sid} ({len(members)} files, {raw_mb:.1f} MB scratch) -> {out_dir}"
+            )
+            ensure_free_space(
+                scratch_parent,
+                extra_bytes=raw_bytes + 512 * (1024**2),
+                min_free_gb=min_free_gb,
+            )
 
             try:
-                with temp_scratch_dir(scratch_parent, prefix=f".scratch_{sid}_") as scratch_dir:
+                with temp_scratch_dir(
+                    scratch_parent, prefix=f".scratch_{sid}_"
+                ) as scratch_dir:
                     extract_folder_from_zip(
                         zip_path=zip_path,
                         folder_in_zip=archive_prefix,
@@ -435,7 +521,9 @@ def process_zip_source(
                 raise
             except Exception as err:
                 subj_root = get_subject_root(DATASET_NAME, "2_preprocessed", sid)
-                if subj_root.exists() and not any(p.is_dir() for p in subj_root.iterdir()):
+                if subj_root.exists() and not any(
+                    p.is_dir() for p in subj_root.iterdir()
+                ):
                     shutil.rmtree(subj_root, ignore_errors=True)
                 print(f"  [WARN] Skipping {sid}: {err}", file=sys.stderr)
 
@@ -454,7 +542,9 @@ def process_dir_imaging_source(
     processed = 0
     unzipped = discover_unzipped_subjects(source_dir)
     if unzipped:
-        print(f"[IM-DIR] Found {len(unzipped)} unzipped imaging subject folder(s) under {source_dir}.")
+        print(
+            f"[IM-DIR] Found {len(unzipped)} unzipped imaging subject folder(s) under {source_dir}."
+        )
 
     for sid, src_subj_dir in unzipped.items():
         if remaining_limit is not None and processed >= remaining_limit:
@@ -467,13 +557,17 @@ def process_dir_imaging_source(
             continue
 
         if dry_run:
-            print(f"  [DRY-RUN:IM] {src_subj_dir} -> {out_dir}/YYYY-MM-DD_d+NNNNN_*.nii.gz")
+            print(
+                f"  [DRY-RUN:IM] {src_subj_dir} -> {out_dir}/YYYY-MM-DD_d+NNNNN_*.nii.gz"
+            )
             processed += 1
             continue
 
         print(f"  [DIR->NIFTI] {sid} from {src_subj_dir} -> {out_dir}")
         try:
-            ensure_free_space(out_dir.parent, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
+            ensure_free_space(
+                out_dir.parent, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb
+            )
             with atomic_subject_dir(out_dir) as staging_dir:
                 kept, t0_iso = convert_and_anchor_subject(
                     sid=sid,
@@ -482,7 +576,9 @@ def process_dir_imaging_source(
                     series_filter=series_filter,
                 )
                 if kept == 0:
-                    raise ValueError(f"No matching dated NIfTI volumes produced for {sid}")
+                    raise ValueError(
+                        f"No matching dated NIfTI volumes produced for {sid}"
+                    )
                 print(
                     f"      -> Saved {kept} dated .nii.gz volume(s) to {out_dir} "
                     f"(t0={t0_iso}, RSS={current_rss_mb():.0f} MB)"
@@ -498,7 +594,9 @@ def process_dir_imaging_source(
             continue
         if remaining_limit is not None and processed >= remaining_limit:
             break
-        sub_limit = (remaining_limit - processed) if remaining_limit is not None else None
+        sub_limit = (
+            (remaining_limit - processed) if remaining_limit is not None else None
+        )
         processed += process_zip_source(
             zip_path=zp,
             allowed_subjects=allowed_subjects,
@@ -518,10 +616,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_RAW_SOURCE)
     parser.add_argument("--subjects", nargs="+", default=None)
-    parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
+    parser.add_argument(
+        "--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL)."
+    )
     parser.add_argument("--min-free-gb", type=float, default=25.0)
-    parser.add_argument("--series-regex", type=str, default=None, help="Optional MRI NIfTI series regex filter.")
-    parser.add_argument("--snps-only", action="store_true", help="Restrict genomic calls to biallelic SNPs.")
+    parser.add_argument(
+        "--series-regex",
+        type=str,
+        default=None,
+        help="Optional MRI NIfTI series regex filter.",
+    )
+    parser.add_argument(
+        "--snps-only",
+        action="store_true",
+        help="Restrict genomic calls to biallelic SNPs.",
+    )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser

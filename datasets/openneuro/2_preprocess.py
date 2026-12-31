@@ -38,7 +38,11 @@ SRC_DIR = REPO_ROOT / "src"
 if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from mulbio.data.imaging import CANONICAL_BODY_PARTS, DEFAULT_IMAGING_BODY_PART, normalize_body_part  # noqa: E402
+from mulbio.data.imaging import (
+    CANONICAL_BODY_PARTS,
+    DEFAULT_IMAGING_BODY_PART,
+    normalize_body_part,
+)  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
 RAW_DIR = COHORT_DIR / "1_raw"
@@ -89,7 +93,9 @@ def ensure_local_space(target_dir: Path, min_free_gb: float) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb < min_free_gb:
-        raise RuntimeError(f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required.")
+        raise RuntimeError(
+            f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required."
+        )
 
 
 def _is_na(val: str | None) -> bool:
@@ -120,7 +126,9 @@ def _parse_bids_datetime(raw: str | None) -> datetime | None:
     return None
 
 
-def _parse_ses_offset_days(ses_label: str | None) -> tuple[datetime | None, float | None]:
+def _parse_ses_offset_days(
+    ses_label: str | None,
+) -> tuple[datetime | None, float | None]:
     if not ses_label:
         return None, 0.0
     tok = ses_label[4:] if ses_label.lower().startswith("ses-") else ses_label
@@ -140,11 +148,15 @@ def _parse_ses_offset_days(ses_label: str | None) -> tuple[datetime | None, floa
     m_wk = re.fullmatch(r"(?:w|wk|week)(\d+(?:\.\d+)?)", low)
     if m_wk:
         return None, float(m_wk.group(1)) * 7.0
-    m_mo = re.fullmatch(r"(?:m|mo|month)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:m|mo|month|months)", low)
+    m_mo = re.fullmatch(
+        r"(?:m|mo|month)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:m|mo|month|months)", low
+    )
     if m_mo:
         num = float(m_mo.group(1) or m_mo.group(2))
         return None, round(num * 30.4375, 3)
-    m_yr = re.fullmatch(r"(?:y|yr|year)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:y|yr|yrs|year|years)", low)
+    m_yr = re.fullmatch(
+        r"(?:y|yr|year)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:y|yr|yrs|year|years)", low
+    )
     if m_yr:
         num = float(m_yr.group(1) or m_yr.group(2))
         return None, round(num * 365.25, 3)
@@ -182,11 +194,19 @@ def load_participants_map(ds_root: Path) -> dict[str, dict[str, Any]]:
                     pass
             if kl in {"sex", "gender"}:
                 up = v.upper()
-                covs["sex"] = "M" if up in {"M", "MALE", "1"} else ("F" if up in {"F", "FEMALE", "2"} else v)
+                covs["sex"] = (
+                    "M"
+                    if up in {"M", "MALE", "1"}
+                    else ("F" if up in {"F", "FEMALE", "2"} else v)
+                )
                 continue
             try:
                 num_v = float(v)
-                covs[k.strip()] = int(num_v) if num_v.is_integer() and "." not in v else round(num_v, 6)
+                covs[k.strip()] = (
+                    int(num_v)
+                    if num_v.is_integer() and "." not in v
+                    else round(num_v, 6)
+                )
             except ValueError:
                 covs[k.strip()] = v
         out[pid] = covs
@@ -223,7 +243,11 @@ def load_subject_sessions_info(
                     pass
 
     if ses_ages:
-        min_age = baseline_age if (baseline_age is not None and baseline_age > 0) else min(ses_ages.values())
+        min_age = (
+            baseline_age
+            if (baseline_age is not None and baseline_age > 0)
+            else min(ses_ages.values())
+        )
         for sid, age_val in ses_ages.items():
             if sid not in ses_dts:
                 ses_days[sid] = max(0.0, round((age_val - min_age) * 365.25, 3))
@@ -280,9 +304,16 @@ def read_bids_json_sidecar(nii_path: Path) -> dict[str, Any]:
 def resolve_scan_body_part(forced_body_part: str, sidecar: dict[str, Any]) -> str:
     if forced_body_part != "auto":
         return normalize_body_part(forced_body_part)
-    raw_bp = str(sidecar.get("BodyPartExamined") or sidecar.get("BodyPart") or "").strip()
+    raw_bp = str(
+        sidecar.get("BodyPartExamined") or sidecar.get("BodyPart") or ""
+    ).strip()
     # Siemens HeadNeck_20/HeadNeck_64 coils frequently populate BodyPartExamined="HEADNECK" on brain scans
-    if raw_bp.upper().replace("_", "").replace("-", "") in {"HEAD", "BRAIN", "HEADNECK", "SKULL"}:
+    if raw_bp.upper().replace("_", "").replace("-", "") in {
+        "HEAD",
+        "BRAIN",
+        "HEADNECK",
+        "SKULL",
+    }:
         return "brain"
     if raw_bp:
         try:
@@ -292,18 +323,25 @@ def resolve_scan_body_part(forced_body_part: str, sidecar: dict[str, Any]) -> st
     return DEFAULT_IMAGING_BODY_PART
 
 
-def discover_bids_roots(raw_dir: Path, datasets_filter: set[str] | None) -> list[tuple[str, Path]]:
+def discover_bids_roots(
+    raw_dir: Path, datasets_filter: set[str] | None
+) -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
     for child in sorted(raw_dir.iterdir()):
         if not child.is_dir() or child.name.startswith("."):
             continue
-        if ACCESSION_RE.match(child.name.lower()) or (child / "dataset_description.json").is_file():
+        if (
+            ACCESSION_RE.match(child.name.lower())
+            or (child / "dataset_description.json").is_file()
+        ):
             ds_id = child.name.lower()
             if datasets_filter and ds_id not in datasets_filter:
                 continue
             roots.append((ds_id, child))
 
-    if not roots and any(p.is_dir() and BIDS_SUB_RE.match(p.name) for p in raw_dir.iterdir()):
+    if not roots and any(
+        p.is_dir() and BIDS_SUB_RE.match(p.name) for p in raw_dir.iterdir()
+    ):
         ds_id = "openneuro"
         if not datasets_filter or ds_id in datasets_filter:
             roots.append((ds_id, raw_dir))
@@ -319,7 +357,9 @@ def discover_dataset_candidates(
     forced_body_part: str,
     include_derivatives: bool,
     ordinal_session_step_days: float,
-) -> tuple[dict[str, list[BidsScanCandidate]], dict[str, dict[str, Any]], dict[str, Any]]:
+) -> tuple[
+    dict[str, list[BidsScanCandidate]], dict[str, dict[str, Any]], dict[str, Any]
+]:
     ds_desc: dict[str, Any] = {}
     desc_path = ds_root / "dataset_description.json"
     if desc_path.is_file():
@@ -331,17 +371,25 @@ def discover_dataset_candidates(
     participants_map = load_participants_map(ds_root)
     by_subject: dict[str, list[BidsScanCandidate]] = {}
 
-    sub_dirs = sorted(p for p in ds_root.iterdir() if p.is_dir() and BIDS_SUB_RE.match(p.name))
+    sub_dirs = sorted(
+        p for p in ds_root.iterdir() if p.is_dir() and BIDS_SUB_RE.match(p.name)
+    )
     for sub_dir in sub_dirs:
         sub_label = sub_dir.name
         subject_id = f"{ds_id}_{sub_label}" if ds_id != "openneuro" else sub_label
         part_covs = participants_map.get(sub_label, {"bids_participant_id": sub_label})
-        baseline_age = part_covs.get("age_years") if isinstance(part_covs.get("age_years"), (int, float)) else None
+        baseline_age = (
+            part_covs.get("age_years")
+            if isinstance(part_covs.get("age_years"), (int, float))
+            else None
+        )
 
         ses_dts, ses_age_days = load_subject_sessions_info(sub_dir, baseline_age)
         sub_scans_dts = load_scans_acq_times(sub_dir)
 
-        ses_dirs = sorted(p for p in sub_dir.iterdir() if p.is_dir() and BIDS_SES_RE.match(p.name))
+        ses_dirs = sorted(
+            p for p in sub_dir.iterdir() if p.is_dir() and BIDS_SES_RE.match(p.name)
+        )
         session_contexts: list[tuple[str | None, Path, int]] = (
             [(sd.name, sd, idx) for idx, sd in enumerate(ses_dirs)]
             if ses_dirs
@@ -349,14 +397,23 @@ def discover_dataset_candidates(
         )
 
         for ses_label, ses_root, ses_ord_idx in session_contexts:
-            local_scans_dts = {**sub_scans_dts, **(load_scans_acq_times(ses_root) if ses_label else {})}
+            local_scans_dts = {
+                **sub_scans_dts,
+                **(load_scans_acq_times(ses_root) if ses_label else {}),
+            }
             ses_label_dt, ses_label_days = _parse_ses_offset_days(ses_label)
 
-            for nii_path in sorted([*ses_root.rglob("*.nii.gz"), *ses_root.rglob("*.nii")]):
-                if not nii_path.is_file() or nii_path.name.startswith((".", "._", ".tmp_")):
+            for nii_path in sorted(
+                [*ses_root.rglob("*.nii.gz"), *ses_root.rglob("*.nii")]
+            ):
+                if not nii_path.is_file() or nii_path.name.startswith(
+                    (".", "._", ".tmp_")
+                ):
                     continue
                 rel_to_ds = nii_path.relative_to(ds_root)
-                if not include_derivatives and any(part in EXCLUDED_SUBTREES for part in rel_to_ds.parts):
+                if not include_derivatives and any(
+                    part in EXCLUDED_SUBTREES for part in rel_to_ds.parts
+                ):
                     continue
                 if EXCLUDE_DERIV_MASK_RE.search(rel_to_ds.as_posix()):
                     continue
@@ -367,11 +424,16 @@ def discover_dataset_candidates(
 
                 stem = _strip_nii_ext(nii_path.name)
                 subtype = stem.rsplit("_", 1)[-1] if "_" in stem else datatype
-                if allowed_suffixes_low is not None and subtype.lower() not in allowed_suffixes_low:
+                if (
+                    allowed_suffixes_low is not None
+                    and subtype.lower() not in allowed_suffixes_low
+                ):
                     continue
 
                 short_tag = re.sub(rf"^{re.escape(sub_label)}_?", "", stem)
-                short_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", short_tag).strip("_") or subtype
+                short_tag = (
+                    re.sub(r"[^A-Za-z0-9._-]+", "_", short_tag).strip("_") or subtype
+                )
 
                 sidecar = read_bids_json_sidecar(nii_path)
                 bp = resolve_scan_body_part(forced_body_part, sidecar)
@@ -430,7 +492,11 @@ def canonicalize_bids_nifti(
 ) -> tuple[list[int], list[float], bool]:
     """Reorient BIDS NIfTI to canonical RAS+ 3D NIfTI-1 (skipping multi-frame 4D series by default)."""
     img_ras = nib.as_closest_canonical(nib.load(str(src_path)))
-    if len(img_ras.shape) > 3 and strict_3d_only and any(int(s) > 1 for s in img_ras.shape[3:]):
+    if (
+        len(img_ras.shape) > 3
+        and strict_3d_only
+        and any(int(s) > 1 for s in img_ras.shape[3:])
+    ):
         return [], [], False
 
     arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
@@ -439,10 +505,14 @@ def canonicalize_bids_nifti(
     while arr.ndim > 3:
         arr = arr[..., 0]
     if arr.ndim != 3:
-        raise ValueError(f"Expected 3D/4D BIDS NIfTI in {src_path}, got shape {arr.shape}.")
+        raise ValueError(
+            f"Expected 3D/4D BIDS NIfTI in {src_path}, got shape {arr.shape}."
+        )
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
 
-    spacing = [float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]]
+    spacing = [
+        float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]
+    ]
     while len(spacing) < 3:
         spacing.append(1.0)
     affine = np.asarray(img_ras.affine, dtype=np.float32)
@@ -472,7 +542,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Preprocess OpenNeuro BIDS 1_raw datasets into RAS+ 2_preprocessed/<sid>/im/brain/ (zero-arg safe)."
     )
-    parser.add_argument("--datasets", nargs="+", default=None, help="Optional filter for specific `dsXXXXXX` folder(s).")
+    parser.add_argument(
+        "--datasets",
+        nargs="+",
+        default=None,
+        help="Optional filter for specific `dsXXXXXX` folder(s).",
+    )
     parser.add_argument(
         "--datatypes",
         nargs="+",
@@ -515,29 +590,56 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="Collapse 4D BOLD/DWI/multi-echo series into 3D volumes via temporal mean instead of skipping.",
     )
-    parser.add_argument("--include-derivatives", action="store_true", help="Also scan `derivatives/` if downloaded.")
-    parser.add_argument("--max-subjects", type=int, default=None, help="Limit total subjects across selected studies.")
+    parser.add_argument(
+        "--include-derivatives",
+        action="store_true",
+        help="Also scan `derivatives/` if downloaded.",
+    )
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=None,
+        help="Limit total subjects across selected studies.",
+    )
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
 
     if not RAW_DIR.is_dir():
-        raise FileNotFoundError(f"{RAW_DIR} not found. Run `python3 datasets/openneuro/1_download.py` first.")
+        raise FileNotFoundError(
+            f"{RAW_DIR} not found. Run `python3 datasets/openneuro/1_download.py` first."
+        )
 
-    ds_filter = {d.strip().lower() for d in args.datasets if d.strip()} if args.datasets else None
+    ds_filter = (
+        {d.strip().lower() for d in args.datasets if d.strip()}
+        if args.datasets
+        else None
+    )
     dt_raw = [d.strip().lower() for d in args.datatypes if d.strip()]
     allowed_dt = None if "all" in dt_raw else set(dt_raw)
 
-    if args.all_suffixes or (args.suffixes and any(s.lower() == "all" for s in args.suffixes)) or allowed_dt != {"anat"}:
-        allowed_suf_low: set[str] | None = None if args.all_suffixes or allowed_dt != {"anat"} else {
-            s.lower() for s in args.suffixes
-        }
+    if (
+        args.all_suffixes
+        or (args.suffixes and any(s.lower() == "all" for s in args.suffixes))
+        or allowed_dt != {"anat"}
+    ):
+        allowed_suf_low: set[str] | None = (
+            None
+            if args.all_suffixes or allowed_dt != {"anat"}
+            else {s.lower() for s in args.suffixes}
+        )
     else:
-        allowed_suf_low = {s.strip().lower() for s in args.suffixes if s.strip()} if args.suffixes else None
+        allowed_suf_low = (
+            {s.strip().lower() for s in args.suffixes if s.strip()}
+            if args.suffixes
+            else None
+        )
 
     bids_roots = discover_bids_roots(RAW_DIR, ds_filter)
     if not bids_roots:
-        raise FileNotFoundError(f"No OpenNeuro BIDS directories (`dsXXXXXX/`) found under {RAW_DIR}.")
+        raise FileNotFoundError(
+            f"No OpenNeuro BIDS directories (`dsXXXXXX/`) found under {RAW_DIR}."
+        )
 
     all_by_subject: dict[str, list[BidsScanCandidate]] = {}
     all_covs: dict[str, dict[str, Any]] = {}
@@ -559,7 +661,9 @@ def main(argv: list[str] | None = None) -> int:
             ds_titles[ds_id] = desc["Name"].strip()
 
     if not all_by_subject:
-        raise FileNotFoundError(f"Found 0 eligible BIDS NIfTI scans across {[d for d, _ in bids_roots]}.")
+        raise FileNotFoundError(
+            f"Found 0 eligible BIDS NIfTI scans across {[d for d, _ in bids_roots]}."
+        )
 
     subject_ids = sorted(all_by_subject)
     if args.max_subjects is not None:
@@ -587,7 +691,9 @@ def main(argv: list[str] | None = None) -> int:
         min_rel = min(item[1] for item in timed_cands)
         if min_rel > 0:
             t0_dt = t0_dt + timedelta(days=min_rel)
-            timed_cands = [(dt, round(max(0.0, d - min_rel), 6), c) for dt, d, c in timed_cands]
+            timed_cands = [
+                (dt, round(max(0.0, d - min_rel), 6), c) for dt, d, c in timed_cands
+            ]
 
         timed_cands.sort(key=lambda x: (x[1], x[2].series_tag, str(x[2].nii_path)))
 
@@ -653,7 +759,11 @@ def main(argv: list[str] | None = None) -> int:
             covs["study_name"] = ds_titles[ds_key]
 
         t0_has_hm = (t0_dt.hour, t0_dt.minute, t0_dt.second) != (0, 0, 0)
-        t0_iso = t0_dt.strftime("%Y-%m-%dT%H:%M:%S") if t0_has_hm else t0_dt.strftime("%Y-%m-%d")
+        t0_iso = (
+            t0_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            if t0_has_hm
+            else t0_dt.strftime("%Y-%m-%d")
+        )
 
         tl_payload = {
             "dataset": "openneuro",
@@ -667,7 +777,9 @@ def main(argv: list[str] | None = None) -> int:
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
         tmp_tl.write_text(json.dumps(tl_payload, indent=2) + "\n", encoding="utf-8")
         tmp_tl.replace(subj_dir / "subject_timeline.json")
-        print(f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {subj_dir / 'im'}")
+        print(
+            f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {subj_dir / 'im'}"
+        )
 
     print(
         f"[DONE] OpenNeuro 2_preprocessed ready in {PREPROC_DIR} | "

@@ -36,8 +36,13 @@ if str(DATASETS_DIR) not in sys.path:
 try:
     from _download_utils import cohort_raw_dir
 except ImportError:
+
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 DEFAULT_IXI_MIRRORS: tuple[str, ...] = (
@@ -58,7 +63,9 @@ DEFAULT_MODALITIES: tuple[str, ...] = ("T1", "T2", "PD", "MRA")
 METADATA_FILENAME = "IXI.xls"
 
 
-def ensure_local_space(target_dir: Path, required_bytes: int, min_free_gb: float) -> None:
+def ensure_local_space(
+    target_dir: Path, required_bytes: int, min_free_gb: float
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_bytes = shutil.disk_usage(target_dir).free
     floor_bytes = int(min_free_gb * (1024**3))
@@ -99,7 +106,9 @@ def verify_tar_framing(path: Path) -> bool:
     try:
         with tarfile.open(path, mode="r:*") as tf:
             for member in tf:
-                if member.isfile() and member.name.lower().endswith((".nii.gz", ".nii")):
+                if member.isfile() and member.name.lower().endswith(
+                    (".nii.gz", ".nii")
+                ):
                     return True
         return False
     except (tarfile.TarError, OSError, EOFError):
@@ -123,7 +132,10 @@ def _probe_url(url: str, timeout_sec: float = 20.0) -> int | None:
         if err.code == 405:
             req_get = urllib.request.Request(
                 url,
-                headers={"User-Agent": "mulbio-ixi-downloader/1.0", "Range": "bytes=0-0"},
+                headers={
+                    "User-Agent": "mulbio-ixi-downloader/1.0",
+                    "Range": "bytes=0-0",
+                },
             )
             try:
                 with urllib.request.urlopen(req_get, timeout=timeout_sec) as resp:
@@ -138,8 +150,14 @@ def _probe_url(url: str, timeout_sec: float = 20.0) -> int | None:
         return None
 
 
-def resolve_working_mirror(explicit_base: str | None, probe_filename: str, timeout_sec: float = 20.0) -> str:
-    candidates = [explicit_base.rstrip("/")] if explicit_base else [m.rstrip("/") for m in DEFAULT_IXI_MIRRORS if m]
+def resolve_working_mirror(
+    explicit_base: str | None, probe_filename: str, timeout_sec: float = 20.0
+) -> str:
+    candidates = (
+        [explicit_base.rstrip("/")]
+        if explicit_base
+        else [m.rstrip("/") for m in DEFAULT_IXI_MIRRORS if m]
+    )
     for base in candidates:
         if _probe_url(f"{base}/{probe_filename}", timeout_sec=timeout_sec) is not None:
             return base
@@ -150,7 +168,9 @@ def resolve_working_mirror(explicit_base: str | None, probe_filename: str, timeo
     )
 
 
-def download_file_atomic(url: str, dest: Path, timeout_sec: float = 60.0) -> tuple[int, str]:
+def download_file_atomic(
+    url: str, dest: Path, timeout_sec: float = 60.0
+) -> tuple[int, str]:
     """Stream `url` into `dest` via a `.part_` temporary file, returning `(bytes, sha256)`."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.parent / f".part_{dest.name}"
@@ -185,21 +205,41 @@ def download_file_atomic(url: str, dest: Path, timeout_sec: float = 60.0) -> tup
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Download open-access IXI MRI tarballs and IXI.xls into datasets/ixi/1_raw.")
-    p.add_argument("--dest", type=Path, default=None, help="Override datasets/ixi/1_raw directory.")
+    p = argparse.ArgumentParser(
+        description="Download open-access IXI MRI tarballs and IXI.xls into datasets/ixi/1_raw."
+    )
+    p.add_argument(
+        "--dest", type=Path, default=None, help="Override datasets/ixi/1_raw directory."
+    )
     p.add_argument(
         "--modalities",
         nargs="+",
         default=list(DEFAULT_MODALITIES),
         help="IXI sequences to fetch: T1 T2 PD MRA DTI or ALL (default: T1 T2 PD MRA).",
     )
-    p.add_argument("--include-dti", action="store_true", help="Also include IXI-DTI.tar (~11 GB).")
-    p.add_argument("--no-metadata", action="store_true", help="Skip downloading IXI.xls demographics table.")
-    p.add_argument("--base-url", type=str, default=None, help="Override upstream IXI mirror URL.")
+    p.add_argument(
+        "--include-dti", action="store_true", help="Also include IXI-DTI.tar (~11 GB)."
+    )
+    p.add_argument(
+        "--no-metadata",
+        action="store_true",
+        help="Skip downloading IXI.xls demographics table.",
+    )
+    p.add_argument(
+        "--base-url", type=str, default=None, help="Override upstream IXI mirror URL."
+    )
     p.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     p.add_argument("--timeout", type=float, default=60.0)
-    p.add_argument("--overwrite", action="store_true", help="Re-download archives even if already valid.")
-    p.add_argument("--dry-run", action="store_true", help="Report planned downloads without writing bytes.")
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Re-download archives even if already valid.",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report planned downloads without writing bytes.",
+    )
     return p
 
 
@@ -225,32 +265,48 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ensure_local_space(raw_dir, required_bytes=est_bytes, min_free_gb=args.min_free_gb)
-    base_url = resolve_working_mirror(args.base_url, planned[0][0], timeout_sec=args.timeout)
+    base_url = resolve_working_mirror(
+        args.base_url, planned[0][0], timeout_sec=args.timeout
+    )
 
     manifest_entries: list[dict[str, object]] = []
     for fname, est_gb in planned:
         dest_p = raw_dir / fname
         is_tar = fname.endswith(".tar")
         if dest_p.is_file() and not args.overwrite:
-            if (is_tar and verify_tar_framing(dest_p)) or (not is_tar and dest_p.stat().st_size > 128):
-                print(f"[SKIP] {fname} already present and valid ({dest_p.stat().st_size / (1024**2):.1f} MB).")
+            if (is_tar and verify_tar_framing(dest_p)) or (
+                not is_tar and dest_p.stat().st_size > 128
+            ):
+                print(
+                    f"[SKIP] {fname} already present and valid ({dest_p.stat().st_size / (1024**2):.1f} MB)."
+                )
                 continue
 
-        ensure_local_space(raw_dir, required_bytes=int(est_gb * (1024**3)), min_free_gb=args.min_free_gb)
+        ensure_local_space(
+            raw_dir,
+            required_bytes=int(est_gb * (1024**3)),
+            min_free_gb=args.min_free_gb,
+        )
         url = f"{base_url}/{fname}"
         print(f"[GET]  {url} -> {dest_p}")
         n_bytes, sha256 = download_file_atomic(url, dest_p, timeout_sec=args.timeout)
         if is_tar and not verify_tar_framing(dest_p):
             dest_p.unlink(missing_ok=True)
-            raise SystemExit(f"Downloaded archive {fname} failed tar framing check (removed corrupt file).")
-        manifest_entries.append({"filename": fname, "url": url, "size_bytes": n_bytes, "sha256": sha256})
+            raise SystemExit(
+                f"Downloaded archive {fname} failed tar framing check (removed corrupt file)."
+            )
+        manifest_entries.append(
+            {"filename": fname, "url": url, "size_bytes": n_bytes, "sha256": sha256}
+        )
         print(f"[OK]   {fname} ({n_bytes / (1024**2):.2f} MB, sha256={sha256[:12]}...)")
 
     if manifest_entries:
         man_path = raw_dir / "download_manifest.json"
         payload = {
             "dataset": "ixi",
-            "downloaded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "downloaded_at_utc": datetime.now(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
             "base_url": base_url,
             "files": manifest_entries,
         }

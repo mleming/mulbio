@@ -5,6 +5,7 @@ The failure these guard against is a quiet one: a figure whose declared formats
 do not all exist ships a broken image or a dead download link, and neither is
 visible in a build log.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -28,27 +29,48 @@ def _module():
 def _prov(m):
     """A Provenance with every field filled; only `source` is read here."""
     return m.Provenance(
-        source="test", git_commit="abc1234", git_dirty=False,
-        generated_at="2026-01-01T00:00:00Z", seed=0, device="cpu",
-        torch_version="x", mulbio_version="y",
+        source="test",
+        git_commit="abc1234",
+        git_dirty=False,
+        generated_at="2026-01-01T00:00:00Z",
+        seed=0,
+        device="cpu",
+        torch_version="x",
+        mulbio_version="y",
     )
 
 
 def _manifest(root: Path, figures: list[dict]) -> None:
     (root / "stages" / "s1").mkdir(parents=True, exist_ok=True)
     (root / "stages" / "s1" / "metrics.json").write_text("{}", encoding="utf-8")
-    (root / "manifest.json").write_text(json.dumps({
-        "schema_version": 1, "generated_at": "2026-01-01T00:00:00Z", "provenance": {},
-        "stages": [{"id": "s1", "metrics_path": "stages/s1/metrics.json", "figures": figures}],
-    }), encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "generated_at": "2026-01-01T00:00:00Z",
+                "provenance": {},
+                "stages": [
+                    {
+                        "id": "s1",
+                        "metrics_path": "stages/s1/metrics.json",
+                        "figures": figures,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 # --- format declarations ----------------------------------------------------
 
+
 def test_display_format_is_first_and_pdf_is_present() -> None:
     """The page shows formats[0]; PDF is what belongs in a paper."""
     fmts = _module().FIGURE_FORMATS
-    assert fmts[0] == "svg", "the page displays the first format, which should be vector"
+    assert (
+        fmts[0] == "svg"
+    ), "the page displays the first format, which should be vector"
     assert "pdf" in fmts and "png" in fmts
 
 
@@ -58,7 +80,9 @@ def test_every_declared_format_must_exist(tmp_path: Path) -> None:
         (tmp_path / "stages" / "s1").mkdir(parents=True, exist_ok=True)
         (tmp_path / "stages" / "s1" / f"fig.{ext}").write_bytes(b"x")
     # pdf is declared but never written.
-    _manifest(tmp_path, [{"path": "stages/s1/fig.png", "formats": ["svg", "png", "pdf"]}])
+    _manifest(
+        tmp_path, [{"path": "stages/s1/fig.png", "formats": ["svg", "png", "pdf"]}]
+    )
     problems = m.validate_manifest(tmp_path)
     assert any("fig.pdf" in p for p in problems), problems
 
@@ -68,7 +92,9 @@ def test_all_formats_present_validates(tmp_path: Path) -> None:
     (tmp_path / "stages" / "s1").mkdir(parents=True, exist_ok=True)
     for ext in ("svg", "png", "pdf"):
         (tmp_path / "stages" / "s1" / f"fig.{ext}").write_bytes(b"x")
-    _manifest(tmp_path, [{"path": "stages/s1/fig.png", "formats": ["svg", "png", "pdf"]}])
+    _manifest(
+        tmp_path, [{"path": "stages/s1/fig.png", "formats": ["svg", "png", "pdf"]}]
+    )
     assert m.validate_manifest(tmp_path) == []
 
 
@@ -82,6 +108,7 @@ def test_a_figure_without_formats_still_validates(tmp_path: Path) -> None:
 
 
 # --- tabular inventory ------------------------------------------------------
+
 
 def test_tabular_inventory_is_read_from_the_etl() -> None:
     """
@@ -135,21 +162,35 @@ def _real_cohort(tmp_path, cohorts: dict[str, int], *, with_censoring: bool = Fa
                 {"codes": torch.randint(1, 300, (16,)), "values": torch.randn(16)},
                 subject / "ehr_tab" / f"2010-01-01_d+{i * 5:05d}_e.pt",
             )
-            timeline = {"static_covariates": {"age_years": 60.0 + i, "sex": "M" if i % 2 else "F"}}
+            timeline = {
+                "static_covariates": {
+                    "age_years": 60.0 + i,
+                    "sex": "M" if i % 2 else "F",
+                }
+            }
             if with_censoring:
                 timeline["censoring"] = (
                     {"deceased": True, "death_days_from_t0": 100.0 + i}
                     if i % 4 == 0
                     else {"deceased": False, "censor_days_from_t0": 400.0 + i}
                 )
-            (subject / "subject_timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+            (subject / "subject_timeline.json").write_text(
+                json.dumps(timeline), encoding="utf-8"
+            )
 
     ckpt = tmp_path / "jepa_ehr_tab.pt"
-    torch.save(EHRJEPA(vocab_size=512, embed_dim=32, num_heads=4, depth=2).state_dict(), ckpt)
-    encoders, specs = load_trunks({"ehr_tab": ckpt}, device=torch.device("cpu"), fallback_dim=32)
+    torch.save(
+        EHRJEPA(vocab_size=512, embed_dim=32, num_heads=4, depth=2).state_dict(), ckpt
+    )
+    encoders, specs = load_trunks(
+        {"ehr_tab": ckpt}, device=torch.device("cpu"), fallback_dim=32
+    )
     return load_evaluation_cohort(
-        index_tier3_subjects(data), encoders, specs,
-        device=torch.device("cpu"), ehr_seq_len=16,
+        index_tier3_subjects(data),
+        encoders,
+        specs,
+        device=torch.device("cpu"),
+        ehr_seq_len=16,
     )
 
 
@@ -161,14 +202,22 @@ def test_composition_counts_per_split_not_just_a_total(tmp_path: Path) -> None:
     assert comp["n_subjects_total"] == 40
     assert comp["split_unit"] == "subject"
     assert set(comp["splits"]) == {"train", "test"}
-    assert comp["splits"]["train"]["n_subjects"] + comp["splits"]["test"]["n_subjects"] == 40
-    assert sum(comp["splits"]["train"]["by_dataset"].values()) == comp["splits"]["train"]["n_subjects"]
+    assert (
+        comp["splits"]["train"]["n_subjects"] + comp["splits"]["test"]["n_subjects"]
+        == 40
+    )
+    assert (
+        sum(comp["splits"]["train"]["by_dataset"].values())
+        == comp["splits"]["train"]["n_subjects"]
+    )
     assert set(comp["splits"]["train"]["by_dataset"]) <= {"adni", "oasis"}
     # Events must be split-aware too: a survival claim needs the events in ITS split.
     for split in ("train", "test"):
         block = comp["splits"][split]
         assert block["events_observed"] + block["censored"] <= block["n_subjects"]
-    assert comp["splits"]["train"]["events_observed"] > 0, "this fixture buries a quarter of them"
+    assert (
+        comp["splits"]["train"]["events_observed"] > 0
+    ), "this fixture buries a quarter of them"
 
 
 def test_composition_reports_only_modalities_that_are_present(tmp_path: Path) -> None:
@@ -188,24 +237,51 @@ def test_composition_survives_a_build(tmp_path: Path) -> None:
     results = tmp_path / "results" / "m1"
     results.mkdir(parents=True)
     (results / "stage4_evaluation.json").write_text(
-        json.dumps({"source": "tier3_real", "probe_space": "ehr_tab", "probes": {"ehr_tab": {}},
-                    "availability": cohort.availability(), "unavailable": {}}),
+        json.dumps(
+            {
+                "source": "tier3_real",
+                "probe_space": "ehr_tab",
+                "probes": {"ehr_tab": {}},
+                "availability": cohort.availability(),
+                "unavailable": {},
+            }
+        ),
         encoding="utf-8",
     )
     (results / "index.json").write_text(
-        json.dumps({
-            "schema_version": "1.0", "model_id": "m1", "model_label": "M1",
-            "source": "tier3_real", "generated_at": "2026-01-01T00:00:00+00:00",
-            "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
-            "cohort": cohort.availability(), "provenance": cohort.provenance, "checkpoints": {},
-        }),
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "model_id": "m1",
+                "model_label": "M1",
+                "source": "tier3_real",
+                "generated_at": "2026-01-01T00:00:00+00:00",
+                "batteries": {"stage4_evaluation": "stage4_evaluation.json"},
+                "cohort": cohort.availability(),
+                "provenance": cohort.provenance,
+                "checkpoints": {},
+            }
+        ),
         encoding="utf-8",
     )
     out = tmp_path / "web"
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--results", str(results), "--out", str(out),
-         "--model-id", "m1", "--model-label", "M1"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--results",
+            str(results),
+            "--out",
+            str(out),
+            "--model-id",
+            "m1",
+            "--model-label",
+            "M1",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     assert result.returncode == 0, f"build failed:\n{result.stderr[-800:]}"
     manifest = json.loads((out / "models" / "m1" / "manifest.json").read_text())

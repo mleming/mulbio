@@ -65,7 +65,10 @@ def read_provenance(obj: Any) -> dict[str, Any]:
         block = obj.get(PROVENANCE_KEY)
         if isinstance(block, dict) and block.get("source"):
             return dict(block)
-    return {"source": "unknown", "detail": "this checkpoint predates provenance stamping"}
+    return {
+        "source": "unknown",
+        "detail": "this checkpoint predates provenance stamping",
+    }
 
 
 def describe_provenance(block: dict[str, Any]) -> str:
@@ -81,7 +84,9 @@ def describe_provenance(block: dict[str, Any]) -> str:
     return " | ".join(bits)
 
 
-def require_real_data(obj: Any, label: str, *, allow_simulated: bool = False) -> dict[str, Any]:
+def require_real_data(
+    obj: Any, label: str, *, allow_simulated: bool = False
+) -> dict[str, Any]:
     """Refuse a simulated checkpoint on a path that reports real-data results.
 
     Returns the provenance block so the caller can record it. `allow_simulated=True` is

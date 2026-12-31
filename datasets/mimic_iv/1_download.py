@@ -43,13 +43,21 @@ DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:
     sys.path.insert(0, str(DATASETS_DIR))
 
-from _download_utils import DEFAULT_SECRETS_ENV, cohort_raw_dir, download_wget_mirror  # noqa: E402
+from _download_utils import (
+    DEFAULT_SECRETS_ENV,
+    cohort_raw_dir,
+    download_wget_mirror,
+)  # noqa: E402
 
 MIMIC_IV_URL = "https://physionet.org/files/mimiciv/3.1/"
 MIMIC_NOTE_URL = "https://physionet.org/files/mimic-iv-note/2.2/"
 MIMIC_CXR_JPG_URL = "https://physionet.org/files/mimic-cxr-jpg/2.1.0/"
-MIMIC_CXR_REPORTS_URL = "https://physionet.org/files/mimic-cxr/2.1.0/mimic-cxr-reports.zip"
-MIMIC_ECG_MEASUREMENTS_URL = "https://physionet.org/files/mimic-iv-ecg/1.0/machine_measurements.csv"
+MIMIC_CXR_REPORTS_URL = (
+    "https://physionet.org/files/mimic-cxr/2.1.0/mimic-cxr-reports.zip"
+)
+MIMIC_ECG_MEASUREMENTS_URL = (
+    "https://physionet.org/files/mimic-iv-ecg/1.0/machine_measurements.csv"
+)
 
 CXR_METADATA_FILES: tuple[str, ...] = (
     "SHA256SUMS.txt",
@@ -65,7 +73,9 @@ FULL_CXR_ESTIMATED_GB = 575.0
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
 
-def _check_free_space(target_dir: Path, required_free_gb: float, context_label: str) -> None:
+def _check_free_space(
+    target_dir: Path, required_free_gb: float, context_label: str
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb < required_free_gb:
@@ -81,7 +91,9 @@ def _load_private_env(path: Path) -> dict[str, str]:
         return {}
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode & 0o077:
-        raise PermissionError(f"Credential file {path} has insecure mode {oct(mode)}; run: chmod 600 {path}")
+        raise PermissionError(
+            f"Credential file {path} has insecure mode {oct(mode)}; run: chmod 600 {path}"
+        )
     out: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -109,7 +121,9 @@ def _resolve_physionet_credentials(
     if netrc_path.is_file():
         mode = stat.S_IMODE(netrc_path.stat().st_mode)
         if mode & 0o077:
-            raise PermissionError(f"~/.netrc has insecure mode {oct(mode)}; run: chmod 600 ~/.netrc")
+            raise PermissionError(
+                f"~/.netrc has insecure mode {oct(mode)}; run: chmod 600 ~/.netrc"
+            )
         auth = netrc.netrc(str(netrc_path)).authenticators(hostname)
         if auth and auth[0] and auth[2] and not cli_user:
             return None
@@ -133,7 +147,9 @@ def _resolve_physionet_credentials(
 
 
 @contextmanager
-def _ephemeral_wget_env(host_url: str, cli_user: str | None = None) -> Iterator[dict[str, str]]:
+def _ephemeral_wget_env(
+    host_url: str, cli_user: str | None = None
+) -> Iterator[dict[str, str]]:
     """Provide an environment dict for `wget` using RAM-backed `0600` `WGETRC` when needed."""
     creds = _resolve_physionet_credentials(host_url, cli_user=cli_user)
     env = dict(os.environ)
@@ -142,8 +158,14 @@ def _ephemeral_wget_env(host_url: str, cli_user: str | None = None) -> Iterator[
         return
 
     user, pw = creds
-    shm_dir = Path("/dev/shm") if Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK) else None
-    fd, tmp_name = tempfile.mkstemp(prefix="mulbio_wgetrc_", dir=str(shm_dir) if shm_dir else None)
+    shm_dir = (
+        Path("/dev/shm")
+        if Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)
+        else None
+    )
+    fd, tmp_name = tempfile.mkstemp(
+        prefix="mulbio_wgetrc_", dir=str(shm_dir) if shm_dir else None
+    )
     tmp_path = Path(tmp_name)
     try:
         os.fchmod(fd, 0o600)
@@ -167,12 +189,18 @@ def filter_cxr_image_relpaths(
     Filter MIMIC-CXR-JPG `IMAGE_FILENAMES` entries (`files/p10/p10000032/s50414267/<dicom>.jpg`).
     Returns `(selected_rel_paths, num_selected_subjects)`.
     """
-    norm_subjects = {s.strip().lstrip("pP") for s in subjects if s.strip()} if subjects else None
-    norm_parts = {p.strip().lower() for p in partitions if p.strip()} if partitions else None
+    norm_subjects = (
+        {s.strip().lstrip("pP") for s in subjects if s.strip()} if subjects else None
+    )
+    norm_parts = (
+        {p.strip().lower() for p in partitions if p.strip()} if partitions else None
+    )
     if norm_parts:
         bad = norm_parts - VALID_CXR_PARTITIONS
         if bad:
-            raise SystemExit(f"Invalid --cxr-partitions {sorted(bad)}; expected values in p10..p19.")
+            raise SystemExit(
+                f"Invalid --cxr-partitions {sorted(bad)}; expected values in p10..p19."
+            )
 
     selected: list[str] = []
     seen_subjects: set[str] = set()
@@ -218,7 +246,9 @@ def load_sha256_lookup(sha256_file: Path) -> dict[str, str]:
     return lookup
 
 
-def verify_subset_sha256(base_dir: Path, rel_paths: list[str], sha_lookup: dict[str, str]) -> int:
+def verify_subset_sha256(
+    base_dir: Path, rel_paths: list[str], sha_lookup: dict[str, str]
+) -> int:
     if not sha_lookup:
         return 0
     verified = 0
@@ -261,8 +291,12 @@ def download_cxr_subset(
     cut_dirs = len([p for p in urlparse(MIMIC_CXR_JPG_URL).path.split("/") if p])
 
     with _ephemeral_wget_env(MIMIC_CXR_JPG_URL, cli_user=user) as wget_env:
-        meta_urls = [f"{MIMIC_CXR_JPG_URL.rstrip('/')}/{fname}" for fname in CXR_METADATA_FILES]
-        print(f"[1_download] Pulling MIMIC-CXR-JPG metadata & label tables -> {cxr_dest}")
+        meta_urls = [
+            f"{MIMIC_CXR_JPG_URL.rstrip('/')}/{fname}" for fname in CXR_METADATA_FILES
+        ]
+        print(
+            f"[1_download] Pulling MIMIC-CXR-JPG metadata & label tables -> {cxr_dest}"
+        )
         meta_cmd = [
             "wget",
             "-N",
@@ -278,14 +312,24 @@ def download_cxr_subset(
             meta_cmd.insert(1, "-nv")
         subprocess.run(meta_cmd, env=wget_env, check=True)
 
-        sha_lookup = load_sha256_lookup(cxr_dest / "SHA256SUMS.txt") if verify_checksums else {}
+        sha_lookup = (
+            load_sha256_lookup(cxr_dest / "SHA256SUMS.txt") if verify_checksums else {}
+        )
         if verify_checksums and sha_lookup:
-            meta_rels = [f for f in CXR_METADATA_FILES if f != "SHA256SUMS.txt" and (cxr_dest / f).is_file()]
+            meta_rels = [
+                f
+                for f in CXR_METADATA_FILES
+                if f != "SHA256SUMS.txt" and (cxr_dest / f).is_file()
+            ]
             n_meta_ok = verify_subset_sha256(cxr_dest, meta_rels, sha_lookup)
-            print(f"[1_download] Verified SHA-256 on {n_meta_ok} MIMIC-CXR-JPG metadata file(s).")
+            print(
+                f"[1_download] Verified SHA-256 on {n_meta_ok} MIMIC-CXR-JPG metadata file(s)."
+            )
 
         if metadata_only:
-            print("[1_download] `--cxr-metadata-only` set; skipping JPEG image downloads.")
+            print(
+                "[1_download] `--cxr-metadata-only` set; skipping JPEG image downloads."
+            )
             return
 
         img_list_path = cxr_dest / "IMAGE_FILENAMES"
@@ -297,10 +341,13 @@ def download_cxr_subset(
             max_images=max_images,
         )
         if not selected_rels:
-            raise SystemExit("Filtered 0 MIMIC-CXR-JPG images; check --cxr-subjects / --cxr-partitions.")
+            raise SystemExit(
+                "Filtered 0 MIMIC-CXR-JPG images; check --cxr-subjects / --cxr-partitions."
+            )
 
         missing_rels = [
-            rel for rel in selected_rels
+            rel
+            for rel in selected_rels
             if not (cxr_dest / rel).is_file() or (cxr_dest / rel).stat().st_size == 0
         ]
         print(
@@ -342,15 +389,28 @@ def download_cxr_subset(
             print(f"[1_download] Verified SHA-256 on {n_img_ok:,} CXR JPEG(s).")
 
 
-def download_single_physionet_file(url: str, dest_file: Path, user: str | None, min_free_gb: float) -> None:
+def download_single_physionet_file(
+    url: str, dest_file: Path, user: str | None, min_free_gb: float
+) -> None:
     if dest_file.is_file() and dest_file.stat().st_size > 0:
-        print(f"[1_download] SKIP {dest_file.name} (already present in {dest_file.parent})")
+        print(
+            f"[1_download] SKIP {dest_file.name} (already present in {dest_file.parent})"
+        )
         return
     _check_free_space(dest_file.parent, min_free_gb, dest_file.name)
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     part = dest_file.parent / f".tmp_{dest_file.name}.part"
     with _ephemeral_wget_env(url, cli_user=user) as wget_env:
-        cmd = ["wget", "-c", "--retry-connrefused", "--waitretry=5", "--tries=10", "-O", str(part), url]
+        cmd = [
+            "wget",
+            "-c",
+            "--retry-connrefused",
+            "--waitretry=5",
+            "--tries=10",
+            "-O",
+            str(part),
+            url,
+        ]
         if not sys.stdout.isatty():
             cmd.insert(1, "-nv")
         print(f"[1_download] Pulling {url} -> {dest_file}")
@@ -360,21 +420,41 @@ def download_single_physionet_file(url: str, dest_file: Path, user: str | None, 
 
 def resolve_cxr_dest_dir(raw_dir: Path) -> Path:
     """Use flat `1_raw/` if CXR metadata was previously mirrored there, else `1_raw/mimic_cxr_jpg/`."""
-    if (raw_dir / "mimic-cxr-2.0.0-metadata.csv.gz").is_file() and (raw_dir / "files").is_dir():
+    if (raw_dir / "mimic-cxr-2.0.0-metadata.csv.gz").is_file() and (
+        raw_dir / "files"
+    ).is_dir():
         return raw_dir
     return raw_dir / "mimic_cxr_jpg"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/mimic_iv/1_raw.")
-    parser.add_argument("--user", default=None, help="PhysioNet username fallback if ~/.netrc is not configured.")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--dest", type=Path, default=None, help="Override datasets/mimic_iv/1_raw."
+    )
+    parser.add_argument(
+        "--user",
+        default=None,
+        help="PhysioNet username fallback if ~/.netrc is not configured.",
+    )
 
     # Core module toggles
-    parser.add_argument("--skip-cxr", action="store_true", help="Skip MIMIC-CXR-JPG v2.1.0 chest X-ray download.")
-    parser.add_argument("--cxr-only", action="store_true", help="Only download MIMIC-CXR-JPG v2.1.0.")
-    parser.add_argument("--include-notes", action="store_true", help="Also pull MIMIC-IV-Note v2.2.")
-    parser.add_argument("--notes-only", action="store_true", help="Only pull MIMIC-IV-Note v2.2.")
+    parser.add_argument(
+        "--skip-cxr",
+        action="store_true",
+        help="Skip MIMIC-CXR-JPG v2.1.0 chest X-ray download.",
+    )
+    parser.add_argument(
+        "--cxr-only", action="store_true", help="Only download MIMIC-CXR-JPG v2.1.0."
+    )
+    parser.add_argument(
+        "--include-notes", action="store_true", help="Also pull MIMIC-IV-Note v2.2."
+    )
+    parser.add_argument(
+        "--notes-only", action="store_true", help="Only pull MIMIC-IV-Note v2.2."
+    )
     parser.add_argument(
         "--include-cxr-reports",
         action="store_true",
@@ -393,8 +473,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Download chest X-rays for at most N subjects (recommended on VMs with <600 GB free disk).",
     )
-    parser.add_argument("--cxr-max-images", type=int, default=None, help="Cap total downloaded CXR JPEGs.")
-    parser.add_argument("--cxr-subjects", nargs="+", default=None, help="Specific subject_id(s) for CXR download.")
+    parser.add_argument(
+        "--cxr-max-images",
+        type=int,
+        default=None,
+        help="Cap total downloaded CXR JPEGs.",
+    )
+    parser.add_argument(
+        "--cxr-subjects",
+        nargs="+",
+        default=None,
+        help="Specific subject_id(s) for CXR download.",
+    )
     parser.add_argument(
         "--cxr-partitions",
         nargs="+",
@@ -413,7 +503,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Bypass the ~575 GB free-disk preflight check when mirroring full MIMIC-CXR-JPG.",
     )
-    parser.add_argument("--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification.")
+    parser.add_argument(
+        "--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification."
+    )
     args = parser.parse_args(argv)
 
     if args.notes_only and args.cxr_only:
@@ -456,10 +548,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if want_cxr:
         cxr_dest = resolve_cxr_dest_dir(raw_dir)
-        is_subset = any(
-            x is not None
-            for x in (args.cxr_max_subjects, args.cxr_max_images, args.cxr_subjects, args.cxr_partitions)
-        ) or args.cxr_metadata_only
+        is_subset = (
+            any(
+                x is not None
+                for x in (
+                    args.cxr_max_subjects,
+                    args.cxr_max_images,
+                    args.cxr_subjects,
+                    args.cxr_partitions,
+                )
+            )
+            or args.cxr_metadata_only
+        )
 
         if is_subset:
             download_cxr_subset(

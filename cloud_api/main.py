@@ -1,4 +1,5 @@
 """FastAPI inference server deployed on Google Cloud Run and queried by github.io."""
+
 from __future__ import annotations
 
 import os
@@ -46,7 +47,9 @@ class _InferenceBundle:
         torch.manual_seed(42)
         self.dim = 128
         self.genomic = GenomicJEPA(embed_dim=self.dim, block_size=64, depth=2).eval()
-        self.imaging = ImagingJEPA(in_channels=1, patch_size=8, embed_dim=self.dim, depth=2).eval()
+        self.imaging = ImagingJEPA(
+            in_channels=1, patch_size=8, embed_dim=self.dim, depth=2
+        ).eval()
         self.ehr = EHRJEPA(vocab_size=4096, embed_dim=self.dim, depth=2).eval()
         self.shared = SharedLatentSpace(
             genomic_dim=self.dim,
@@ -100,13 +103,17 @@ def predict_outcomes(req: PredictRequest) -> PredictResponse:
         if req.ehr is not None and len(req.ehr) > 0:
             codes = torch.tensor([[e.code_id for e in req.ehr]], dtype=torch.long)
             vals = torch.tensor([[e.value for e in req.ehr]], dtype=torch.float32)
-            times = torch.tensor([[e.hours_from_admission for e in req.ehr]], dtype=torch.float32)
+            times = torch.tensor(
+                [[e.hours_from_admission for e in req.ehr]], dtype=torch.float32
+            )
             z_e = BUNDLE.ehr.encode(codes, vals, times)
             active.append("ehr")
 
         z_shared = BUNDLE.shared.fuse(z_genomic=z_g, z_imaging=z_i, z_ehr=z_e)
         if req.rollout_horizon_months > 0:
-            z_eval = BUNDLE.shared.rollout_trajectory(z_shared, horizon_months=req.rollout_horizon_months)
+            z_eval = BUNDLE.shared.rollout_trajectory(
+                z_shared, horizon_months=req.rollout_horizon_months
+            )
         else:
             z_eval = z_shared
 
@@ -125,7 +132,9 @@ def predict_outcomes(req: PredictRequest) -> PredictResponse:
             mahalanobis_distance=round(float(m_check.distance.item()), 4),
             in_distribution=bool(m_check.is_in_distribution.item()),
             risk_score=round(float(surv_out["risk_score"].item()), 4),
-            survival_curve=[round(float(s), 4) for s in surv_out["survival"].squeeze(0).tolist()],
+            survival_curve=[
+                round(float(s), 4) for s in surv_out["survival"].squeeze(0).tolist()
+            ],
             horizon_bins_months=[m * 3 for m in range(1, 13)],
             model_version=__version__,
         )

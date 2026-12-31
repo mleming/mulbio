@@ -8,6 +8,7 @@ Unified MulBio Leaderboard Benchmark Suite covering:
     (Persistence Skill Score, Delta-Velocity Cosine, Future-State Retrieval
     MRR / Recall@K, Horizon Stratification, and Zero-Shot Probed Future Accuracy).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -25,7 +26,9 @@ class LeaderboardReport:
     horizon_breakdown: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def to_flat_mlflow_dict(self, prefix: str = "lb") -> dict[str, float]:
-        flat = {f"{prefix}.{self.modality}.{k}": float(v) for k, v in self.metrics.items()}
+        flat = {
+            f"{prefix}.{self.modality}.{k}": float(v) for k, v in self.metrics.items()
+        }
         for h_bin, sub in self.horizon_breakdown.items():
             for k, v in sub.items():
                 flat[f"{prefix}.{self.modality}.{h_bin}.{k}"] = float(v)
@@ -57,7 +60,9 @@ class LeaderboardReport:
 
         if self.horizon_breakdown:
             lines.append("")
-            lines.append("| Horizon Bin | N Pairs | Skill vs Stay-Put | Dir Cosine | Recall@5 |")
+            lines.append(
+                "| Horizon Bin | N Pairs | Skill vs Stay-Put | Dir Cosine | Recall@5 |"
+            )
             lines.append("| :--- | :---: | :---: | :---: | :---: |")
             for h_name, hm in self.horizon_breakdown.items():
                 lines.append(
@@ -71,7 +76,9 @@ class LeaderboardReport:
 # ---------------------------------------------------------------------------
 # Closed-Form Ridge Linear Probe Helper (Fast GPU/CPU, Zero Sklearn Dependency)
 # ---------------------------------------------------------------------------
-def fit_ridge_probe(X_train: torch.Tensor, y_train: torch.Tensor, l2_reg: float = 1.0) -> torch.Tensor:
+def fit_ridge_probe(
+    X_train: torch.Tensor, y_train: torch.Tensor, l2_reg: float = 1.0
+) -> torch.Tensor:
     """Fit `[D + 1, K]` linear ridge weights with intercept."""
     ones = torch.ones((X_train.shape[0], 1), device=X_train.device, dtype=X_train.dtype)
     Xa = torch.cat([X_train, ones], dim=-1)
@@ -82,7 +89,9 @@ def fit_ridge_probe(X_train: torch.Tensor, y_train: torch.Tensor, l2_reg: float 
     return torch.linalg.solve(Xa.T @ Xa + eye, Xa.T @ y_mat)
 
 
-def score_ridge_r2(X_eval: torch.Tensor, y_eval: torch.Tensor, weights: torch.Tensor) -> float:
+def score_ridge_r2(
+    X_eval: torch.Tensor, y_eval: torch.Tensor, weights: torch.Tensor
+) -> float:
     ones = torch.ones((X_eval.shape[0], 1), device=X_eval.device, dtype=X_eval.dtype)
     preds = (torch.cat([X_eval, ones], dim=-1) @ weights).squeeze(-1)
     y_true = y_eval.squeeze(-1) if y_eval.ndim > 1 and y_eval.shape[-1] == 1 else y_eval
@@ -98,10 +107,10 @@ def score_ridge_r2(X_eval: torch.Tensor, y_eval: torch.Tensor, weights: torch.Te
 # ---------------------------------------------------------------------------
 @torch.no_grad()
 def evaluate_longitudinal_latent_predictions(
-    z_current: torch.Tensor,       # [N, D] latent at t
-    z_pred_future: torch.Tensor,   # [N, D] model prediction for t + delta_t
-    z_true_future: torch.Tensor,   # [N, D] EMA teacher target at t + delta_t
-    delta_days: torch.Tensor,      # [N] elapsed time in days (> 0)
+    z_current: torch.Tensor,  # [N, D] latent at t
+    z_pred_future: torch.Tensor,  # [N, D] model prediction for t + delta_t
+    z_true_future: torch.Tensor,  # [N, D] EMA teacher target at t + delta_t
+    delta_days: torch.Tensor,  # [N] elapsed time in days (> 0)
     modality: str = "joint",
     horizon_edges_days: tuple[float, ...] = (0.0, 7.0, 90.0, 365.0, 10_000.0),
     probe_train_z: torch.Tensor | None = None,
@@ -120,12 +129,16 @@ def evaluate_longitudinal_latent_predictions(
 
     n_total = zc.shape[0]
     if n_total == 0:
-        return LeaderboardReport(task_name="Longitudinal Latent Prediction", modality=modality)
+        return LeaderboardReport(
+            task_name="Longitudinal Latent Prediction", modality=modality
+        )
 
     # 1. Persistence Skill Score: 1 - MSE(pred, true) / MSE(current, true)
-    err_model = (zp - zt).pow(2).sum(dim=-1)         # [N]
-    err_stay = (zc - zt).pow(2).sum(dim=-1)          # [N]
-    skill = 1.0 - float(err_model.mean().item()) / max(1e-6, float(err_stay.mean().item()))
+    err_model = (zp - zt).pow(2).sum(dim=-1)  # [N]
+    err_stay = (zc - zt).pow(2).sum(dim=-1)  # [N]
+    skill = 1.0 - float(err_model.mean().item()) / max(
+        1e-6, float(err_stay.mean().item())
+    )
 
     # 2. Progression Velocity Direction Cosine: cos(z_pred - z_curr, z_true - z_curr)
     v_pred = zp - zc
@@ -133,7 +146,11 @@ def evaluate_longitudinal_latent_predictions(
     # Mask out near-zero stationary pairs so numerical noise doesn't dominate direction cosine
     moving_mask = v_true.norm(dim=-1) > 1e-3
     if bool(moving_mask.any()):
-        dir_cos = float(F.cosine_similarity(v_pred[moving_mask], v_true[moving_mask], dim=-1).mean().item())
+        dir_cos = float(
+            F.cosine_similarity(v_pred[moving_mask], v_true[moving_mask], dim=-1)
+            .mean()
+            .item()
+        )
     else:
         dir_cos = 0.0
 
@@ -172,8 +189,12 @@ def evaluate_longitudinal_latent_predictions(
         and probe_train_z.shape[0] >= 8
     ):
         z_tr_norm = F.normalize(probe_train_z.detach().float(), dim=-1).to(zc.device)
-        w_probe = fit_ridge_probe(z_tr_norm, probe_train_y.detach().float().to(zc.device))
-        metrics["probed_future_r2"] = score_ridge_r2(zp, future_true_y.detach().float().to(zc.device), w_probe)
+        w_probe = fit_ridge_probe(
+            z_tr_norm, probe_train_y.detach().float().to(zc.device)
+        )
+        metrics["probed_future_r2"] = score_ridge_r2(
+            zp, future_true_y.detach().float().to(zc.device), w_probe
+        )
 
     # 5. Horizon-Stratified Breakdown (e.g. <=7d ICU acute, 7-90d subacute, 90-365d, >1yr chronic)
     horizons: dict[str, dict[str, float]] = {}
@@ -183,16 +204,27 @@ def evaluate_longitudinal_latent_predictions(
         if cnt < 2:
             continue
         dev_m = mask_h.to(zc.device)
-        h_skill = 1.0 - float(err_model[dev_m].mean().item()) / max(1e-6, float(err_stay[dev_m].mean().item()))
+        h_skill = 1.0 - float(err_model[dev_m].mean().item()) / max(
+            1e-6, float(err_stay[dev_m].mean().item())
+        )
         sub_mov = dev_m & moving_mask
         h_dir = (
-            float(F.cosine_similarity(v_pred[sub_mov], v_true[sub_mov], dim=-1).mean().item())
+            float(
+                F.cosine_similarity(v_pred[sub_mov], v_true[sub_mov], dim=-1)
+                .mean()
+                .item()
+            )
             if bool(sub_mov.any())
             else 0.0
         )
         h_r5 = float((ranks_pred[dev_m] <= k5).float().mean().item())
         label = f"dt_{int(lo)}d_to_{int(hi)}d" if hi < 9999 else f"dt_gt_{int(lo)}d"
-        horizons[label] = {"n": float(cnt), "skill": h_skill, "dir_cos": h_dir, "recall_at_5": h_r5}
+        horizons[label] = {
+            "n": float(cnt),
+            "skill": h_skill,
+            "dir_cos": h_dir,
+            "recall_at_5": h_r5,
+        }
 
     return LeaderboardReport(
         task_name="Longitudinal Latent Prediction",
@@ -211,7 +243,9 @@ def _symmetric_matrix_sqrt(mat: np.ndarray) -> np.ndarray:
     return (eigvecs * np.sqrt(eigvals)) @ eigvecs.T
 
 
-def compute_gaussian_frechet_distance(real_feats: np.ndarray, syn_feats: np.ndarray) -> float:
+def compute_gaussian_frechet_distance(
+    real_feats: np.ndarray, syn_feats: np.ndarray
+) -> float:
     """Closed-form Fréchet Distance between real and synthetic feature representations."""
     mu_r, mu_s = real_feats.mean(axis=0), syn_feats.mean(axis=0)
     cov_r = np.cov(real_feats, rowvar=False) + np.eye(real_feats.shape[1]) * 1e-5
@@ -227,8 +261,8 @@ def compute_gaussian_frechet_distance(real_feats: np.ndarray, syn_feats: np.ndar
 @torch.no_grad()
 def evaluate_synthetic_generation(
     real_train_features: torch.Tensor,  # [N_train, F] flattened/pooled real train features
-    real_holdout_features: torch.Tensor,# [N_eval, F] flattened/pooled real holdout features
-    synthetic_features: torch.Tensor,   # [N_syn, F] CVAE-decoded synthetic features
+    real_holdout_features: torch.Tensor,  # [N_eval, F] flattened/pooled real holdout features
+    synthetic_features: torch.Tensor,  # [N_syn, F] CVAE-decoded synthetic features
     modality: str,
     real_train_targets: torch.Tensor | None = None,
     real_holdout_targets: torch.Tensor | None = None,
@@ -266,9 +300,15 @@ def evaluate_synthetic_generation(
     # 2. Structural Coupling: Normalized Pairwise Correlation Frobenius Error
     std_r = np.std(r_ho_np, axis=0) + 1e-6
     std_s = np.std(s_np, axis=0) + 1e-6
-    corr_r = np.nan_to_num(np.corrcoef((r_ho_np - r_ho_np.mean(0)) / std_r, rowvar=False), nan=0.0)
-    corr_s = np.nan_to_num(np.corrcoef((s_np - s_np.mean(0)) / std_s, rowvar=False), nan=0.0)
-    corr_err = float(np.linalg.norm(corr_r - corr_s, ord="fro") / max(1, corr_r.shape[0]))
+    corr_r = np.nan_to_num(
+        np.corrcoef((r_ho_np - r_ho_np.mean(0)) / std_r, rowvar=False), nan=0.0
+    )
+    corr_s = np.nan_to_num(
+        np.corrcoef((s_np - s_np.mean(0)) / std_s, rowvar=False), nan=0.0
+    )
+    corr_err = float(
+        np.linalg.norm(corr_r - corr_s, ord="fro") / max(1, corr_r.shape[0])
+    )
 
     # 3. Privacy / Non-Memorization: Distance to Closest Record (DCR) Ratio
     # Compare median L2 distance from synthetic samples to `real_train` vs `real_holdout`

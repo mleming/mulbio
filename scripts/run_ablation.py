@@ -38,19 +38,36 @@ ABLATION_SCHEMA_VERSION = "ablation-1.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--name", required=True, help="Folder name under --out; say what the ablation asks.")
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "--name",
+        required=True,
+        help="Folder name under --out; say what the ablation asks.",
+    )
     p.add_argument("--n", type=int, default=400, help="Simulated subjects.")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--grid", type=int, default=32)
     p.add_argument("--n-patches", type=int, default=64)
     p.add_argument("--latent-dim", type=int, default=64)
-    p.add_argument("--head-ckpts", nargs="*", default=None,
-                   help="Optional <head>=<path>. Omitted, the trunks are freshly initialised.")
-    p.add_argument("--fusion-ckpt", type=Path, default=None,
-                   help="Stage-2 checkpoint, to compare fused latents against per-modality ones.")
-    p.add_argument("--allow-simulated-ckpts", action="store_true",
-                   help="Permit checkpoints stamped `simulated`; only this harness should.")
+    p.add_argument(
+        "--head-ckpts",
+        nargs="*",
+        default=None,
+        help="Optional <head>=<path>. Omitted, the trunks are freshly initialised.",
+    )
+    p.add_argument(
+        "--fusion-ckpt",
+        type=Path,
+        default=None,
+        help="Stage-2 checkpoint, to compare fused latents against per-modality ones.",
+    )
+    p.add_argument(
+        "--allow-simulated-ckpts",
+        action="store_true",
+        help="Permit checkpoints stamped `simulated`; only this harness should.",
+    )
     p.add_argument("--device", default="cpu")
     p.add_argument("--out", type=Path, default=REPO_ROOT / "ablations")
     return p
@@ -61,7 +78,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from mulbio.eval.real_data import load_trunks
     from mulbio.eval.real_stages import build_real_stage4, build_real_stage5
-    from mulbio.eval.simulated_cohort import build_simulated_cohort, encode_simulated_cohort
+    from mulbio.eval.simulated_cohort import (
+        build_simulated_cohort,
+        encode_simulated_cohort,
+    )
     from mulbio.models.ehr_jepa import EHRJEPA
     from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
@@ -84,7 +104,9 @@ def main(argv: list[str] | None = None) -> int:
             head, raw = entry.split("=", 1)
             heads[head.strip()] = Path(raw.strip())
         encoders, _ = load_trunks(
-            heads, device=device, fallback_dim=args.latent_dim,
+            heads,
+            device=device,
+            fallback_dim=args.latent_dim,
             allow_simulated=args.allow_simulated_ckpts,
         )
     else:
@@ -94,12 +116,20 @@ def main(argv: list[str] | None = None) -> int:
         patch_size = round(patch_dim ** (1.0 / 3.0))
         encoders = {
             "im": ImagingJEPA(
-                in_channels=1, patch_size=patch_size, embed_dim=args.latent_dim,
-                num_heads=4, depth=2,
+                in_channels=1,
+                patch_size=patch_size,
+                embed_dim=args.latent_dim,
+                num_heads=4,
+                depth=2,
             ).to(device),
             "gen": GenomicJEPA(
-                embed_dim=args.latent_dim, block_size=16, num_heads=4, depth=2,
-                predictor_depth=1, vocab_size=512, ntv3_dim=16,
+                embed_dim=args.latent_dim,
+                block_size=16,
+                num_heads=4,
+                depth=2,
+                predictor_depth=1,
+                vocab_size=512,
+                ntv3_dim=16,
             ).to(device),
             "ehr_tab": EHRJEPA(
                 vocab_size=512, embed_dim=args.latent_dim, num_heads=4, depth=2
@@ -114,22 +144,30 @@ def main(argv: list[str] | None = None) -> int:
         from mulbio.eval.real_data import load_stage2
 
         stage2 = load_stage2(
-            Path(args.fusion_ckpt), device=device, allow_simulated=args.allow_simulated_ckpts
+            Path(args.fusion_ckpt),
+            device=device,
+            allow_simulated=args.allow_simulated_ckpts,
         )
         fusion, adapters = stage2["fusion"], stage2["adapters"]
         print(f"[ABLATION] Fusion over {stage2['modalities']}")
 
     evaluation = encode_simulated_cohort(cohort, encoders, device=device)
     batteries = {
-        "stage4_evaluation": build_real_stage4(evaluation, fusion, adapters, device=device),
-        "stage5_benchmarks": build_real_stage5(evaluation, fusion, adapters, device=device),
+        "stage4_evaluation": build_real_stage4(
+            evaluation, fusion, adapters, device=device
+        ),
+        "stage5_benchmarks": build_real_stage5(
+            evaluation, fusion, adapters, device=device
+        ),
     }
 
     out_dir = Path(args.out) / args.name
     out_dir.mkdir(parents=True, exist_ok=True)
     for battery_id, built in batteries.items():
         metrics = built["metrics"]
-        assert metrics["source"] == "simulated", "an ablation must never label itself real"
+        assert (
+            metrics["source"] == "simulated"
+        ), "an ablation must never label itself real"
         (out_dir / f"{battery_id}.json").write_text(
             json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
@@ -150,7 +188,9 @@ def main(argv: list[str] | None = None) -> int:
             "folder; that refusal is the point, not an obstacle to work around."
         ),
     }
-    (out_dir / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (out_dir / "index.json").write_text(
+        json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     probes = batteries["stage4_evaluation"]["metrics"]["probes"]
     print(f"[ABLATION] Wrote {out_dir}")

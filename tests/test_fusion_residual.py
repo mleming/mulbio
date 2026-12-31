@@ -25,7 +25,9 @@ def block(seed: int = 0) -> ModalityFusionBlock:
     return ModalityFusionBlock(modalities=MODS, latent_dim=D, num_heads=8)
 
 
-def token_mean(f: ModalityFusionBlock, latents: dict[str, torch.Tensor]) -> torch.Tensor:
+def token_mean(
+    f: ModalityFusionBlock, latents: dict[str, torch.Tensor]
+) -> torch.Tensor:
     """The unweighted mean of the normalised tokens -- the old residual base."""
     toks = torch.stack([f.norm_in(latents[m] + f.mod_emb[m]) for m in f.modalities], 1)
     return toks.mean(1)
@@ -36,10 +38,16 @@ def planted(n: int = 500) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     g = torch.Generator().manual_seed(0)
     y = torch.randn(n, generator=g)
     latents = {
-        "im": torch.cat([y.unsqueeze(1).repeat(1, 8), 0.3 * torch.randn(n, D - 8, generator=g)], 1),
+        "im": torch.cat(
+            [y.unsqueeze(1).repeat(1, 8), 0.3 * torch.randn(n, D - 8, generator=g)], 1
+        ),
         "ehr_tab": torch.cat(
-            [y.unsqueeze(1).repeat(1, 2) + 1.5 * torch.randn(n, 2, generator=g),
-             torch.randn(n, D - 2, generator=g)], 1),
+            [
+                y.unsqueeze(1).repeat(1, 2) + 1.5 * torch.randn(n, 2, generator=g),
+                torch.randn(n, D - 2, generator=g),
+            ],
+            1,
+        ),
         "note": torch.randn(n, D, generator=g),
         "gen": torch.randn(n, D, generator=g),
     }
@@ -61,9 +69,12 @@ def test_attention_receives_gradient_on_the_first_step() -> None:
     f = block()
     latents, _ = planted(32)
     torch.nn.functional.mse_loss(f(latents), torch.zeros(32, D)).backward()
-    grad = sum(
-        p.grad.norm().item() ** 2 for p in f.attn.parameters() if p.grad is not None
-    ) ** 0.5
+    grad = (
+        sum(
+            p.grad.norm().item() ** 2 for p in f.attn.parameters() if p.grad is not None
+        )
+        ** 0.5
+    )
     assert grad > 0.0, (
         "the attention got zero gradient at init, so it cannot begin learning until "
         "proj_out moves off zero; the residual is not on the attention path"
@@ -93,13 +104,19 @@ def test_nan_repair_still_works() -> None:
 def test_a_missing_modality_is_excluded() -> None:
     f = block().eval()
     latents, _ = planted(16)
-    masks = {"im": torch.ones(16), "ehr_tab": torch.ones(16),
-             "note": torch.zeros(16), "gen": torch.zeros(16)}
+    masks = {
+        "im": torch.ones(16),
+        "ehr_tab": torch.ones(16),
+        "note": torch.zeros(16),
+        "gen": torch.zeros(16),
+    }
     with torch.no_grad():
         a = f(latents, masks=masks)
         latents["note"] = latents["note"] * 100.0  # masked out, must not matter
         b = f(latents, masks=masks)
-    assert torch.allclose(a, b, atol=1e-5), "a masked-out modality still moved the output"
+    assert torch.allclose(
+        a, b, atol=1e-5
+    ), "a masked-out modality still moved the output"
 
 
 def test_fusion_is_not_structurally_capped_by_the_mean() -> None:

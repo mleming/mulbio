@@ -1,4 +1,5 @@
 """Downstream outcome heads for right-censored survival analysis and clinical probing."""
+
 from __future__ import annotations
 
 import torch
@@ -19,7 +20,9 @@ class CensoredSurvivalHead(nn.Module):
         hidden_dim: Intermediate MLP hidden size.
     """
 
-    def __init__(self, latent_dim: int = 256, num_bins: int = 12, hidden_dim: int = 128) -> None:
+    def __init__(
+        self, latent_dim: int = 256, num_bins: int = 12, hidden_dim: int = 128
+    ) -> None:
         super().__init__()
         self.latent_dim = latent_dim
         self.num_bins = num_bins
@@ -82,7 +85,9 @@ class CensoredSurvivalHead(nn.Module):
         prior_mask = (grid < t_idx).float()
         at_mask = (grid == t_idx).float()
 
-        log_survive_prior = (prior_mask * torch.log((1.0 - hazards).clamp(min=eps))).sum(dim=-1)
+        log_survive_prior = (
+            prior_mask * torch.log((1.0 - hazards).clamp(min=eps))
+        ).sum(dim=-1)
         log_at_bin = (
             at_mask
             * (

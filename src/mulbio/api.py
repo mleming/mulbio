@@ -58,7 +58,9 @@ def parse_path_at_age(spec: str, *, modality: str = "ehr_tab") -> TimedInput:
         try:
             age = float(raw_age)
         except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"Invalid age in {spec!r}: {raw_age!r}") from exc
+            raise argparse.ArgumentTypeError(
+                f"Invalid age in {spec!r}: {raw_age!r}"
+            ) from exc
         return TimedInput(path=Path(raw_path), age=age, modality=modality)
     return TimedInput(path=Path(spec), age=None, modality=modality)
 
@@ -107,7 +109,9 @@ def load_context_bundle(args: argparse.Namespace) -> ConditioningBundle:
             bundle.demographics_path = Path(raw["demographics_path"])
         for item in raw.get("tabular", []):
             bundle.tabular_inputs.append(
-                TimedInput(path=Path(item["path"]), age=item.get("age"), modality="ehr_tab")
+                TimedInput(
+                    path=Path(item["path"]), age=item.get("age"), modality="ehr_tab"
+                )
             )
         for g in raw.get("genomics", []):
             bundle.genomics_inputs.append(Path(g))
@@ -116,7 +120,9 @@ def load_context_bundle(args: argparse.Namespace) -> ConditioningBundle:
             for item in items:
                 if isinstance(item, dict):
                     bucket.append(
-                        TimedInput(path=Path(item["path"]), age=item.get("age"), modality=mod)
+                        TimedInput(
+                            path=Path(item["path"]), age=item.get("age"), modality=mod
+                        )
                     )
                 else:
                     bucket.append(TimedInput(path=Path(item), age=None, modality=mod))
@@ -151,8 +157,16 @@ class MulbioPipeline:
         im_decoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
         predictor: Callable[..., torch.Tensor] | None = None,
         prior_sampler: Callable[..., torch.Tensor] | None = None,
-        note_decoder: Callable[[torch.Tensor, float, ConditioningBundle | None], str] | None = None,
-        tab_decoder: Callable[[torch.Tensor, list[str] | None, ConditioningBundle | None], dict[str, float]] | None = None,
+        note_decoder: (
+            Callable[[torch.Tensor, float, ConditioningBundle | None], str] | None
+        ) = None,
+        tab_decoder: (
+            Callable[
+                [torch.Tensor, list[str] | None, ConditioningBundle | None],
+                dict[str, float],
+            ]
+            | None
+        ) = None,
     ) -> None:
         self.cfg = config or MulbioConfig()
         self.device = resolve_device(self.cfg.device)
@@ -178,11 +192,18 @@ class MulbioPipeline:
         import nibabel as nib
 
         if self.im_encoder is None or self.predictor is None or self.im_decoder is None:
-            raise RuntimeError("age_nifti requires `im_encoder`, `predictor`, and `im_decoder`.")
+            raise RuntimeError(
+                "age_nifti requires `im_encoder`, `predictor`, and `im_decoder`."
+            )
 
         # nibabel types load() as FileBasedImage; the spatial API lives on SpatialImage.
         src = cast(Any, nib.load(str(input_path)))
-        vol = torch.from_numpy(src.get_fdata(dtype="float32")).unsqueeze(0).unsqueeze(0).to(self.device)
+        vol = (
+            torch.from_numpy(src.get_fdata(dtype="float32"))
+            .unsqueeze(0)
+            .unsqueeze(0)
+            .to(self.device)
+        )
 
         with torch.no_grad():
             z_in = self.im_encoder(vol)
@@ -192,8 +213,12 @@ class MulbioPipeline:
                 z_in,
                 t_in,
                 t_out,
-                static_values=static_values.to(self.device) if static_values is not None else None,
-                static_mask=static_mask.to(self.device) if static_mask is not None else None,
+                static_values=(
+                    static_values.to(self.device) if static_values is not None else None
+                ),
+                static_mask=(
+                    static_mask.to(self.device) if static_mask is not None else None
+                ),
                 context=context,
             )
             vol_out = self.im_decoder(z_out).squeeze(0).squeeze(0).cpu().numpy()
@@ -251,7 +276,11 @@ class MulbioPipeline:
         if self.tab_decoder is None:
             raise RuntimeError("query_tabular requires `tab_decoder`.")
         z = self.sample_latent(out_age=out_age, seed=seed, context=context)
-        target_fields = fields if fields is not None else (context.select_fields if context else None)
+        target_fields = (
+            fields
+            if fields is not None
+            else (context.select_fields if context else None)
+        )
         with torch.no_grad():
             return self.tab_decoder(z, target_fields, context)
 
@@ -263,15 +292,25 @@ def build_pipeline(
     im_decoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
     predictor: Callable[..., torch.Tensor] | None = None,
     prior_sampler: Callable[..., torch.Tensor] | None = None,
-    note_decoder: Callable[[torch.Tensor, float, ConditioningBundle | None], str] | None = None,
-    tab_decoder: Callable[[torch.Tensor, list[str] | None, ConditioningBundle | None], dict[str, float]] | None = None,
+    note_decoder: (
+        Callable[[torch.Tensor, float, ConditioningBundle | None], str] | None
+    ) = None,
+    tab_decoder: (
+        Callable[
+            [torch.Tensor, list[str] | None, ConditioningBundle | None],
+            dict[str, float],
+        ]
+        | None
+    ) = None,
 ) -> MulbioPipeline:
     """Construct a `MulbioPipeline` wired with a default `ContinuousTimePredictor`."""
     cfg = config or MulbioConfig()
     if predictor is None:
         from mulbio.models.predictor import ContinuousTimePredictor
 
-        predictor = ContinuousTimePredictor(latent_dim=cfg.latent_dim, ode_steps=cfg.ode_steps)
+        predictor = ContinuousTimePredictor(
+            latent_dim=cfg.latent_dim, ode_steps=cfg.ode_steps
+        )
     return MulbioPipeline(
         cfg,
         im_encoder=im_encoder,
@@ -284,16 +323,45 @@ def build_pipeline(
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="mulbio", description="Cross-modal biomedical JEPA aging & synthesis CLI.")
-    p.add_argument("--input", type=Path, default=None, help="Input NIfTI volume (e.g. mybrain.nii.gz).")
-    p.add_argument("--age", type=float, default=None, help="Input subject age in years.")
-    p.add_argument("--out-age", type=float, required=True, help="Target output age in years.")
-    p.add_argument("--seed", type=int, default=42, help="Random seed for prior sampling.")
-    p.add_argument("--output", type=Path, required=True, help="Output path (.nii.gz, .txt, or .json).")
+    p = argparse.ArgumentParser(
+        prog="mulbio", description="Cross-modal biomedical JEPA aging & synthesis CLI."
+    )
+    p.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help="Input NIfTI volume (e.g. mybrain.nii.gz).",
+    )
+    p.add_argument(
+        "--age", type=float, default=None, help="Input subject age in years."
+    )
+    p.add_argument(
+        "--out-age", type=float, required=True, help="Target output age in years."
+    )
+    p.add_argument(
+        "--seed", type=int, default=42, help="Random seed for prior sampling."
+    )
+    p.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output path (.nii.gz, .txt, or .json).",
+    )
 
     # Demographics, timestamped tabular records, genomics, and extra modalities
-    p.add_argument("--demo", type=parse_kv_demo, action="append", default=[], help="Static demographic KEY=VALUE (repeatable).")
-    p.add_argument("--demographics", type=Path, default=None, help="Path to demographics file (.json/.csv/.pt).")
+    p.add_argument(
+        "--demo",
+        type=parse_kv_demo,
+        action="append",
+        default=[],
+        help="Static demographic KEY=VALUE (repeatable).",
+    )
+    p.add_argument(
+        "--demographics",
+        type=Path,
+        default=None,
+        help="Path to demographics file (.json/.csv/.pt).",
+    )
     p.add_argument(
         "--tab",
         type=lambda s: parse_path_at_age(s, modality="ehr_tab"),
@@ -301,17 +369,48 @@ def build_cli_parser() -> argparse.ArgumentParser:
         default=[],
         help="Timestamped tabular file as PATH@AGE (repeatable).",
     )
-    p.add_argument("--fields", type=lambda s: [x.strip() for x in s.split(",") if x.strip()], default=None, help="Comma-separated tabular fields to query/output.")
-    p.add_argument("--genomics", type=Path, action="append", default=[], help="Genomic file (.vcf/.vcf.gz/.zarr/.pt, repeatable).")
-    p.add_argument("--extra", type=parse_extra_input, action="append", default=[], help="Additional input MODALITY=PATH[@AGE] (repeatable).")
-    p.add_argument("--context-file", type=Path, default=None, help="JSON bundle of demographics, timed tables, genomics, and extra inputs.")
-    p.add_argument("--genome-build", default="GRCh38", help="Reference genome build for VCF/ZARR inputs.")
+    p.add_argument(
+        "--fields",
+        type=lambda s: [x.strip() for x in s.split(",") if x.strip()],
+        default=None,
+        help="Comma-separated tabular fields to query/output.",
+    )
+    p.add_argument(
+        "--genomics",
+        type=Path,
+        action="append",
+        default=[],
+        help="Genomic file (.vcf/.vcf.gz/.zarr/.pt, repeatable).",
+    )
+    p.add_argument(
+        "--extra",
+        type=parse_extra_input,
+        action="append",
+        default=[],
+        help="Additional input MODALITY=PATH[@AGE] (repeatable).",
+    )
+    p.add_argument(
+        "--context-file",
+        type=Path,
+        default=None,
+        help="JSON bundle of demographics, timed tables, genomics, and extra inputs.",
+    )
+    p.add_argument(
+        "--genome-build",
+        default="GRCh38",
+        help="Reference genome build for VCF/ZARR inputs.",
+    )
 
-    p.add_argument("--note-decoder-ckpt", type=Path, default=None,
-                   help="Trained LatentTextDecoder, written by scripts/train_text_decoder.py. "
-                        "Without one, `generate_notes` reports that no decoder is loaded.")
-    p.add_argument("--device", default="auto",
-                   help="auto picks CUDA, then Apple MPS, then CPU.")
+    p.add_argument(
+        "--note-decoder-ckpt",
+        type=Path,
+        default=None,
+        help="Trained LatentTextDecoder, written by scripts/train_text_decoder.py. "
+        "Without one, `generate_notes` reports that no decoder is loaded.",
+    )
+    p.add_argument(
+        "--device", default="auto", help="auto picks CUDA, then Apple MPS, then CPU."
+    )
     p.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "mulbio")
     return p
 
@@ -327,7 +426,9 @@ def main(argv: list[str] | None = None) -> int:
 
         note_decoder = load_note_decoder(args.note_decoder_ckpt, device=device)
     pipe = build_pipeline(
-        MulbioConfig(cache_dir=args.cache_dir, device=str(device), genome_build=args.genome_build),
+        MulbioConfig(
+            cache_dir=args.cache_dir, device=str(device), genome_build=args.genome_build
+        ),
         note_decoder=note_decoder,
     )
 
@@ -345,13 +446,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.fields or args.output.suffix.lower() == ".json":
-        vals = pipe.query_tabular(out_age=args.out_age, seed=args.seed, fields=args.fields, context=context)
+        vals = pipe.query_tabular(
+            out_age=args.out_age, seed=args.seed, fields=args.fields, context=context
+        )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(vals, indent=2) + "\n", encoding="utf-8")
         print(f"[mulbio] Wrote tabular query -> {args.output}")
         return 0
 
-    pipe.generate_notes(out_age=args.out_age, seed=args.seed, output_path=args.output, context=context)
+    pipe.generate_notes(
+        out_age=args.out_age, seed=args.seed, output_path=args.output, context=context
+    )
     print(f"[mulbio] Wrote synthetic notes -> {args.output}")
     return 0
 

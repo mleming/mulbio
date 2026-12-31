@@ -52,27 +52,74 @@ DEFAULT_EXPERIMENT_PATTERNS = (
 
 # Allowed param leaf names (matched against the final dotted segment).
 ALLOWED_PARAM_LEAVES = {
-    "model_arch", "modalities", "modality", "resolved_device", "device", "mode",
-    "embed_dim", "latent_dim", "num_heads", "depth", "predictor_depth", "patch_size",
-    "block_size", "ntv3_dim", "vocab_size", "in_channels",
-    "lr", "weight_decay", "epochs", "batch_size", "mask_ratio", "ema_momentum",
-    "jepa_ema", "grad_clip_norm", "seed", "num_workers", "amp",
-    "num_trainable_params", "train_size", "val_size",
-    "heads", "tier3_cohorts", "visit_window_days", "sample_unit",
+    "model_arch",
+    "modalities",
+    "modality",
+    "resolved_device",
+    "device",
+    "mode",
+    "embed_dim",
+    "latent_dim",
+    "num_heads",
+    "depth",
+    "predictor_depth",
+    "patch_size",
+    "block_size",
+    "ntv3_dim",
+    "vocab_size",
+    "in_channels",
+    "lr",
+    "weight_decay",
+    "epochs",
+    "batch_size",
+    "mask_ratio",
+    "ema_momentum",
+    "jepa_ema",
+    "grad_clip_norm",
+    "seed",
+    "num_workers",
+    "amp",
+    "num_trainable_params",
+    "train_size",
+    "val_size",
+    "heads",
+    "tier3_cohorts",
+    "visit_window_days",
+    "sample_unit",
 }
 
 # Allowed metric names: exact matches plus prefix families.
 ALLOWED_METRIC_NAMES = {
-    "train_loss", "val_loss", "epoch_loss", "epoch_seconds",
-    "embedding_std", "grad_norm", "ema_momentum", "lr",
-    "stage2_fusion_loss", "stage3_cvae_loss",
-    "latent_age_plus_0_max_diff", "age_plus_0_identity_mse",
-    "c_index", "brier_score", "synth_r2", "synth_ssim", "val_vicreg_loss", "val_latent_mse",
+    "train_loss",
+    "val_loss",
+    "epoch_loss",
+    "epoch_seconds",
+    "embedding_std",
+    "grad_norm",
+    "ema_momentum",
+    "lr",
+    "stage2_fusion_loss",
+    "stage3_cvae_loss",
+    "latent_age_plus_0_max_diff",
+    "age_plus_0_identity_mse",
+    "c_index",
+    "brier_score",
+    "synth_r2",
+    "synth_ssim",
+    "val_vicreg_loss",
+    "val_latent_mse",
 }
 ALLOWED_METRIC_PREFIXES = ("stage1_", "stage2_", "stage3_", "lb.")
 
 # Metrics worth fetching full step history for (the dashboard charts these).
-CURVE_METRIC_NAMES = {"train_loss", "val_loss", "epoch_loss", "embedding_std", "grad_norm", "c_index"}
+CURVE_METRIC_NAMES = {
+    "train_loss",
+    "val_loss",
+    "epoch_loss",
+    "embedding_std",
+    "grad_norm",
+    "c_index",
+}
 
 MAX_CURVE_POINTS = 200
 
@@ -116,9 +163,13 @@ def export_public_runs(out_path: Path, max_runs: int = 100) -> int:
     all_experiments = client.search_experiments()
     selected = [e for e in all_experiments if is_public_experiment(e.name, patterns)]
     skipped = [e.name for e in all_experiments if e not in selected]
-    print(f"Matched {len(selected)}/{len(all_experiments)} experiment(s) against {patterns}")
+    print(
+        f"Matched {len(selected)}/{len(all_experiments)} experiment(s) against {patterns}"
+    )
     if skipped:
-        print(f"  Not published: {', '.join(sorted(skipped)[:10])}{' ...' if len(skipped) > 10 else ''}")
+        print(
+            f"  Not published: {', '.join(sorted(skipped)[:10])}{' ...' if len(skipped) > 10 else ''}"
+        )
 
     exported_experiments: list[dict[str, object]] = []
     total_runs = 0
@@ -138,7 +189,9 @@ def export_public_runs(out_path: Path, max_runs: int = 100) -> int:
 
             params = {k: v for k, v in run.data.params.items() if is_allowed_param(k)}
             metrics = {
-                k: round(float(v), 6) for k, v in run.data.metrics.items() if is_allowed_metric(k)
+                k: round(float(v), 6)
+                for k, v in run.data.metrics.items()
+                if is_allowed_metric(k)
             }
             if not metrics:
                 continue
@@ -163,7 +216,12 @@ def export_public_runs(out_path: Path, max_runs: int = 100) -> int:
                         run.info.start_time / 1000.0, tz=timezone.utc
                     ).strftime("%Y-%m-%d %H:%M UTC"),
                     "duration_min": round(
-                        ((run.info.end_time or run.info.start_time) - run.info.start_time) / 60000.0, 1
+                        (
+                            (run.info.end_time or run.info.start_time)
+                            - run.info.start_time
+                        )
+                        / 60000.0,
+                        1,
                     ),
                     "params": params,
                     "metrics": metrics,
@@ -178,7 +236,11 @@ def export_public_runs(out_path: Path, max_runs: int = 100) -> int:
         total_runs += len(clean_runs)
         print(f"  {exp.name}: {len(clean_runs)} run(s)")
         exported_experiments.append(
-            {"experiment_name": exp.name, "run_count": len(clean_runs), "runs": clean_runs}
+            {
+                "experiment_name": exp.name,
+                "run_count": len(clean_runs),
+                "runs": clean_runs,
+            }
         )
 
     payload = {
@@ -188,13 +250,17 @@ def export_public_runs(out_path: Path, max_runs: int = 100) -> int:
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"Exported {len(exported_experiments)} experiment(s), {total_runs} run(s) to {out_path}")
+    print(
+        f"Exported {len(exported_experiments)} experiment(s), {total_runs} run(s) to {out_path}"
+    )
     return total_runs
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="export_mlflow_public.py")
-    parser.add_argument("--out", type=Path, default=REPO_ROOT / "web" / "data" / "runs.json")
+    parser.add_argument(
+        "--out", type=Path, default=REPO_ROOT / "web" / "data" / "runs.json"
+    )
     parser.add_argument("--max-runs", type=int, default=100)
     parser.add_argument(
         "--allow-empty",

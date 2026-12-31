@@ -1,4 +1,5 @@
 """Unit tests for PreprocessedDirectoryDataset and PairedMultimodalDataset."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +9,10 @@ import torch
 import zarr
 from torch.utils.data import DataLoader
 
-from mulbio.data.preprocessed import PairedMultimodalDataset, PreprocessedDirectoryDataset
+from mulbio.data.preprocessed import (
+    PairedMultimodalDataset,
+    PreprocessedDirectoryDataset,
+)
 
 
 def _populate_mock_preprocessed_tree(root: Path) -> None:
@@ -16,15 +20,23 @@ def _populate_mock_preprocessed_tree(root: Path) -> None:
         zpath = root / "gen" / ds / sid / "whole_genome.zarr"
         zpath.parent.mkdir(parents=True, exist_ok=True)
         grp = zarr.open_group(str(zpath), mode="w")
-        grp.create_dataset("calldata/GT", data=np.ones((128, 1, 2), dtype=np.int8), chunks=(64, 1, 2))
-        grp.create_dataset("variants/POS", data=np.arange(128, dtype=np.int64) * 100, chunks=(64,))
+        grp.create_dataset(
+            "calldata/GT", data=np.ones((128, 1, 2), dtype=np.int8), chunks=(64, 1, 2)
+        )
+        grp.create_dataset(
+            "variants/POS", data=np.arange(128, dtype=np.int64) * 100, chunks=(64,)
+        )
 
     for ds, sid in (("oasis", "OAS30001"), ("bridge_cohort", "SUBJ01")):
         ipath = root / "im" / "brain" / ds / sid / "patches.pt"
         ipath.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"subject_id": sid, "patches": torch.randn(8, 512)}, ipath)
 
-    for ds, sid in (("mimic_iv", "10000032"), ("eicu", "002-100"), ("bridge_cohort", "SUBJ01")):
+    for ds, sid in (
+        ("mimic_iv", "10000032"),
+        ("eicu", "002-100"),
+        ("bridge_cohort", "SUBJ01"),
+    ):
         epath = root / "ehr" / ds / sid / "trajectory.pt"
         epath.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
@@ -43,7 +55,9 @@ def test_unimodal_preprocessed_directory_datasets(tmp_path: Path) -> None:
     prep_root = tmp_path / "preprocessed"
     _populate_mock_preprocessed_tree(prep_root)
 
-    gen_ds = PreprocessedDirectoryDataset("gen", preprocessed_root=prep_root, genomic_window_size=64)
+    gen_ds = PreprocessedDirectoryDataset(
+        "gen", preprocessed_root=prep_root, genomic_window_size=64
+    )
     assert len(gen_ds) == 2
     g_batch = next(iter(DataLoader(gen_ds, batch_size=2)))
     assert g_batch["positions"].shape == (2, 64)
@@ -55,7 +69,10 @@ def test_unimodal_preprocessed_directory_datasets(tmp_path: Path) -> None:
     assert i_batch["patches"].shape == (2, 8, 512)
 
     ehr_ds = PreprocessedDirectoryDataset(
-        "ehr", preprocessed_root=prep_root, datasets=["mimic_iv", "eicu"], ehr_max_events=16
+        "ehr",
+        preprocessed_root=prep_root,
+        datasets=["mimic_iv", "eicu"],
+        ehr_max_events=16,
     )
     assert len(ehr_ds) == 2
     e_batch = next(iter(DataLoader(ehr_ds, batch_size=2)))

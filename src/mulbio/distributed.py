@@ -19,6 +19,7 @@ Launch:
 
     torchrun --nproc_per_node=4 trainer.py --config configs/stage1_im_brain_auto.json
 """
+
 from __future__ import annotations
 
 import datetime
@@ -102,7 +103,11 @@ def init_distributed(
         device = torch.device("cpu")
 
     ctx = DistributedContext(
-        enabled=True, rank=rank, world_size=world_size, local_rank=local_rank, backend=backend
+        enabled=True,
+        rank=rank,
+        world_size=world_size,
+        local_rank=local_rank,
+        backend=backend,
     )
     log.info("distributed: rank %d/%d on %s via %s", rank, world_size, device, backend)
     return ctx, device

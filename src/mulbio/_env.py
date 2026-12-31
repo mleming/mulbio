@@ -10,6 +10,7 @@ because they try it, it fails, and the real fix is buried in pip's output.
 
 So the hint checks for the PEP 668 marker and for an active venv first.
 """
+
 from __future__ import annotations
 
 import sys
@@ -45,7 +46,11 @@ def install_hint(package: str, *, rerun: str = "") -> str:
     """
     # Shells split on the brackets in an extras spec, so quote it here rather
     # than making every call site embed escaped quotes inside an f-string.
-    target = f'"{package}"' if ("[" in package and not package.startswith(("-", '"'))) else package
+    target = (
+        f'"{package}"'
+        if ("[" in package and not package.startswith(("-", '"')))
+        else package
+    )
     plain = f"  pip install {target}"
     if in_virtualenv() or not is_externally_managed():
         return plain

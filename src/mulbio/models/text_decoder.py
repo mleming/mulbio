@@ -48,7 +48,9 @@ BYTE_OFFSET = 4
 BYTE_VOCAB_SIZE = 260
 
 
-def detokenize(token_ids: torch.Tensor, tokenizer_id: str, tokenizer: Any = None) -> str:
+def detokenize(
+    token_ids: torch.Tensor, tokenizer_id: str, tokenizer: Any = None
+) -> str:
     """Token ids back to text, through the tokenizer that produced the training data.
 
     `tokenizer_id` is the string Tier-3 payloads record. Passing the wrong one yields
@@ -110,18 +112,29 @@ class LatentTextDecoder(nn.Module):
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
         self.latent_proj = nn.Sequential(
-            nn.LayerNorm(latent_dim), nn.Linear(latent_dim, embed_dim), nn.GELU(),
+            nn.LayerNorm(latent_dim),
+            nn.Linear(latent_dim, embed_dim),
+            nn.GELU(),
             nn.Linear(embed_dim, embed_dim),
         )
         # Age arrives as a scalar in years; the sinusoidal lift gives the projection
         # something with resolution to work from rather than one near-constant feature.
-        self.age_proj = nn.Sequential(nn.Linear(16, embed_dim), nn.GELU(), nn.Linear(embed_dim, embed_dim))
+        self.age_proj = nn.Sequential(
+            nn.Linear(16, embed_dim), nn.GELU(), nn.Linear(embed_dim, embed_dim)
+        )
 
         layer = nn.TransformerEncoderLayer(
-            d_model=embed_dim, nhead=num_heads, dim_feedforward=4 * embed_dim,
-            dropout=dropout, batch_first=True, norm_first=True, activation="gelu",
+            d_model=embed_dim,
+            nhead=num_heads,
+            dim_feedforward=4 * embed_dim,
+            dropout=dropout,
+            batch_first=True,
+            norm_first=True,
+            activation="gelu",
         )
-        self.blocks = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
+        self.blocks = nn.TransformerEncoder(
+            layer, num_layers=depth, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(embed_dim)
         self.head = nn.Linear(embed_dim, vocab_size)
 
@@ -129,13 +142,17 @@ class LatentTextDecoder(nn.Module):
         """Sinusoidal lift of age, at eight frequencies over a human lifespan."""
         scaled = age_years.float().view(-1, 1) / 100.0
         freqs = torch.arange(8, device=scaled.device, dtype=scaled.dtype)
-        angles = scaled * (2.0 ** freqs) * math.pi
+        angles = scaled * (2.0**freqs) * math.pi
         return torch.cat([angles.sin(), angles.cos()], dim=-1)
 
-    def _prefix(self, latent: torch.Tensor, age_years: torch.Tensor | None) -> torch.Tensor:
+    def _prefix(
+        self, latent: torch.Tensor, age_years: torch.Tensor | None
+    ) -> torch.Tensor:
         prefix = self.latent_proj(latent)
         if age_years is not None:
-            prefix = prefix + self.age_proj(self._age_features(age_years).to(latent.dtype))
+            prefix = prefix + self.age_proj(
+                self._age_features(age_years).to(latent.dtype)
+            )
         return prefix.unsqueeze(1)
 
     def forward(
@@ -161,7 +178,9 @@ class LatentTextDecoder(nn.Module):
         tokens = self.token_embed(token_ids)
         x = torch.cat([self._prefix(latent, age_years), tokens], dim=1)
         x = x + self.pos_embed[:, : x.shape[1]]
-        mask = nn.Transformer.generate_square_subsequent_mask(x.shape[1], device=x.device)
+        mask = nn.Transformer.generate_square_subsequent_mask(
+            x.shape[1], device=x.device
+        )
         x = self.blocks(x, mask=mask, is_causal=True)
         return self.head(self.norm(x))
 
@@ -202,9 +221,13 @@ class LatentTextDecoder(nn.Module):
             else:
                 logits = logits / max(temperature, 1e-6)
                 if top_k > 0:
-                    kth = logits.topk(min(top_k, logits.shape[-1]), dim=-1).values[:, -1:]
+                    kth = logits.topk(min(top_k, logits.shape[-1]), dim=-1).values[
+                        :, -1:
+                    ]
                     logits = logits.masked_fill(logits < kth, float("-inf"))
-                nxt = torch.multinomial(logits.softmax(dim=-1), num_samples=1).squeeze(-1)
+                nxt = torch.multinomial(logits.softmax(dim=-1), num_samples=1).squeeze(
+                    -1
+                )
             # A finished sequence keeps emitting EOS so the batch stays rectangular.
             nxt = torch.where(finished, torch.full_like(nxt, eos_id), nxt)
             ids = torch.cat([ids, nxt.unsqueeze(1)], dim=1)
@@ -231,10 +254,15 @@ def make_note_decoder(
     option; this way the signature matches and the limitation is stated.
     """
 
-    def note_decoder(latent: torch.Tensor, age_years: float, context: Any = None) -> str:
+    def note_decoder(
+        latent: torch.Tensor, age_years: float, context: Any = None
+    ) -> str:
         ids = decoder.generate(
-            latent, age_years, max_new_tokens=max_new_tokens,
-            temperature=temperature, top_k=top_k,
+            latent,
+            age_years,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
         )
         return detokenize(ids[0], tokenizer_id, tokenizer)
 
@@ -296,7 +324,9 @@ def load_note_decoder(
     obj = torch.load(_Path(path), map_location="cpu", weights_only=False)
     if not isinstance(obj, dict) or "arch" not in obj:
         raise ValueError(f"{path} is not a text-decoder checkpoint (no 'arch' entry).")
-    require_real_data(obj, f"the note decoder at {path}", allow_simulated=allow_simulated)
+    require_real_data(
+        obj, f"the note decoder at {path}", allow_simulated=allow_simulated
+    )
 
     decoder = LatentTextDecoder(**obj["arch"]).to(device)
     decoder.load_state_dict(obj["state_dict"])

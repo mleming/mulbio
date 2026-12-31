@@ -9,6 +9,7 @@ Supports both single-cohort (`dataset="oasis"`) and multi-cohort pooled training
 (`dataset=["adni", "oasis", "abide", "openneuro"]` or `"adni+oasis+abide+openneuro"`),
 with interchangeable indexing backends (`"auto"`, `"parquet"`, `"csv"`, `"scan"`).
 """
+
 from __future__ import annotations
 
 import contextlib as _contextlib
@@ -47,7 +48,8 @@ def _iter_files_recursive(root_dir: _Path) -> list[_Path]:
     if not root_dir.is_dir():
         return []
     return sorted(
-        p for p in root_dir.rglob("*")
+        p
+        for p in root_dir.rglob("*")
         if p.is_file() and not p.name.startswith((".", ".tmp_"))
     )
 
@@ -55,6 +57,7 @@ def _iter_files_recursive(root_dir: _Path) -> list[_Path]:
 @_contextlib.contextmanager
 def _scandir_recursive_files(root_dir: _os.PathLike[str] | str):
     """Recursive `os.scandir` file iterator preserving `os.DirEntry` objects across `im/<body_part>/`."""
+
     def _walk(d: _os.PathLike[str] | str):
         with _os.scandir(d) as scan_it:
             entries = sorted(scan_it, key=lambda e: e.name)
@@ -65,6 +68,7 @@ def _scandir_recursive_files(root_dir: _os.PathLike[str] | str):
                 yield from _walk(ent.path)
             else:
                 yield ent
+
     yield _walk(root_dir)
 
 
@@ -98,7 +102,11 @@ class TensorEventRecord:
     abs_path: Path
 
     def __post_init__(self) -> None:
-        if getattr(self, "modality", None) == "im" and hasattr(self, "abs_path") and hasattr(self, "rel_path"):
+        if (
+            getattr(self, "modality", None) == "im"
+            and hasattr(self, "abs_path")
+            and hasattr(self, "rel_path")
+        ):
             ap = _Path(self.abs_path)
             if not ap.exists() and ap.parent.name == "im":
                 cand = ap.parent / DEFAULT_IMAGING_BODY_PART / ap.name
@@ -107,11 +115,15 @@ class TensorEventRecord:
                     ap = cand
             if ap.parent.parent.name == "im":
                 bp = ap.parent.name
-                rp_parts = [x for x in str(self.rel_path).replace("\\\\", "/").split("/") if x]
+                rp_parts = [
+                    x for x in str(self.rel_path).replace("\\\\", "/").split("/") if x
+                ]
                 if len(rp_parts) == 2 and rp_parts[0] == "im":
                     object.__setattr__(self, "rel_path", f"im/{bp}/{ap.name}")
                 elif len(rp_parts) == 3 and rp_parts[1] == "im":
-                    object.__setattr__(self, "rel_path", f"{rp_parts[0]}/im/{bp}/{ap.name}")
+                    object.__setattr__(
+                        self, "rel_path", f"{rp_parts[0]}/im/{bp}/{ap.name}"
+                    )
 
     @property
     def body_part(self) -> str | None:
@@ -129,7 +141,10 @@ class TensorEventRecord:
 # Interchangeable Index Loaders (Parquet / Stdlib CSV / Live Directory Scan)
 # ---------------------------------------------------------------------------
 
-def _load_records_from_parquet(tier_root: Path, dataset: str) -> list[TensorEventRecord]:
+
+def _load_records_from_parquet(
+    tier_root: Path, dataset: str
+) -> list[TensorEventRecord]:
     parquet_path = tier_root / "manifest.parquet"
     if not parquet_path.is_file():
         raise FileNotFoundError(f"Parquet manifest not found: {parquet_path}")
@@ -141,7 +156,9 @@ def _load_records_from_parquet(tier_root: Path, dataset: str) -> list[TensorEven
     for row in df.to_dict(orient="records"):
         rel_path = str(row["rel_path"])
         days_raw = row.get("days_from_t0")
-        days_val = 0.0 if days_raw is None or (days_raw != days_raw) else float(days_raw)
+        days_val = (
+            0.0 if days_raw is None or (days_raw != days_raw) else float(days_raw)
+        )
         t0_val = row.get("t0_iso")
         acq_val = row.get("acq_date_iso")
         records.append(
@@ -150,7 +167,9 @@ def _load_records_from_parquet(tier_root: Path, dataset: str) -> list[TensorEven
                 subject_id=str(row["subject_id"]),
                 modality=str(row["modality"]),
                 t0_iso=str(t0_val) if isinstance(t0_val, str) and t0_val else None,
-                acq_date_iso=str(acq_val) if isinstance(acq_val, str) and acq_val else None,
+                acq_date_iso=(
+                    str(acq_val) if isinstance(acq_val, str) and acq_val else None
+                ),
                 days_from_t0=days_val,
                 is_static=bool(row.get("is_static", False)),
                 rel_path=rel_path,
@@ -190,7 +209,9 @@ def _load_records_from_csv(tier_root: Path, dataset: str) -> list[TensorEventRec
     return records
 
 
-def _read_local_or_tier_timeline(dataset: str, sid: str, subj_dir: Path | None = None) -> dict[str, Any]:
+def _read_local_or_tier_timeline(
+    dataset: str, sid: str, subj_dir: Path | None = None
+) -> dict[str, Any]:
     if subj_dir is not None:
         local_tl = subj_dir / "subject_timeline.json"
         if local_tl.is_file():
@@ -242,7 +263,11 @@ def _scan_records_from_dirs(tier_root: Path, dataset: str) -> list[TensorEventRe
                         days_val = float(int(m_temp.group("days")))
                 elif m_span:
                     acq_iso = m_span.group("start")
-                    days_val = round(compute_days_from_t0(acq_iso, t0_iso), 6) if t0_iso else 0.0
+                    days_val = (
+                        round(compute_days_from_t0(acq_iso, t0_iso), 6)
+                        if t0_iso
+                        else 0.0
+                    )
 
                 records.append(
                     TensorEventRecord(
@@ -295,7 +320,9 @@ def _resolve_single_cohort_records(
     if index_source == "scan":
         return _scan_records_from_dirs(root, cohort), "scan"
     if index_source != "auto":
-        raise ValueError(f"Invalid index_source={index_source!r}; expected auto/parquet/csv/scan.")
+        raise ValueError(
+            f"Invalid index_source={index_source!r}; expected auto/parquet/csv/scan."
+        )
 
     parquet_path = root / "manifest.parquet"
     if parquet_path.is_file():
@@ -338,17 +365,25 @@ def resolve_tensor_records(
             backends.append(b_name)
         prefix = f"{c}:"
         for rec in c_recs:
-            ns_sid = rec.subject_id if rec.subject_id.startswith(prefix) else f"{prefix}{rec.subject_id}"
+            ns_sid = (
+                rec.subject_id
+                if rec.subject_id.startswith(prefix)
+                else f"{prefix}{rec.subject_id}"
+            )
             pooled_records.append(replace(rec, dataset=c, subject_id=ns_sid))
 
     resolved_backend = "+".join(dict.fromkeys(backends)) if backends else "scan"
     return pooled_records, resolved_backend
 
 
-def _subject_matches_whitelist(rec: TensorEventRecord, allowed_sids: set[str], has_prefixed: bool) -> bool:
+def _subject_matches_whitelist(
+    rec: TensorEventRecord, allowed_sids: set[str], has_prefixed: bool
+) -> bool:
     if rec.subject_id in allowed_sids:
         return True
-    raw_sid = rec.subject_id.split(":", 1)[1] if ":" in rec.subject_id else rec.subject_id
+    raw_sid = (
+        rec.subject_id.split(":", 1)[1] if ":" in rec.subject_id else rec.subject_id
+    )
     if f"{rec.dataset}:{raw_sid}" in allowed_sids:
         return True
     if not has_prefixed and raw_sid in allowed_sids:
@@ -366,6 +401,7 @@ def _find_subject_dir_from_record(rec: TensorEventRecord) -> Path | None:
 # ---------------------------------------------------------------------------
 # PyTorch Longitudinal Datasets
 # ---------------------------------------------------------------------------
+
 
 class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
     """
@@ -406,11 +442,17 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         if _preloaded_events is not None:
             self.resolved_index_source = _resolved_source or "scan"
             self.subjects = sorted(_preloaded_events.keys())
-            self.subject_events = {sid: list(_preloaded_events[sid]) for sid in self.subjects}
+            self.subject_events = {
+                sid: list(_preloaded_events[sid]) for sid in self.subjects
+            }
             return
 
-        allowed_mods = set(modalities) if modalities is not None else set(VALID_MODALITIES)
-        allowed_sids = {str(s) for s in subject_ids} if subject_ids is not None else None
+        allowed_mods = (
+            set(modalities) if modalities is not None else set(VALID_MODALITIES)
+        )
+        allowed_sids = (
+            {str(s) for s in subject_ids} if subject_ids is not None else None
+        )
         has_prefixed = bool(allowed_sids and any(":" in s for s in allowed_sids))
 
         all_records, self.resolved_index_source = resolve_tensor_records(
@@ -423,7 +465,9 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         for rec in all_records:
             if not _matches_modality_filter(rec.modality, rec.rel_path, allowed_mods):
                 continue
-            if allowed_sids is not None and not _subject_matches_whitelist(rec, allowed_sids, has_prefixed):
+            if allowed_sids is not None and not _subject_matches_whitelist(
+                rec, allowed_sids, has_prefixed
+            ):
                 continue
             by_subject.setdefault(rec.subject_id, []).append(rec)
 
@@ -433,7 +477,12 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         for sid in sorted(by_subject):
             events = sorted(
                 by_subject[sid],
-                key=lambda r: (0 if r.is_static else 1, r.days_from_t0, r.modality, r.rel_path),
+                key=lambda r: (
+                    0 if r.is_static else 1,
+                    r.days_from_t0,
+                    r.modality,
+                    r.rel_path,
+                ),
             )
             n_dyn = sum(1 for r in events if not r.is_static)
             if n_dyn < min_dynamic_events:
@@ -443,7 +492,9 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
 
     @property
     def cohort_subject_counts(self) -> dict[str, int]:
-        counts = Counter(recs[0].dataset for recs in self.subject_events.values() if recs)
+        counts = Counter(
+            recs[0].dataset for recs in self.subject_events.values() if recs
+        )
         return dict(sorted(counts.items()))
 
     def __len__(self) -> int:
@@ -452,7 +503,10 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         sid = self.subjects[idx]
         records = self.subject_events[sid]
-        if self.max_events_per_subject is not None and len(records) > self.max_events_per_subject:
+        if (
+            self.max_events_per_subject is not None
+            and len(records) > self.max_events_per_subject
+        ):
             if getattr(self, "is_train", True):
                 static_recs = [r for r in records if r.is_static]
                 dyn_recs = [r for r in records if not r.is_static]
@@ -460,7 +514,9 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
                 by_day: dict[float, list[TensorEventRecord]] = {}
                 for r in dyn_recs:
                     by_day.setdefault(round(r.days_from_t0, 2), []).append(r)
-                chosen_days = random.sample(list(by_day.keys()), k=min(quota, len(by_day)))
+                chosen_days = random.sample(
+                    list(by_day.keys()), k=min(quota, len(by_day))
+                )
                 sampled_dyn = [random.choice(by_day[d]) for d in sorted(chosen_days)]
                 records = static_recs + sampled_dyn
             else:
@@ -468,10 +524,13 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
 
         loaded_events: list[dict[str, Any]] = []
         for rec in records:
-            payload = torch.load(rec.abs_path, map_location="cpu", weights_only=self.weights_only)
+            payload = torch.load(
+                rec.abs_path, map_location="cpu", weights_only=self.weights_only
+            )
             days_tensor = (
                 payload["days_from_t0"]
-                if isinstance(payload, dict) and isinstance(payload.get("days_from_t0"), torch.Tensor)
+                if isinstance(payload, dict)
+                and isinstance(payload.get("days_from_t0"), torch.Tensor)
                 else torch.tensor(rec.days_from_t0, dtype=torch.float32)
             )
             loaded_events.append(
@@ -494,7 +553,8 @@ class LongitudinalSubjectDataset(Dataset[dict[str, Any]]):
         sample: dict[str, Any] = {
             "dataset": rec_dataset,
             "subject_id": sid,
-            "t0_iso": timeline.get("t0_iso") or (records[0].t0_iso if records else None),
+            "t0_iso": timeline.get("t0_iso")
+            or (records[0].t0_iso if records else None),
             "static_covariates": timeline.get("static_covariates", {}),
             "censoring": timeline.get("censoring", {}),
             "events": loaded_events,
@@ -537,7 +597,9 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
 
         ctx_mods = set(context_modalities)
         tgt_mods = set(target_modalities)
-        allowed_sids = {str(s) for s in subject_ids} if subject_ids is not None else None
+        allowed_sids = (
+            {str(s) for s in subject_ids} if subject_ids is not None else None
+        )
         has_prefixed = bool(allowed_sids and any(":" in s for s in allowed_sids))
 
         all_records, self.resolved_index_source = resolve_tensor_records(
@@ -549,11 +611,15 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
         by_subject: dict[str, list[TensorEventRecord]] = {}
         static_by_subject: dict[str, list[TensorEventRecord]] = {}
         for rec in all_records:
-            if allowed_sids is not None and not _subject_matches_whitelist(rec, allowed_sids, has_prefixed):
+            if allowed_sids is not None and not _subject_matches_whitelist(
+                rec, allowed_sids, has_prefixed
+            ):
                 continue
             if rec.is_static:
                 static_by_subject.setdefault(rec.subject_id, []).append(rec)
-            elif _matches_modality_filter(rec.modality, rec.rel_path, ctx_mods | tgt_mods):
+            elif _matches_modality_filter(
+                rec.modality, rec.rel_path, ctx_mods | tgt_mods
+            ):
                 by_subject.setdefault(rec.subject_id, []).append(rec)
 
         self.static_by_subject = static_by_subject
@@ -565,7 +631,9 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
                 if not _matches_modality_filter(ctx.modality, ctx.rel_path, ctx_mods):
                     continue
                 for j, tgt in enumerate(events):
-                    if not _matches_modality_filter(tgt.modality, tgt.rel_path, tgt_mods):
+                    if not _matches_modality_filter(
+                        tgt.modality, tgt.rel_path, tgt_mods
+                    ):
                         continue
                     if i == j and not allow_same_event:
                         continue
@@ -578,8 +646,12 @@ class LongitudinalPairDataset(Dataset[dict[str, Any]]):
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         ctx_rec, tgt_rec, delta_days = self.pairs[idx]
-        ctx_payload = torch.load(ctx_rec.abs_path, map_location="cpu", weights_only=self.weights_only)
-        tgt_payload = torch.load(tgt_rec.abs_path, map_location="cpu", weights_only=self.weights_only)
+        ctx_payload = torch.load(
+            ctx_rec.abs_path, map_location="cpu", weights_only=self.weights_only
+        )
+        tgt_payload = torch.load(
+            tgt_rec.abs_path, map_location="cpu", weights_only=self.weights_only
+        )
 
         static_payloads: dict[str, Any] = {}
         for s_rec in self.static_by_subject.get(ctx_rec.subject_id, []):
@@ -629,7 +701,9 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         self.weights_only = weights_only
         self.resolved_index_source = resolved_index_source
 
-        self.visit_buckets: list[tuple[str, str, float, tuple[TensorEventRecord, ...]]] = []
+        self.visit_buckets: list[
+            tuple[str, str, float, tuple[TensorEventRecord, ...]]
+        ] = []
         self.buckets_by_subject: dict[str, list[int]] = {}
         self.subjects_by_cohort: dict[str, list[str]] = {}
 
@@ -641,7 +715,9 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
 
             for mod_key in sorted(by_mod, key=lambda k: (k[0], k[1] or "")):
                 mod = mod_key[0]
-                evs = sorted(by_mod[mod_key], key=lambda r: (r.days_from_t0, r.rel_path))
+                evs = sorted(
+                    by_mod[mod_key], key=lambda r: (r.days_from_t0, r.rel_path)
+                )
                 cur_bucket: list[TensorEventRecord] = []
                 anchor_day = 0.0
                 for rec in evs:
@@ -652,7 +728,9 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
                         cur_bucket.append(rec)
                     else:
                         b_idx = len(self.visit_buckets)
-                        self.visit_buckets.append((sid, mod, anchor_day, tuple(cur_bucket)))
+                        self.visit_buckets.append(
+                            (sid, mod, anchor_day, tuple(cur_bucket))
+                        )
                         self.buckets_by_subject.setdefault(sid, []).append(b_idx)
                         cur_bucket = [rec]
                         anchor_day = rec.days_from_t0
@@ -667,9 +745,13 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
 
         self.subjects = sorted(self.buckets_by_subject)
         self.active_cohorts = sorted(self.subjects_by_cohort)
-        self.num_good_view_visits = sum(1 for _, _, _, recs in self.visit_buckets if len(recs) >= 2)
+        self.num_good_view_visits = sum(
+            1 for _, _, _, recs in self.visit_buckets if len(recs) >= 2
+        )
         total_v = len(self.visit_buckets)
-        self.good_view_fraction = (self.num_good_view_visits / total_v) if total_v > 0 else 0.0
+        self.good_view_fraction = (
+            (self.num_good_view_visits / total_v) if total_v > 0 else 0.0
+        )
 
     @classmethod
     def from_subject_dataset(
@@ -716,11 +798,17 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
                 rec1, rec2 = random.sample(recs, 2)
             else:
                 rec1, rec2 = recs[0], recs[1]
-            payload1 = torch.load(rec1.abs_path, map_location="cpu", weights_only=self.weights_only)
-            payload2 = torch.load(rec2.abs_path, map_location="cpu", weights_only=self.weights_only)
+            payload1 = torch.load(
+                rec1.abs_path, map_location="cpu", weights_only=self.weights_only
+            )
+            payload2 = torch.load(
+                rec2.abs_path, map_location="cpu", weights_only=self.weights_only
+            )
         else:
             rec1 = recs[0]
-            payload1 = torch.load(rec1.abs_path, map_location="cpu", weights_only=self.weights_only)
+            payload1 = torch.load(
+                rec1.abs_path, map_location="cpu", weights_only=self.weights_only
+            )
             payload2 = payload1
 
         return {

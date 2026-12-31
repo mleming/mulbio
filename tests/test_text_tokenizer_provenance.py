@@ -5,6 +5,7 @@ and the trunk's embedding table is sized for the larger vocabulary, so a cohort
 tokenized two different ways trains without a single error. These tests pin the
 two guards against that.
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -41,7 +42,9 @@ def _write_note(root: Path, subject: str, name: str, tokenizer: str) -> None:
 def test_single_tokenizer_passes(tmp_path: Path) -> None:
     for i in range(3):
         _write_note(tmp_path, f"sub-{i}", "a.pt", "emilyalsentzer/Bio_ClinicalBERT")
-    assert verify_text_tokenizer_consistency(tmp_path) == "emilyalsentzer/Bio_ClinicalBERT"
+    assert (
+        verify_text_tokenizer_consistency(tmp_path) == "emilyalsentzer/Bio_ClinicalBERT"
+    )
 
 
 def test_mixed_tokenizers_are_rejected(tmp_path: Path) -> None:
@@ -95,7 +98,9 @@ def test_missing_transformers_raises_instead_of_falling_back() -> None:
     r = subprocess.run(
         [sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True
     )
-    assert "RAISED_AS_EXPECTED" in r.stdout, f"stdout={r.stdout!r} stderr={r.stderr[-2000:]!r}"
+    assert (
+        "RAISED_AS_EXPECTED" in r.stdout
+    ), f"stdout={r.stdout!r} stderr={r.stderr[-2000:]!r}"
 
 
 def test_byte_tokenizer_still_available_on_request() -> None:

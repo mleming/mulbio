@@ -1,4 +1,5 @@
 """Tests for the unified `mulbio-view` executable (`mulbio.view`)."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,11 +20,15 @@ SAMPLE_VCF = """##fileformat=VCFv4.2
 
 
 def test_pyproject_registers_mulbio_view_console_script() -> None:
-    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
     assert 'mulbio-view = "mulbio.view.cli:main"' in pyproject
 
 
-def test_top_level_help_and_mulbio_view_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
+def test_top_level_help_and_mulbio_view_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert main(["--help"]) == 0
     out = capsys.readouterr().out
     assert "mulbio-view im" in out
@@ -48,7 +53,9 @@ def test_auto_detection_across_medical_and_genomic_artifacts(tmp_path: Path) -> 
             "is_static": True,
             "window_bp": 50_000,
             "common_window_ids": torch.tensor([95_898], dtype=torch.long),
-            "common_positions": torch.tensor([19 * 250_000_000 + 44_908_684], dtype=torch.long),
+            "common_positions": torch.tensor(
+                [19 * 250_000_000 + 44_908_684], dtype=torch.long
+            ),
             "common_base_token_ids": torch.tensor([1], dtype=torch.long),
             "common_dosages": torch.tensor([1.0], dtype=torch.float32),
         },
@@ -112,7 +119,9 @@ def test_medical_resampling_and_ansi_frame_need_no_scipy(tmp_path: Path) -> None
     np.save(a, np.linspace(0.0, 1.0, 8 * 8 * 8, dtype=np.float32).reshape(8, 8, 8))
     np.save(b, np.linspace(1.0, 0.0, 4 * 4 * 4, dtype=np.float32).reshape(4, 4, 4))
 
-    vol, is_rgb, _ = combine_inputs([str(a), str(b)], rg_overlay=True, shuffle_slices=False)
+    vol, is_rgb, _ = combine_inputs(
+        [str(a), str(b)], rg_overlay=True, shuffle_slices=False
+    )
     assert is_rgb is True and vol.shape == (8, 8, 8, 3)
 
     state = SliceState(X=vol, is_rgb=is_rgb, title="overlay", meta="test")

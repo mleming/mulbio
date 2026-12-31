@@ -45,8 +45,13 @@ if str(DATASETS_DIR) not in sys.path:
 try:
     from _download_utils import cohort_raw_dir
 except ImportError:
+
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 S3_BUCKET = "fcp-indi"
@@ -73,7 +78,9 @@ def ensure_local_space(target_dir: Path, min_free_gb: float) -> None:
 def resolve_backend(requested: str) -> str:
     if requested == "aws":
         if shutil.which("aws") is None:
-            raise SystemExit("`--backend aws` requested, but `aws` CLI was not found on PATH.")
+            raise SystemExit(
+                "`--backend aws` requested, but `aws` CLI was not found on PATH."
+            )
         return "aws"
     if requested == "https":
         return "https"
@@ -83,7 +90,9 @@ def resolve_backend(requested: str) -> str:
 def verify_compressed_volume(path: Path) -> None:
     """Verify gzip header and inner NIfTI-1 (348B) or FreeSurfer MGH (284B) framing."""
     if path.stat().st_size < 32:
-        raise RuntimeError(f"Downloaded volume {path.name} is truncated ({path.stat().st_size} bytes).")
+        raise RuntimeError(
+            f"Downloaded volume {path.name} is truncated ({path.stat().st_size} bytes)."
+        )
     with open(path, "rb") as fh:
         magic = fh.read(2)
     if magic != b"\x1f\x8b":
@@ -92,7 +101,9 @@ def verify_compressed_volume(path: Path) -> None:
     with gzip.open(path, "rb") as gz:
         hdr = gz.read(min_hdr)
     if len(hdr) < min_hdr:
-        raise RuntimeError(f"Downloaded volume {path.name} truncated inside {min_hdr}-byte image header.")
+        raise RuntimeError(
+            f"Downloaded volume {path.name} truncated inside {min_hdr}-byte image header."
+        )
 
 
 def list_s3_keys_https(prefix: str, timeout_sec: float = 25.0) -> list[str]:
@@ -100,11 +111,17 @@ def list_s3_keys_https(prefix: str, timeout_sec: float = 25.0) -> list[str]:
     keys: list[str] = []
     token: str | None = None
     while True:
-        params: dict[str, str] = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
+        params: dict[str, str] = {
+            "list-type": "2",
+            "prefix": prefix,
+            "max-keys": "1000",
+        }
         if token:
             params["continuation-token"] = token
         url = f"{S3_HTTPS_BASE}?{urllib.parse.urlencode(params)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "mulbio-abide-downloader/1.0"})
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "mulbio-abide-downloader/1.0"}
+        )
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             root = ET.fromstring(resp.read())
         ns_m = re.match(r"^\{([^}]+)\}", root.tag)
@@ -158,18 +175,27 @@ def download_s3_key(
             ]
             if not sys.stdout.isatty():
                 cmd.append("--no-progress")
-            proc = subprocess.run(cmd, capture_output=allow_missing, text=True, check=False)
+            proc = subprocess.run(
+                cmd, capture_output=allow_missing, text=True, check=False
+            )
             if proc.returncode != 0:
                 part_path.unlink(missing_ok=True)
                 if allow_missing:
                     return False
-                raise RuntimeError(f"`aws s3 cp` failed ({proc.returncode}) on {s3_uri}")
+                raise RuntimeError(
+                    f"`aws s3 cp` failed ({proc.returncode}) on {s3_uri}"
+                )
         else:
             quoted = urllib.parse.quote(s3_key, safe="/")
             https_url = f"{S3_HTTPS_BASE}/{quoted}"
-            req = urllib.request.Request(https_url, headers={"User-Agent": "mulbio-abide-downloader/1.0"})
+            req = urllib.request.Request(
+                https_url, headers={"User-Agent": "mulbio-abide-downloader/1.0"}
+            )
             try:
-                with urllib.request.urlopen(req, timeout=90) as resp, open(part_path, "wb") as out_fh:
+                with (
+                    urllib.request.urlopen(req, timeout=90) as resp,
+                    open(part_path, "wb") as out_fh,
+                ):
                     shutil.copyfileobj(resp, out_fh, length=4 * 1024 * 1024)
             except urllib.error.HTTPError as exc:
                 part_path.unlink(missing_ok=True)
@@ -203,7 +229,11 @@ def parse_phenotypic_subjects(
             sub_id = (row.get("SUB_ID") or "").strip()
             if sites and site_id.upper() not in sites:
                 continue
-            if subjects_filter and fid not in subjects_filter and sub_id not in subjects_filter:
+            if (
+                subjects_filter
+                and fid not in subjects_filter
+                and sub_id not in subjects_filter
+            ):
                 continue
             seen_fids.add(fid)
             rows.append(row)
@@ -221,9 +251,19 @@ def resolve_subject_targets(
     """
     fid = row["FILE_ID"].strip()
     if variant == "freesurfer_brain":
-        return [(f"{ABIDE_PCP_PREFIX}/Outputs/freesurfer/5.1/{fid}/mri/brain.mgz", f"{fid}_brain.mgz")]
+        return [
+            (
+                f"{ABIDE_PCP_PREFIX}/Outputs/freesurfer/5.1/{fid}/mri/brain.mgz",
+                f"{fid}_brain.mgz",
+            )
+        ]
     if variant == "freesurfer_t1":
-        return [(f"{ABIDE_PCP_PREFIX}/Outputs/freesurfer/5.1/{fid}/mri/T1.mgz", f"{fid}_T1.mgz")]
+        return [
+            (
+                f"{ABIDE_PCP_PREFIX}/Outputs/freesurfer/5.1/{fid}/mri/T1.mgz",
+                f"{fid}_T1.mgz",
+            )
+        ]
     if variant == "ants_thickness":
         return [
             (
@@ -263,10 +303,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Download open-access ABIDE I brain volumes and phenotypic CSV from s3://fcp-indi."
     )
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/abide/1_raw directory.")
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override datasets/abide/1_raw directory.",
+    )
     parser.add_argument(
         "--variant",
-        choices=["freesurfer_brain", "freesurfer_t1", "raw_bids_t1", "ants_thickness", "func_mean", "func_preproc"],
+        choices=[
+            "freesurfer_brain",
+            "freesurfer_t1",
+            "raw_bids_t1",
+            "ants_thickness",
+            "func_mean",
+            "func_preproc",
+        ],
         default="freesurfer_brain",
         help="S3 volume product to pull (default: freesurfer_brain skull-stripped 3D T1w MRI).",
     )
@@ -282,13 +334,34 @@ def main(argv: list[str] | None = None) -> int:
         default="nofilt_noglobal",
         help="Filtering strategy when --variant is func_mean or func_preproc (default: nofilt_noglobal).",
     )
-    parser.add_argument("--sites", nargs="+", default=None, help="Optional SITE_ID filter (e.g. PITT NYU UM_1).")
-    parser.add_argument("--subjects", nargs="+", default=None, help="Optional FILE_ID or SUB_ID whitelist.")
-    parser.add_argument("--max-subjects", type=int, default=None, help="Cap subjects for fast smoke testing.")
+    parser.add_argument(
+        "--sites",
+        nargs="+",
+        default=None,
+        help="Optional SITE_ID filter (e.g. PITT NYU UM_1).",
+    )
+    parser.add_argument(
+        "--subjects",
+        nargs="+",
+        default=None,
+        help="Optional FILE_ID or SUB_ID whitelist.",
+    )
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=None,
+        help="Cap subjects for fast smoke testing.",
+    )
     parser.add_argument("--backend", choices=["auto", "aws", "https"], default="auto")
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
-    parser.add_argument("--dry-run", action="store_true", help="Fetch CSV (if absent) and preview target S3 keys.")
-    parser.add_argument("--force", action="store_true", help="Re-download existing volumes.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Fetch CSV (if absent) and preview target S3 keys.",
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="Re-download existing volumes."
+    )
     args = parser.parse_args(argv)
 
     raw_dir = cohort_raw_dir(__file__, args.dest)
@@ -309,11 +382,15 @@ def main(argv: list[str] | None = None) -> int:
 
     site_set = {s.strip().upper() for s in args.sites} if args.sites else None
     subj_set = {s.strip() for s in args.subjects} if args.subjects else None
-    rows = parse_phenotypic_subjects(pheno_dst, sites=site_set, subjects_filter=subj_set)
+    rows = parse_phenotypic_subjects(
+        pheno_dst, sites=site_set, subjects_filter=subj_set
+    )
     if args.max_subjects is not None:
         rows = rows[: args.max_subjects]
     if not rows:
-        raise SystemExit("Matched 0 valid ABIDE subjects in Phenotypic_V1_0b_preprocessed1.csv.")
+        raise SystemExit(
+            "Matched 0 valid ABIDE subjects in Phenotypic_V1_0b_preprocessed1.csv."
+        )
 
     print(
         f"[1_download] Queued {len(rows)} ABIDE subject(s) | variant={args.variant} | "
@@ -322,9 +399,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         for r in rows[:15]:
-            targets = resolve_subject_targets(r, args.variant, args.pipeline, args.strategy)
+            targets = resolve_subject_targets(
+                r, args.variant, args.pipeline, args.strategy
+            )
             for key, local_name in targets:
-                print(f"  - {r['FILE_ID'].strip()}: s3://{S3_BUCKET}/{key} -> volumes/{r['FILE_ID'].strip()}/{local_name}")
+                print(
+                    f"  - {r['FILE_ID'].strip()}: s3://{S3_BUCKET}/{key} -> volumes/{r['FILE_ID'].strip()}/{local_name}"
+                )
         if len(rows) > 15:
             print(f"  ... ({len(rows) - 15} more subjects)")
         return 0
@@ -357,11 +438,15 @@ def main(argv: list[str] | None = None) -> int:
             if ok:
                 downloaded += 1
                 got_any = True
-                print(f"[1_download] [{idx}/{len(rows)}] {fid} -> {dst_vol.relative_to(raw_dir)}")
+                print(
+                    f"[1_download] [{idx}/{len(rows)}] {fid} -> {dst_vol.relative_to(raw_dir)}"
+                )
 
         if not got_any:
             missing_upstream.append(fid)
-            print(f"[1_download] [WARN] Upstream volume missing for {fid} (variant={args.variant})")
+            print(
+                f"[1_download] [WARN] Upstream volume missing for {fid} (variant={args.variant})"
+            )
 
     receipt = {
         "dataset": "abide",
@@ -380,7 +465,9 @@ def main(argv: list[str] | None = None) -> int:
     tmp_rec.replace(raw_dir / "download_manifest.json")
 
     if downloaded == 0 and skipped_existing == 0:
-        raise RuntimeError(f"0 ABIDE volumes were downloaded for variant={args.variant}.")
+        raise RuntimeError(
+            f"0 ABIDE volumes were downloaded for variant={args.variant}."
+        )
 
     print(
         f"[DONE] ABIDE Tier-1 ready in {raw_dir} | downloaded={downloaded}, "

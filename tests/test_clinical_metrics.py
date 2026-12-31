@@ -1,4 +1,5 @@
 """Known-answer tests for the clinical readout metrics."""
+
 from __future__ import annotations
 
 import math
@@ -31,7 +32,9 @@ def test_auroc_separable_and_random() -> None:
     assert auroc_fn(y, torch.tensor([0.1, 0.2, 0.8, 0.9])) == 1.0
     assert auroc_fn(y, torch.tensor([0.9, 0.8, 0.2, 0.1])) == 0.0
     assert abs(auroc_fn(y, torch.tensor([0.5, 0.5, 0.5, 0.5])) - 0.5) < 1e-9
-    assert auroc_fn(torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 3.0])) is None
+    assert (
+        auroc_fn(torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 3.0])) is None
+    )
 
 
 def test_linear_probe_recovers_a_planted_linear_signal() -> None:
@@ -91,7 +94,10 @@ def test_concordance_index_ordering() -> None:
     assert concordance_index(torch.tensor([1.0, 2.0, 3.0, 4.0]), times, obs) == 0.0
     assert abs(concordance_index(torch.ones(4), times, obs) - 0.5) < 1e-9
     # Fully censored cohort has no comparable pair.
-    assert concordance_index(torch.tensor([4.0, 3.0, 2.0, 1.0]), times, torch.zeros(4)) == 0.5
+    assert (
+        concordance_index(torch.tensor([4.0, 3.0, 2.0, 1.0]), times, torch.zeros(4))
+        == 0.5
+    )
 
 
 def test_brier_rewards_a_confident_correct_curve() -> None:

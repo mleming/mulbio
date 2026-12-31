@@ -12,6 +12,7 @@ PEP 562 module `__getattr__` keeps every name working exactly as before -
 `from mulbio import EHRJEPA` and `mulbio.EHRJEPA` both resolve on first use - while
 `import mulbio` itself touches only the standard library.
 """
+
 from __future__ import annotations
 
 from importlib import import_module

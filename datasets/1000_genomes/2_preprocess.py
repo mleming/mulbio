@@ -59,7 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Restrict NYGC 3,202-sample VCFs to the 2,504 unrelated founders via the `.panel` file in 1_raw.",
     )
-    parser.add_argument("--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL).")
+    parser.add_argument(
+        "--max-subjects", type=int, default=0, help="Max subjects (default: 0 = ALL)."
+    )
     parser.add_argument("--num-buckets", type=int, default=128)
     parser.add_argument("--log-every-rows", type=int, default=1_000_000)
     parser.add_argument("--max-variants-per-file", type=int, default=None)
@@ -84,7 +86,9 @@ def main() -> int:
             subjects = [s for s in subjects if s in panel_set]
         else:
             subjects = panel_ids
-        print(f"[2_preprocess] --unrelated-only active: restricting to {len(subjects)} unrelated panel sample(s).")
+        print(
+            f"[2_preprocess] --unrelated-only active: restricting to {len(subjects)} unrelated panel sample(s)."
+        )
 
     try:
         run_genomics_preprocess(

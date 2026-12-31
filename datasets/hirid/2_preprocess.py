@@ -45,8 +45,10 @@ if __package__ in (None, "") and SRC_DIR.is_dir() and str(SRC_DIR) not in sys.pa
 try:
     from mulbio._env import install_hint
 except ImportError:
+
     def install_hint(pkg: str, *, rerun: str = "") -> str:
         return f"  pip install {pkg}"
+
 
 try:
     from mulbio.data.utils import (
@@ -62,6 +64,7 @@ try:
         upsert_subject_timeline,
     )
 except ImportError:
+
     class DiskSpaceError(RuntimeError):
         pass
 
@@ -80,12 +83,18 @@ except ImportError:
     def current_rss_mb() -> float:
         return 0.0
 
-    def ensure_free_space(target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0) -> None:
+    def ensure_free_space(
+        target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
+    ) -> None:
         target_dir.mkdir(parents=True, exist_ok=True)
         if min_free_gb <= 0:
             return
-        if shutil.disk_usage(target_dir).free - extra_bytes < int(min_free_gb * (1024**3)):
-            raise DiskSpaceError(f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free).")
+        if shutil.disk_usage(target_dir).free - extra_bytes < int(
+            min_free_gb * (1024**3)
+        ):
+            raise DiskSpaceError(
+                f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
+            )
 
     @contextmanager
     def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
@@ -106,7 +115,9 @@ except ImportError:
     @contextmanager
     def open_text_stream(path: Path) -> Iterator[TextIO]:
         if path.suffix.lower() == ".gz":
-            with gzip.open(path, mode="rt", encoding="utf-8", errors="replace", newline="") as gz_fh:
+            with gzip.open(
+                path, mode="rt", encoding="utf-8", errors="replace", newline=""
+            ) as gz_fh:
                 yield gz_fh
             return
         with open(path, mode="r", encoding="utf-8", errors="replace", newline="") as fh:
@@ -131,53 +142,241 @@ STATIC_FEATURE_NAMES: tuple[str, ...] = (
     *(f"gender_{g}" for g in GENDER_CATEGORIES),
 )
 
-OBSERVATION_CHANNEL_SPECS: tuple[tuple[str, tuple[str, ...], float, float, str], ...] = (
+OBSERVATION_CHANNEL_SPECS: tuple[
+    tuple[str, tuple[str, ...], float, float, str], ...
+] = (
     ("vital_heartrate", ("heart rate", "herzfrequenz"), 10.0, 300.0, "raw"),
-    ("vital_respiration", ("respiratory rate", "atemfrequenz", "rr total"), 2.0, 100.0, "raw"),
-    ("vital_sao2", ("spo2", "peripheral oxygen saturation", "arterial oxygen saturation", "sao2"), 20.0, 100.0, "raw"),
-    ("vital_temperature_c", ("core body temperature", "body temperature", "temperatur", "rectal temperature", "axillary temperature"), 25.0, 45.0, "temp_c"),
-    ("vital_sbp_invasive", ("invasive systolic arterial pressure", "abp systolic", "art sys"), 20.0, 350.0, "raw"),
-    ("vital_dbp_invasive", ("invasive diastolic arterial pressure", "abp diastolic", "art dia"), 10.0, 250.0, "raw"),
-    ("vital_map_invasive", ("invasive mean arterial pressure", "abp mean", "art mean"), 15.0, 280.0, "raw"),
-    ("vital_sbp_noninvasive", ("non-invasive systolic arterial pressure", "nibp systolic", "nbp sys"), 20.0, 350.0, "raw"),
-    ("vital_dbp_noninvasive", ("non-invasive diastolic arterial pressure", "nibp diastolic", "nbp dia"), 10.0, 250.0, "raw"),
-    ("vital_map_noninvasive", ("non-invasive mean arterial pressure", "nibp mean", "nbp mean"), 15.0, 280.0, "raw"),
+    (
+        "vital_respiration",
+        ("respiratory rate", "atemfrequenz", "rr total"),
+        2.0,
+        100.0,
+        "raw",
+    ),
+    (
+        "vital_sao2",
+        ("spo2", "peripheral oxygen saturation", "arterial oxygen saturation", "sao2"),
+        20.0,
+        100.0,
+        "raw",
+    ),
+    (
+        "vital_temperature_c",
+        (
+            "core body temperature",
+            "body temperature",
+            "temperatur",
+            "rectal temperature",
+            "axillary temperature",
+        ),
+        25.0,
+        45.0,
+        "temp_c",
+    ),
+    (
+        "vital_sbp_invasive",
+        ("invasive systolic arterial pressure", "abp systolic", "art sys"),
+        20.0,
+        350.0,
+        "raw",
+    ),
+    (
+        "vital_dbp_invasive",
+        ("invasive diastolic arterial pressure", "abp diastolic", "art dia"),
+        10.0,
+        250.0,
+        "raw",
+    ),
+    (
+        "vital_map_invasive",
+        ("invasive mean arterial pressure", "abp mean", "art mean"),
+        15.0,
+        280.0,
+        "raw",
+    ),
+    (
+        "vital_sbp_noninvasive",
+        ("non-invasive systolic arterial pressure", "nibp systolic", "nbp sys"),
+        20.0,
+        350.0,
+        "raw",
+    ),
+    (
+        "vital_dbp_noninvasive",
+        ("non-invasive diastolic arterial pressure", "nibp diastolic", "nbp dia"),
+        10.0,
+        250.0,
+        "raw",
+    ),
+    (
+        "vital_map_noninvasive",
+        ("non-invasive mean arterial pressure", "nibp mean", "nbp mean"),
+        15.0,
+        280.0,
+        "raw",
+    ),
     ("vital_cvp", ("central venous pressure", "cvp", "zvd"), -10.0, 60.0, "raw"),
-    ("vital_etco2", ("etco2", "end-tidal co2", "endtidal co2"), 5.0, 150.0, "pressure_mmhg"),
+    (
+        "vital_etco2",
+        ("etco2", "end-tidal co2", "endtidal co2"),
+        5.0,
+        150.0,
+        "pressure_mmhg",
+    ),
     ("vital_cardiac_output", ("cardiac output", "herzzeitvolumen"), 0.5, 25.0, "raw"),
     ("vent_peep", ("peep", "positive end-expiratory pressure"), 0.0, 40.0, "raw"),
-    ("vent_peak_pressure", ("peak inspiratory pressure", "airway peak pressure", "ppeak"), 2.0, 80.0, "raw"),
+    (
+        "vent_peak_pressure",
+        ("peak inspiratory pressure", "airway peak pressure", "ppeak"),
+        2.0,
+        80.0,
+        "raw",
+    ),
     ("vent_tidal_volume_ml", ("tidal volume", "atemzugvolumen"), 50.0, 2500.0, "raw"),
-    ("neuro_gcs_eye", ("glasgow coma scale eye", "gcs eye", "gcs augen"), 1.0, 4.0, "raw"),
+    (
+        "neuro_gcs_eye",
+        ("glasgow coma scale eye", "gcs eye", "gcs augen"),
+        1.0,
+        4.0,
+        "raw",
+    ),
     ("neuro_gcs_verbal", ("glasgow coma scale verbal", "gcs verbal"), 1.0, 5.0, "raw"),
     ("neuro_gcs_motor", ("glasgow coma scale motor", "gcs motor"), 1.0, 6.0, "raw"),
     ("neuro_rass", ("richmond agitation", "rass"), -5.0, 4.0, "raw"),
-    ("fluid_urine_output_ml", ("urine output", "hourly urine", "urin"), 0.0, 5000.0, "raw"),
-    ("lab_glucose", ("glucose", "glukose", "blood sugar"), 10.0, 2500.0, "glucose_mgdl"),
+    (
+        "fluid_urine_output_ml",
+        ("urine output", "hourly urine", "urin"),
+        0.0,
+        5000.0,
+        "raw",
+    ),
+    (
+        "lab_glucose",
+        ("glucose", "glukose", "blood sugar"),
+        10.0,
+        2500.0,
+        "glucose_mgdl",
+    ),
     ("lab_sodium", ("sodium", "natrium", "na+"), 90.0, 220.0, "raw"),
     ("lab_potassium", ("potassium", "kalium", "k+"), 1.0, 15.0, "raw"),
     ("lab_chloride", ("chloride", "chlorid", "cl-"), 50.0, 180.0, "raw"),
-    ("lab_bicarbonate", ("bicarbonate", "standard bicarbonate", "hco3"), 2.0, 70.0, "raw"),
-    ("lab_bun", ("urea", "blood urea nitrogen", "harnstoff", "bun"), 1.0, 300.0, "urea_bun_mgdl"),
+    (
+        "lab_bicarbonate",
+        ("bicarbonate", "standard bicarbonate", "hco3"),
+        2.0,
+        70.0,
+        "raw",
+    ),
+    (
+        "lab_bun",
+        ("urea", "blood urea nitrogen", "harnstoff", "bun"),
+        1.0,
+        300.0,
+        "urea_bun_mgdl",
+    ),
     ("lab_creatinine", ("creatinine", "kreatinin"), 0.1, 30.0, "creatinine_mgdl"),
-    ("lab_calcium", ("total calcium", "calcium total", "calcium [Moles/volume] in serum"), 2.0, 25.0, "calcium_mgdl"),
-    ("lab_ionized_calcium", ("ionized calcium", "calcium ionized", "ca2+"), 0.2, 10.0, "raw"),
+    (
+        "lab_calcium",
+        ("total calcium", "calcium total", "calcium [Moles/volume] in serum"),
+        2.0,
+        25.0,
+        "calcium_mgdl",
+    ),
+    (
+        "lab_ionized_calcium",
+        ("ionized calcium", "calcium ionized", "ca2+"),
+        0.2,
+        10.0,
+        "raw",
+    ),
     ("lab_magnesium", ("magnesium",), 0.2, 15.0, "magnesium_mgdl"),
-    ("lab_phosphate", ("phosphate", "phosphat", "inorganic phosphate"), 0.2, 25.0, "phosphate_mgdl"),
+    (
+        "lab_phosphate",
+        ("phosphate", "phosphat", "inorganic phosphate"),
+        0.2,
+        25.0,
+        "phosphate_mgdl",
+    ),
     ("lab_lactate", ("lactate", "laktat"), 0.1, 40.0, "raw"),
     ("lab_ph", ("arterial ph", "blood ph", "ph arterial", "ph"), 6.5, 8.0, "raw"),
-    ("lab_pao2", ("pao2", "po2 arterial", "partial pressure of oxygen"), 10.0, 700.0, "pressure_mmhg"),
-    ("lab_paco2", ("paco2", "pco2 arterial", "partial pressure of carbon dioxide"), 5.0, 200.0, "pressure_mmhg"),
-    ("lab_fio2", ("fio2", "inspired oxygen fraction", "fraction of inspired oxygen"), 20.0, 100.0, "fio2_pct"),
+    (
+        "lab_pao2",
+        ("pao2", "po2 arterial", "partial pressure of oxygen"),
+        10.0,
+        700.0,
+        "pressure_mmhg",
+    ),
+    (
+        "lab_paco2",
+        ("paco2", "pco2 arterial", "partial pressure of carbon dioxide"),
+        5.0,
+        200.0,
+        "pressure_mmhg",
+    ),
+    (
+        "lab_fio2",
+        ("fio2", "inspired oxygen fraction", "fraction of inspired oxygen"),
+        20.0,
+        100.0,
+        "fio2_pct",
+    ),
     ("lab_base_excess", ("base excess", "basenabweichung"), -40.0, 40.0, "raw"),
-    ("lab_wbc", ("leukocytes", "white blood cell", "wbc", "leukozyten"), 0.05, 500.0, "raw"),
-    ("lab_hemoglobin", ("hemoglobin", "haemoglobin", "hgb", "hb "), 1.0, 28.0, "hemoglobin_gdl"),
-    ("lab_hematocrit", ("hematocrit", "haematocrit", "hct", "hk"), 5.0, 85.0, "hematocrit_pct"),
-    ("lab_platelets", ("platelets", "thrombocytes", "thrombozyten", "plt"), 1.0, 2000.0, "raw"),
-    ("lab_bilirubin_total", ("total bilirubin", "bilirubin total", "bilirubin"), 0.05, 80.0, "bilirubin_mgdl"),
-    ("lab_ast", ("aspartate aminotransferase", "ast", "got", "asat"), 1.0, 25000.0, "raw"),
-    ("lab_alt", ("alanine aminotransferase", "alt", "gpt", "alat"), 1.0, 25000.0, "raw"),
-    ("lab_alk_phos", ("alkaline phosphatase", "alkalische phosphatase"), 5.0, 5000.0, "raw"),
+    (
+        "lab_wbc",
+        ("leukocytes", "white blood cell", "wbc", "leukozyten"),
+        0.05,
+        500.0,
+        "raw",
+    ),
+    (
+        "lab_hemoglobin",
+        ("hemoglobin", "haemoglobin", "hgb", "hb "),
+        1.0,
+        28.0,
+        "hemoglobin_gdl",
+    ),
+    (
+        "lab_hematocrit",
+        ("hematocrit", "haematocrit", "hct", "hk"),
+        5.0,
+        85.0,
+        "hematocrit_pct",
+    ),
+    (
+        "lab_platelets",
+        ("platelets", "thrombocytes", "thrombozyten", "plt"),
+        1.0,
+        2000.0,
+        "raw",
+    ),
+    (
+        "lab_bilirubin_total",
+        ("total bilirubin", "bilirubin total", "bilirubin"),
+        0.05,
+        80.0,
+        "bilirubin_mgdl",
+    ),
+    (
+        "lab_ast",
+        ("aspartate aminotransferase", "ast", "got", "asat"),
+        1.0,
+        25000.0,
+        "raw",
+    ),
+    (
+        "lab_alt",
+        ("alanine aminotransferase", "alt", "gpt", "alat"),
+        1.0,
+        25000.0,
+        "raw",
+    ),
+    (
+        "lab_alk_phos",
+        ("alkaline phosphatase", "alkalische phosphatase"),
+        5.0,
+        5000.0,
+        "raw",
+    ),
     ("lab_albumin", ("albumin",), 0.3, 8.0, "albumin_gdl"),
     ("lab_inr", ("inr", "international normalized ratio"), 0.5, 25.0, "raw"),
     ("lab_troponin_ng_l", ("troponin", "hs-troponin"), 0.0, 50000.0, "raw"),
@@ -192,7 +391,10 @@ PHARMA_BINARY_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("med_milrinone", ("milrinon", "levosimendan")),
     ("med_propofol", ("propofol",)),
     ("med_midazolam", ("midazolam", "lorazepam", "diazepam")),
-    ("med_opioid", ("fentanyl", "morphin", "sufentanil", "remifentanil", "hydromorphon")),
+    (
+        "med_opioid",
+        ("fentanyl", "morphin", "sufentanil", "remifentanil", "hydromorphon"),
+    ),
     ("med_insulin", ("insulin", "actrapid", "novorapid")),
     ("med_loop_diuretic", ("furosemid", "lasix", "torasemid")),
     ("med_amiodarone", ("amiodaron", "cordarone")),
@@ -231,12 +433,19 @@ CORE_OBSERVATION_ID_FALLBACKS: dict[int, tuple[str, str]] = {
     10000400: ("admission_weight_kg", "kg"),
 }
 
-DYNAMIC_CONTINUOUS_NAMES: tuple[str, ...] = tuple(s[0] for s in OBSERVATION_CHANNEL_SPECS)
+DYNAMIC_CONTINUOUS_NAMES: tuple[str, ...] = tuple(
+    s[0] for s in OBSERVATION_CHANNEL_SPECS
+)
 DYNAMIC_BINARY_NAMES: tuple[str, ...] = tuple(s[0] for s in PHARMA_BINARY_SPECS)
-DYNAMIC_FEATURE_NAMES: tuple[str, ...] = (*DYNAMIC_CONTINUOUS_NAMES, *DYNAMIC_BINARY_NAMES)
+DYNAMIC_FEATURE_NAMES: tuple[str, ...] = (
+    *DYNAMIC_CONTINUOUS_NAMES,
+    *DYNAMIC_BINARY_NAMES,
+)
 NUM_DYN_CONTINUOUS = len(DYNAMIC_CONTINUOUS_NAMES)
 NUM_DYN_TOTAL = len(DYNAMIC_FEATURE_NAMES)
-FEAT_NAME_TO_IDX: dict[str, int] = {name: idx for idx, name in enumerate(DYNAMIC_FEATURE_NAMES)}
+FEAT_NAME_TO_IDX: dict[str, int] = {
+    name: idx for idx, name in enumerate(DYNAMIC_FEATURE_NAMES)
+}
 
 BIN_SPILL_STRUCT = struct.Struct("<IiiHId")
 BIN_SPILL_DTYPE = np.dtype(
@@ -286,13 +495,16 @@ class WindowedEhrSpiller:
             shutil.rmtree(self.spill_dir)
         self.spill_dir.mkdir(parents=True, exist_ok=True)
         self._handles: list[BufferedWriter | None] = [
-            open(self.bucket_path(i), "wb", buffering=256 * 1024) for i in range(self.num_buckets)
+            open(self.bucket_path(i), "wb", buffering=256 * 1024)
+            for i in range(self.num_buckets)
         ]
 
     def bucket_path(self, bucket_idx: int) -> Path:
         return self.spill_dir / f"bucket_{bucket_idx:04d}.bin"
 
-    def emit(self, sid_idx: int, stay_id: int, bin_idx: int, feat_idx: int, val: float) -> None:
+    def emit(
+        self, sid_idx: int, stay_id: int, bin_idx: int, feat_idx: int, val: float
+    ) -> None:
         h = self._handles[sid_idx % self.num_buckets]
         assert h is not None
         h.write(BIN_SPILL_STRUCT.pack(sid_idx, stay_id, bin_idx, feat_idx, 1, val))
@@ -351,14 +563,21 @@ def _match_observation_spec(var_name: str, raw_unit: str) -> MappedObsRule | Non
     low = var_name.strip().lower()
     if not low:
         return None
-    if any(k in low for k in ("body height", "height", "körpergrösse", "koerpergroesse")) and "cm" in (raw_unit.lower() or "cm"):
+    if any(
+        k in low for k in ("body height", "height", "körpergrösse", "koerpergroesse")
+    ) and "cm" in (raw_unit.lower() or "cm"):
         return MappedObsRule("admission_height_cm", -1, 100.0, 240.0, "raw", raw_unit)
-    if any(k in low for k in ("body weight", "admission weight", "patient weight", "körpergewicht")):
+    if any(
+        k in low
+        for k in ("body weight", "admission weight", "patient weight", "körpergewicht")
+    ):
         return MappedObsRule("admission_weight_kg", -1, 25.0, 350.0, "raw", raw_unit)
 
     for feat_name, patterns, lo, hi, u_kind in OBSERVATION_CHANNEL_SPECS:
         if any(pat.lower() in low for pat in patterns):
-            return MappedObsRule(feat_name, FEAT_NAME_TO_IDX[feat_name], lo, hi, u_kind, raw_unit)
+            return MappedObsRule(
+                feat_name, FEAT_NAME_TO_IDX[feat_name], lo, hi, u_kind, raw_unit
+            )
     return None
 
 
@@ -372,9 +591,15 @@ def _match_pharma_spec(var_name: str) -> int | None:
     return None
 
 
-def _read_csv_from_raw_or_tar(raw_dir: Path, filename_patterns: tuple[str, ...]) -> list[dict[str, str]]:
+def _read_csv_from_raw_or_tar(
+    raw_dir: Path, filename_patterns: tuple[str, ...]
+) -> list[dict[str, str]]:
     for pat in filename_patterns:
-        matches = [p for p in sorted(raw_dir.rglob(pat)) if p.is_file() and not p.name.startswith(".")]
+        matches = [
+            p
+            for p in sorted(raw_dir.rglob(pat))
+            if p.is_file() and not p.name.startswith(".")
+        ]
         if matches:
             with open_text_stream(matches[0]) as fh:
                 return list(csv.DictReader(fh))
@@ -388,7 +613,8 @@ def _read_csv_from_raw_or_tar(raw_dir: Path, filename_patterns: tuple[str, ...])
                     continue
                 mbase = Path(member.name).name.lower()
                 if any(
-                    mbase == pat.lower().replace("*", "") or pat.lower().strip("*") in mbase
+                    mbase == pat.lower().replace("*", "")
+                    or pat.lower().strip("*") in mbase
                     for pat in filename_patterns
                 ):
                     raw_fh = tf.extractfile(member)
@@ -398,7 +624,9 @@ def _read_csv_from_raw_or_tar(raw_dir: Path, filename_patterns: tuple[str, ...])
     return []
 
 
-def build_variable_maps(raw_dir: Path) -> tuple[dict[int, MappedObsRule], dict[int, int]]:
+def build_variable_maps(
+    raw_dir: Path,
+) -> tuple[dict[int, MappedObsRule], dict[int, int]]:
     obs_map: dict[int, MappedObsRule] = {}
     pharma_map: dict[int, int] = {}
 
@@ -408,20 +636,38 @@ def build_variable_maps(raw_dir: Path) -> tuple[dict[int, MappedObsRule], dict[i
             obs_map[vid] = MappedObsRule(t_name, -1, lo, hi, "raw", u_str)
         else:
             spec = next(s for s in OBSERVATION_CHANNEL_SPECS if s[0] == t_name)
-            obs_map[vid] = MappedObsRule(t_name, FEAT_NAME_TO_IDX[t_name], spec[2], spec[3], spec[4], u_str)
+            obs_map[vid] = MappedObsRule(
+                t_name, FEAT_NAME_TO_IDX[t_name], spec[2], spec[3], spec[4], u_str
+            )
 
     ref_rows = _read_csv_from_raw_or_tar(
         raw_dir,
-        ("hirid_variable_reference.csv", "hirid-variable-reference.csv", "*variable*reference*.csv*"),
+        (
+            "hirid_variable_reference.csv",
+            "hirid-variable-reference.csv",
+            "*variable*reference*.csv*",
+        ),
     )
     for row in ref_rows:
-        norm = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k}
+        norm = {
+            str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k
+        }
         raw_id = norm.get("id") or norm.get("variableid") or ""
         if not raw_id.isdigit():
             continue
         vid = int(raw_id)
-        src_tbl = (norm.get("source table") or norm.get("source_table") or norm.get("table") or "").lower()
-        vname = norm.get("variable name") or norm.get("variable_name") or norm.get("name") or ""
+        src_tbl = (
+            norm.get("source table")
+            or norm.get("source_table")
+            or norm.get("table")
+            or ""
+        ).lower()
+        vname = (
+            norm.get("variable name")
+            or norm.get("variable_name")
+            or norm.get("name")
+            or ""
+        )
         unit = norm.get("unit") or ""
 
         if "pharma" in src_tbl or "drug" in src_tbl or "med" in src_tbl:
@@ -458,7 +704,9 @@ def load_general_table(
     max_subjects: int | None,
     overwrite: bool,
 ) -> tuple[list[SubjectStay], dict[int, SubjectStay], int]:
-    rows = _read_csv_from_raw_or_tar(raw_dir, ("general_table.csv", "general_table.csv.gz"))
+    rows = _read_csv_from_raw_or_tar(
+        raw_dir, ("general_table.csv", "general_table.csv.gz")
+    )
     if not rows:
         raise FileNotFoundError(
             f"`general_table.csv` (or `reference_data.tar.gz`) not found under {raw_dir}. "
@@ -484,7 +732,11 @@ def load_general_table(
             continue
 
         ehr_dir = tier2_root / sid / MODALITY
-        if not overwrite and (ehr_dir / "visits.npz").is_file() and (ehr_dir / "static.npz").is_file():
+        if (
+            not overwrite
+            and (ehr_dir / "visits.npz").is_file()
+            and (ehr_dir / "static.npz").is_file()
+        ):
             skipped += 1
             continue
 
@@ -503,7 +755,11 @@ def load_general_table(
                 pass
 
         sex_raw = norm.get("sex", "").upper()
-        sex_norm = "M" if sex_raw in ("M", "MALE", "1") else ("F" if sex_raw in ("F", "FEMALE", "2") else "U")
+        sex_norm = (
+            "M"
+            if sex_raw in ("M", "MALE", "1")
+            else ("F" if sex_raw in ("F", "FEMALE", "2") else "U")
+        )
 
         ds_raw = norm.get("discharge_status", "").lower()
         if ds_raw in ("dead", "deceased", "expired", "1"):
@@ -553,7 +809,9 @@ def _iter_table_rows(
     pq_files = [
         p
         for p in sorted(raw_dir.rglob("*.parquet"))
-        if p.is_file() and table_tag in p.as_posix().lower() and "merged" not in p.as_posix().lower()
+        if p.is_file()
+        and table_tag in p.as_posix().lower()
+        and "merged" not in p.as_posix().lower()
     ]
     if pq_files:
         for pq_p in pq_files:
@@ -579,7 +837,9 @@ def _iter_table_rows(
     tar_files = [
         p
         for p in sorted(raw_dir.rglob("*.tar*"))
-        if p.is_file() and table_tag in p.name.lower() and "merged" not in p.name.lower()
+        if p.is_file()
+        and table_tag in p.name.lower()
+        and "merged" not in p.name.lower()
     ]
     for tar_p in tar_files:
         with tarfile.open(tar_p, mode="r:*") as tf:
@@ -591,7 +851,9 @@ def _iter_table_rows(
                     fh_raw = tf.extractfile(member)
                     if fh_raw is None:
                         continue
-                    with tempfile.NamedTemporaryFile(suffix=".parquet", delete=True) as tmp_pq:
+                    with tempfile.NamedTemporaryFile(
+                        suffix=".parquet", delete=True
+                    ) as tmp_pq:
                         shutil.copyfileobj(fh_raw, tmp_pq)
                         tmp_pq.flush()
                         yield from _stream_parquet_file(Path(tmp_pq.name), wanted_cols)
@@ -600,14 +862,24 @@ def _iter_table_rows(
                     if fh_raw is None:
                         continue
                     if low_m.endswith(".gz"):
-                        with gzip.open(fh_raw, mode="rt", encoding="utf-8", errors="replace", newline="") as gz_txt:
+                        with gzip.open(
+                            fh_raw,
+                            mode="rt",
+                            encoding="utf-8",
+                            errors="replace",
+                            newline="",
+                        ) as gz_txt:
                             yield from csv.DictReader(gz_txt)
                     else:
-                        txt_wrap = io.TextIOWrapper(fh_raw, encoding="utf-8", errors="replace", newline="")
+                        txt_wrap = io.TextIOWrapper(
+                            fh_raw, encoding="utf-8", errors="replace", newline=""
+                        )
                         yield from csv.DictReader(txt_wrap)
 
 
-def _stream_parquet_file(pq_path: Path, wanted_cols: tuple[str, ...]) -> Iterator[dict[str, Any]]:
+def _stream_parquet_file(
+    pq_path: Path, wanted_cols: tuple[str, ...]
+) -> Iterator[dict[str, Any]]:
     try:
         import pyarrow.parquet as pq  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -621,7 +893,10 @@ def _stream_parquet_file(pq_path: Path, wanted_cols: tuple[str, ...]) -> Iterato
     avail = {name.lower(): name for name in pf.schema.names}
     read_cols = [avail[c] for c in wanted_cols if c in avail]
     for batch in pf.iter_batches(batch_size=131_072, columns=read_cols):
-        cols_py = {k.lower(): batch.column(i).to_pylist() for i, k in enumerate(batch.schema.names)}
+        cols_py = {
+            k.lower(): batch.column(i).to_pylist()
+            for i, k in enumerate(batch.schema.names)
+        }
         n_rows = batch.num_rows
         keys = tuple(cols_py.keys())
         arrays = tuple(cols_py[k] for k in keys)
@@ -641,11 +916,17 @@ def stream_observations(
     scanned = 0
     t0 = time.monotonic()
 
-    for row in _iter_table_rows(raw_dir, "observation_tables", ("patientid", "datetime", "variableid", "value", "status")):
+    for row in _iter_table_rows(
+        raw_dir,
+        "observation_tables",
+        ("patientid", "datetime", "variableid", "value", "status"),
+    ):
         scanned += 1
         if log_every_rows > 0 and scanned % log_every_rows == 0:
             rate = scanned / max(1e-3, time.monotonic() - t0)
-            print(f"  [OBS] scanned={scanned:,} | accepted={accepted:,} | {rate:,.0f} rows/s | RSS={current_rss_mb():.0f} MB")
+            print(
+                f"  [OBS] scanned={scanned:,} | accepted={accepted:,} | {rate:,.0f} rows/s | RSS={current_rss_mb():.0f} MB"
+            )
 
         raw_pid = row.get("patientid")
         if raw_pid is None:
@@ -715,11 +996,17 @@ def stream_pharma(
     scanned = 0
     t0 = time.monotonic()
 
-    for row in _iter_table_rows(raw_dir, "pharma_records", ("patientid", "givenat", "enteredentryat", "pharmaid", "givendose")):
+    for row in _iter_table_rows(
+        raw_dir,
+        "pharma_records",
+        ("patientid", "givenat", "enteredentryat", "pharmaid", "givendose"),
+    ):
         scanned += 1
         if log_every_rows > 0 and scanned % log_every_rows == 0:
             rate = scanned / max(1e-3, time.monotonic() - t0)
-            print(f"  [PHARMA] scanned={scanned:,} | accepted={accepted:,} | {rate:,.0f} rows/s | RSS={current_rss_mb():.0f} MB")
+            print(
+                f"  [PHARMA] scanned={scanned:,} | accepted={accepted:,} | {rate:,.0f} rows/s | RSS={current_rss_mb():.0f} MB"
+            )
 
         raw_pid = row.get("patientid")
         if raw_pid is None:
@@ -789,7 +1076,9 @@ def _write_tier2_timeline(
     if "t0_source" in params or has_varkw:
         kwargs["t0_source"] = "hirid_icu_admissiontime"
     if "date_shift_note" in params or has_varkw:
-        kwargs["date_shift_note"] = "HiRID de-identified 22nd-century shifted timestamps; intra-stay intervals exact."
+        kwargs["date_shift_note"] = (
+            "HiRID de-identified 22nd-century shifted timestamps; intra-stay intervals exact."
+        )
     try:
         upsert_subject_timeline(**kwargs)  # type: ignore[arg-type]
     except Exception:
@@ -815,7 +1104,10 @@ def _write_tier2_timeline(
     mods = set(data.get("modalities_present") or data.get("modalities") or [])
     mods.add(MODALITY)
     data["modalities_present"] = sorted(mods)
-    data["static_covariates"] = {**(data.get("static_covariates") or {}), **static_covariates}
+    data["static_covariates"] = {
+        **(data.get("static_covariates") or {}),
+        **static_covariates,
+    }
     data["censoring"] = {**(data.get("censoring") or {}), **censoring}
     tmp = subj_dir / ".tmp_subject_timeline.json"
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -840,18 +1132,26 @@ def commit_buckets_to_tier2(
             b_path.unlink(missing_ok=True)
             continue
 
-        ensure_free_space(tier2_root, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb)
+        ensure_free_space(
+            tier2_root, extra_bytes=64 * (1024**2), min_free_gb=min_free_gb
+        )
         recs = np.fromfile(b_path, dtype=BIN_SPILL_DTYPE)
         b_path.unlink(missing_ok=True)
         if recs.size == 0:
             continue
 
-        order = np.lexsort((recs["feat_idx"], recs["stay_id"], recs["bin_idx"], recs["sid_idx"]))
+        order = np.lexsort(
+            (recs["feat_idx"], recs["stay_id"], recs["bin_idx"], recs["sid_idx"])
+        )
         recs = recs[order]
         del order
 
-        uniq_sids, starts, counts = np.unique(recs["sid_idx"], return_index=True, return_counts=True)
-        for s_idx_val, st_i, cnt_i in zip(uniq_sids.tolist(), starts.tolist(), counts.tolist()):
+        uniq_sids, starts, counts = np.unique(
+            recs["sid_idx"], return_index=True, return_counts=True
+        )
+        for s_idx_val, st_i, cnt_i in zip(
+            uniq_sids.tolist(), starts.tolist(), counts.tolist()
+        ):
             stay = stays_list[int(s_idx_val)]
             sub = recs[st_i : st_i + cnt_i]
 
@@ -900,20 +1200,32 @@ def commit_buckets_to_tier2(
             values = np.full((n_bins, NUM_DYN_TOTAL), np.nan, dtype=np.float32)
             cont_obs = obs_mask[:, :NUM_DYN_CONTINUOUS]
             values[:, :NUM_DYN_CONTINUOUS][cont_obs] = (
-                sum_mat[:, :NUM_DYN_CONTINUOUS][cont_obs] / cnt_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
+                sum_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
+                / cnt_mat[:, :NUM_DYN_CONTINUOUS][cont_obs]
             ).astype(np.float32)
             bin_obs = obs_mask[:, NUM_DYN_CONTINUOUS:]
-            values[:, NUM_DYN_CONTINUOUS:][bin_obs] = sum_mat[:, NUM_DYN_CONTINUOUS:][bin_obs].astype(np.float32)
+            values[:, NUM_DYN_CONTINUOUS:][bin_obs] = sum_mat[:, NUM_DYN_CONTINUOUS:][
+                bin_obs
+            ].astype(np.float32)
 
-            min_offsets = np.array([bp[0] * bin_minutes for bp in bin_pairs], dtype=np.float64)
+            min_offsets = np.array(
+                [bp[0] * bin_minutes for bp in bin_pairs], dtype=np.float64
+            )
             days_from_t0 = (min_offsets / 1440.0).astype(np.float32)
             stay_ids_arr = np.array([bp[1] for bp in bin_pairs], dtype=np.int64)
             acq_dates_iso = np.array(
-                [(stay.t0_dt + timedelta(minutes=float(m))).strftime("%Y-%m-%dT%H:%M:%S") for m in min_offsets],
+                [
+                    (stay.t0_dt + timedelta(minutes=float(m))).strftime(
+                        "%Y-%m-%dT%H:%M:%S"
+                    )
+                    for m in min_offsets
+                ],
                 dtype="<U19",
             )
 
-            ehr_dir = get_subject_dir(DATASET_NAME, "2_preprocessed", stay.sid, MODALITY)
+            ehr_dir = get_subject_dir(
+                DATASET_NAME, "2_preprocessed", stay.sid, MODALITY
+            )
             with atomic_subject_dir(ehr_dir) as staging_dir:
                 np.savez_compressed(
                     staging_dir / "static.npz",
@@ -930,7 +1242,9 @@ def commit_buckets_to_tier2(
                     acq_dates_iso=acq_dates_iso,
                 )
 
-            censor_days = round(max(float(days_from_t0[-1]), stay.last_obs_min / 1440.0), 4)
+            censor_days = round(
+                max(float(days_from_t0[-1]), stay.last_obs_min / 1440.0), 4
+            )
             censoring: dict[str, object] = {
                 "discharge_status": stay.discharge_status,
                 "censor_days_from_t0": censor_days,
@@ -976,12 +1290,34 @@ def build_parser() -> argparse.ArgumentParser:
         description="HiRID v1.1.1 Step 2 (1_raw Parquet/CSV -> 2_preprocessed/<sid>/ehr_tab/{static.npz,visits.npz})."
     )
     p.add_argument("--source", type=Path, default=get_tier_dir(DATASET_NAME, "1_raw"))
-    p.add_argument("--subjects", nargs="+", default=None, help="Optional subset of HiRID `patientid`s.")
-    p.add_argument("--max-subjects", type=int, default=0, help="Max admissions to process (0 = ALL).")
-    p.add_argument("--bin-hours", type=float, default=1.0, help="Aggregation window in hours (default: 1.0).")
-    p.add_argument("--num-buckets", type=int, default=64, help="Binary hash-spill buckets (default: 64).")
+    p.add_argument(
+        "--subjects",
+        nargs="+",
+        default=None,
+        help="Optional subset of HiRID `patientid`s.",
+    )
+    p.add_argument(
+        "--max-subjects",
+        type=int,
+        default=0,
+        help="Max admissions to process (0 = ALL).",
+    )
+    p.add_argument(
+        "--bin-hours",
+        type=float,
+        default=1.0,
+        help="Aggregation window in hours (default: 1.0).",
+    )
+    p.add_argument(
+        "--num-buckets",
+        type=int,
+        default=64,
+        help="Binary hash-spill buckets (default: 64).",
+    )
     p.add_argument("--log-every-rows", type=int, default=5_000_000)
-    p.add_argument("--skip-pharma", action="store_true", help="Skip streaming `pharma_records`.")
+    p.add_argument(
+        "--skip-pharma", action="store_true", help="Skip streaming `pharma_records`."
+    )
     p.add_argument("--min-free-gb", type=float, default=20.0)
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -992,9 +1328,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     raw_dir = args.source.expanduser().resolve()
     if not raw_dir.is_dir():
-        sys.exit(f"Error: HiRID raw directory not found: {raw_dir}. Run `datasets/hirid/1_download.py` first.")
+        sys.exit(
+            f"Error: HiRID raw directory not found: {raw_dir}. Run `datasets/hirid/1_download.py` first."
+        )
 
-    allowed = {normalize_subject_id(s, DATASET_NAME) for s in args.subjects} if args.subjects else None
+    allowed = (
+        {normalize_subject_id(s, DATASET_NAME) for s in args.subjects}
+        if args.subjects
+        else None
+    )
     limit = resolve_subject_limit(args.max_subjects)
 
     stays_list, by_pid, skipped = load_general_table(
@@ -1020,18 +1362,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     tier2_root.mkdir(parents=True, exist_ok=True)
-    ensure_free_space(tier2_root, extra_bytes=128 * (1024**2), min_free_gb=args.min_free_gb)
+    ensure_free_space(
+        tier2_root, extra_bytes=128 * (1024**2), min_free_gb=args.min_free_gb
+    )
 
     bin_minutes = float(args.bin_hours) * 60.0
-    spiller = WindowedEhrSpiller(tier2_root / ".tmp_hirid_spill", num_buckets=args.num_buckets)
+    spiller = WindowedEhrSpiller(
+        tier2_root / ".tmp_hirid_spill", num_buckets=args.num_buckets
+    )
     try:
         print("[2_preprocess:hirid] Streaming `observation_tables` ...")
-        n_obs = stream_observations(raw_dir, by_pid, obs_map, spiller, bin_minutes, args.log_every_rows)
+        n_obs = stream_observations(
+            raw_dir, by_pid, obs_map, spiller, bin_minutes, args.log_every_rows
+        )
         print(f"  -> accepted {n_obs:,} physiological & lab measurements.")
 
         if not args.skip_pharma:
             print("[2_preprocess:hirid] Streaming `pharma_records` ...")
-            n_ph = stream_pharma(raw_dir, by_pid, pharma_map, spiller, bin_minutes, args.log_every_rows)
+            n_ph = stream_pharma(
+                raw_dir, by_pid, pharma_map, spiller, bin_minutes, args.log_every_rows
+            )
             print(f"  -> accepted {n_ph:,} active medication administration events.")
 
         written_subj, written_bins = commit_buckets_to_tier2(

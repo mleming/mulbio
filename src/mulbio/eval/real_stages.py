@@ -76,8 +76,12 @@ def _probe_targets(
         mask = cohort.target_masks.get(name)
         if mask is None:
             mask = torch.ones(cohort.n, dtype=torch.bool)
-        tr_i = torch.tensor([int(i) for i in tr if bool(mask[int(i)])], dtype=torch.long)
-        te_i = torch.tensor([int(i) for i in te if bool(mask[int(i)])], dtype=torch.long)
+        tr_i = torch.tensor(
+            [int(i) for i in tr if bool(mask[int(i)])], dtype=torch.long
+        )
+        te_i = torch.tensor(
+            [int(i) for i in te if bool(mask[int(i)])], dtype=torch.long
+        )
         if tr_i.numel() < 8 or te_i.numel() < 8:
             scores[name] = {
                 "available": False,
@@ -121,7 +125,9 @@ def build_real_stage4(
         "probe_space": probe_space,
         "latent_spaces": sorted(z_all),
         "probes": per_space,
-        "survival": _survival_block(cohort, z_all.get(probe_space, next(iter(z_all.values())))),
+        "survival": _survival_block(
+            cohort, z_all.get(probe_space, next(iter(z_all.values())))
+        ),
         "availability": cohort.availability(),
         "provenance": cohort.provenance,
         "unavailable": cohort.unavailable,
@@ -154,7 +160,9 @@ def build_real_stage5(
 
     if "sex_male" in cohort.factors:
         results.append(
-            sex_probe(z, cohort.factors["sex_male"], cohort.factor_masks.get("sex_male")).to_dict()
+            sex_probe(
+                z, cohort.factors["sex_male"], cohort.factor_masks.get("sex_male")
+            ).to_dict()
         )
     else:
         skipped["sex_probe"] = cohort.unavailable.get(
@@ -219,8 +227,12 @@ def _survival_block(cohort: EvaluationCohort, z: torch.Tensor) -> dict[str, Any]
         return {"available": False, "reason": cohort.unavailable["survival"]}
 
     mask = cohort.survival_mask
-    tr = torch.tensor([int(i) for i in cohort.train_idx if bool(mask[int(i)])], dtype=torch.long)
-    te = torch.tensor([int(i) for i in cohort.test_idx if bool(mask[int(i)])], dtype=torch.long)
+    tr = torch.tensor(
+        [int(i) for i in cohort.train_idx if bool(mask[int(i)])], dtype=torch.long
+    )
+    te = torch.tensor(
+        [int(i) for i in cohort.test_idx if bool(mask[int(i)])], dtype=torch.long
+    )
     n_events_te = int(cohort.event_observed[te].sum()) if te.numel() else 0
     if tr.numel() < 8 or te.numel() < 8 or n_events_te < 2:
         return {
@@ -269,7 +281,11 @@ def _ehr_inputs(
                 vals = payload[key].float().view(-1)
                 break
         for key in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
-            if key in payload and hasattr(payload[key], "shape") and payload[key].ndim >= 1:
+            if (
+                key in payload
+                and hasattr(payload[key], "shape")
+                and payload[key].ndim >= 1
+            ):
                 times = payload[key].float().view(-1)
                 break
     elif hasattr(payload, "shape"):
@@ -280,7 +296,11 @@ def _ehr_inputs(
     n = min(seq_len, int(codes.numel()))
     codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
     vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n)
-    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
+    times = (
+        times[:n]
+        if (times is not None and times.numel() >= n)
+        else torch.linspace(0.0, 24.0, n)
+    )
     if n < seq_len:
         pad = seq_len - n
         codes = torch.cat([codes, torch.zeros(pad, dtype=torch.long)])
@@ -348,19 +368,41 @@ def build_real_stage1(
                         )
                     elif mod == "gen":
                         encode_gen_payload(enc, payload, gen_seq_len, device)
-                        positions = payload.get("positions", payload.get("common_positions"))
+                        positions = payload.get(
+                            "positions", payload.get("common_positions")
+                        )
                         dosages = payload.get("dosages", payload.get("common_dosages"))
-                        pos = positions.long().view(-1)[:gen_seq_len].unsqueeze(0).to(device)
-                        dos = dosages.float().view(-1)[:gen_seq_len].unsqueeze(0).to(device)
+                        pos = (
+                            positions.long()
+                            .view(-1)[:gen_seq_len]
+                            .unsqueeze(0)
+                            .to(device)
+                        )
+                        dos = (
+                            dosages.float()
+                            .view(-1)[:gen_seq_len]
+                            .unsqueeze(0)
+                            .to(device)
+                        )
                         out = enc.forward_jepa(pos, dos, mask_ratio=mask_ratio)
                     else:
                         codes, vals, times = _ehr_inputs(
-                            payload, int(spec.get("vocab_size", 512)), ehr_seq_len, device
+                            payload,
+                            int(spec.get("vocab_size", 512)),
+                            ehr_seq_len,
+                            device,
                         )
                         out = enc.forward_jepa(
                             codes, vals, times, forecast_horizon_ratio=mask_ratio
                         )
-            except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError):
+            except (
+                OSError,
+                KeyError,
+                TypeError,
+                ValueError,
+                RuntimeError,
+                AttributeError,
+            ):
                 continue
             losses.append(float(out.loss.detach().cpu()))
             preds.append(out.predicted_targets.detach().reshape(-1).cpu())
@@ -461,7 +503,8 @@ def build_real_stage2(
         rolled = space.rollout_trajectory(z_dev, horizon_months=horizon_months)
         drift = float((rolled - z_dev).pow(2).mean())
         identity = identity_at_zero(
-            lambda zz, months: space.rollout_trajectory(zz, horizon_months=months), z_dev
+            lambda zz, months: space.rollout_trajectory(zz, horizon_months=months),
+            z_dev,
         )
 
     metrics["rollout"] = {
@@ -492,7 +535,9 @@ def build_real_stage3(
     import torch
     import torch.nn.functional as F
 
-    metrics: dict[str, Any] = {"source": str(cohort.provenance.get("source", "tier3_real"))}
+    metrics: dict[str, Any] = {
+        "source": str(cohort.provenance.get("source", "tier3_real"))
+    }
     if decoder_ckpt is None:
         metrics["reconstruction"] = {
             "available": False,
@@ -508,8 +553,12 @@ def build_real_stage3(
 
     latent_dim = int(next(iter(cohort.latents.values())).shape[1])
     cvae = ImagingLatentCVAE(
-        spatial_dims=3, in_channels=1, base_grid=base_grid, jepa_dim=latent_dim,
-        nuisance_dim=16, base_ch=16,
+        spatial_dims=3,
+        in_channels=1,
+        base_grid=base_grid,
+        jepa_dim=latent_dim,
+        nuisance_dim=16,
+        base_ch=16,
     ).to(device)
     state = load_checkpoint_any(Path(decoder_ckpt))
     if isinstance(state, dict) and "state_dict" in state:
@@ -541,7 +590,8 @@ def build_real_stage3(
                 out = cvae.forward_elbo(vol, z)
                 recon = getattr(out, "reconstruction", None)
                 errors.append(
-                    float(F.mse_loss(recon, vol)) if recon is not None
+                    float(F.mse_loss(recon, vol))
+                    if recon is not None
                     else float(out.loss.detach().cpu())
                 )
                 used += 1

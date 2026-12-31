@@ -12,6 +12,7 @@ Contract:
   - Fixing `u` across `sample(z_t0, u=u)` and `sample(z_pred_future, u=u)`
     isolates predicted disease progression in pixel/feature space.
 """
+
 from __future__ import annotations
 
 import warnings
@@ -37,7 +38,9 @@ class CVAEOutput:
 class BaseLatentCVAE(nn.Module, ABC):
     """Abstract base class for frozen-JEPA-conditioned modality decoders."""
 
-    def __init__(self, jepa_dim: int = 256, nuisance_dim: int = 32, beta_kl: float = 0.05) -> None:
+    def __init__(
+        self, jepa_dim: int = 256, nuisance_dim: int = 32, beta_kl: float = 0.05
+    ) -> None:
         super().__init__()
         self.jepa_dim = jepa_dim
         self.nuisance_dim = nuisance_dim
@@ -66,7 +69,9 @@ class BaseLatentCVAE(nn.Module, ABC):
         return torch.randn((batch_size, self.nuisance_dim), device=device) * temperature
 
     @abstractmethod
-    def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:
+    def forward_elbo(
+        self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor
+    ) -> CVAEOutput:
         """Compute reconstruction + beta * KL loss with `z_jepa.detach()`."""
 
     @abstractmethod
@@ -122,7 +127,9 @@ class TabularLatentCVAE(BaseLatentCVAE):
         self.val_head = nn.Linear(hidden_dim, num_features)
         self.mask_logit_head = nn.Linear(hidden_dim, num_features)
 
-    def _unpack_input(self, x: torch.Tensor | dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _unpack_input(
+        self, x: torch.Tensor | dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if isinstance(x, dict):
             vals = x["values"].float()
             mask = x.get("obs_mask", torch.ones_like(vals)).float()
@@ -136,7 +143,9 @@ class TabularLatentCVAE(BaseLatentCVAE):
             vals = vals.mean(dim=1)
         return vals, torch.ones_like(vals)
 
-    def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:
+    def forward_elbo(
+        self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor
+    ) -> CVAEOutput:
         z_cond = z_jepa.detach()
         vals, obs_mask = self._unpack_input(x)
         masked_vals = vals * obs_mask
@@ -161,7 +170,10 @@ class TabularLatentCVAE(BaseLatentCVAE):
             loss=total,
             recon_loss=recon_loss,
             kl_loss=kl_loss,
-            reconstruction={"values": pred_vals, "obs_prob": torch.sigmoid(pred_mask_logits)},
+            reconstruction={
+                "values": pred_vals,
+                "obs_prob": torch.sigmoid(pred_mask_logits),
+            },
             mu=mu,
             logvar=logvar,
         )
@@ -174,7 +186,9 @@ class TabularLatentCVAE(BaseLatentCVAE):
         temperature: float = 1.0,
     ) -> dict[str, torch.Tensor]:
         z_cond = z_jepa.detach()
-        u_vec = self.sample_nuisance(z_cond.shape[0], z_cond.device, u=u, temperature=temperature)
+        u_vec = self.sample_nuisance(
+            z_cond.shape[0], z_cond.device, u=u, temperature=temperature
+        )
         h_d = self.decoder(torch.cat([z_cond, u_vec], dim=-1))
         vals = self.val_head(h_d)
         probs = torch.sigmoid(self.mask_logit_head(h_d))
@@ -226,7 +240,7 @@ class ImagingLatentCVAE(BaseLatentCVAE):
             Norm(8, base_ch * 4),
             nn.GELU(),
         )
-        spatial_cells = self.bottleneck_grid ** spatial_dims
+        spatial_cells = self.bottleneck_grid**spatial_dims
         flat_dim = (base_ch * 4) * spatial_cells
         self.enc_proj = nn.Linear(flat_dim + jepa_dim, 256)
         self.fc_mu = nn.Linear(256, nuisance_dim)
@@ -272,7 +286,7 @@ class ImagingLatentCVAE(BaseLatentCVAE):
             return vol
         if not self._warned_resize and all(n > self.base_grid for n in native):
             self._warned_resize = True
-            kept = (self.base_grid ** self.spatial_dims) / max(
+            kept = (self.base_grid**self.spatial_dims) / max(
                 1, int(torch.tensor(native).prod().item())
             )
             warnings.warn(
@@ -292,7 +306,9 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         shape = (b_sz, self.dec_ch) + (self.bottleneck_grid,) * self.spatial_dims
         return self.dec_conv(h.view(*shape))
 
-    def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:
+    def forward_elbo(
+        self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor
+    ) -> CVAEOutput:
         z_cond = z_jepa.detach()
         vol = x["volume"].float() if isinstance(x, dict) else x.float()
         orig_spatial = tuple(vol.shape[2:])
@@ -305,12 +321,16 @@ class ImagingLatentCVAE(BaseLatentCVAE):
 
         recon_grid = self._decode_grid(z_cond, u)
         # L1 + L2 perceptual sharpness balance
-        recon_loss = 0.5 * F.mse_loss(recon_grid, vol_grid) + 0.5 * F.l1_loss(recon_grid, vol_grid)
+        recon_loss = 0.5 * F.mse_loss(recon_grid, vol_grid) + 0.5 * F.l1_loss(
+            recon_grid, vol_grid
+        )
         kl_loss = self.kl_standard_normal(mu, logvar)
 
         if orig_spatial != tuple(recon_grid.shape[2:]):
             mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-            recon_out = F.interpolate(recon_grid, size=orig_spatial, mode=mode, align_corners=False)
+            recon_out = F.interpolate(
+                recon_grid, size=orig_spatial, mode=mode, align_corners=False
+            )
         else:
             recon_out = recon_grid
 
@@ -332,11 +352,15 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         out_spatial: tuple[int, ...] | None = None,
     ) -> torch.Tensor:
         z_cond = z_jepa.detach()
-        u_vec = self.sample_nuisance(z_cond.shape[0], z_cond.device, u=u, temperature=temperature)
+        u_vec = self.sample_nuisance(
+            z_cond.shape[0], z_cond.device, u=u, temperature=temperature
+        )
         recon = self._decode_grid(z_cond, u_vec)
         if out_spatial is not None and out_spatial != tuple(recon.shape[2:]):
             mode = "trilinear" if self.spatial_dims == 3 else "bilinear"
-            recon = F.interpolate(recon, size=out_spatial, mode=mode, align_corners=False)
+            recon = F.interpolate(
+                recon, size=out_spatial, mode=mode, align_corners=False
+            )
         return recon
 
 
@@ -386,8 +410,12 @@ class GenomicWindowLatentCVAE(BaseLatentCVAE):
         self.dosage_head = nn.Linear(hidden_dim, 1)
         self.ntv3_head = nn.Linear(hidden_dim, ntv3_dim)
 
-    def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:
-        assert isinstance(x, dict), "GenomicWindowLatentCVAE expects a window payload dict."
+    def forward_elbo(
+        self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor
+    ) -> CVAEOutput:
+        assert isinstance(
+            x, dict
+        ), "GenomicWindowLatentCVAE expects a window payload dict."
         z_cond = z_jepa.detach()
 
         # Primary haplotype token per 50 kb window (slot 0 of teacher view `[B, W, M]`)
@@ -398,31 +426,40 @@ class GenomicWindowLatentCVAE(BaseLatentCVAE):
 
         w_lim = min(self.num_windows, tok_mat.shape[1])
         primary_tok = tok_mat[:, :w_lim, 0].clamp(0, self.vocab_size - 1)  # [B, W]
-        win_dosage = dos_mat[:, :w_lim].sum(dim=-1, keepdim=True)          # [B, W, 1]
+        win_dosage = dos_mat[:, :w_lim].sum(dim=-1, keepdim=True)  # [B, W, 1]
         if isinstance(ntv3_mat, torch.Tensor):
-            raw_ntv3 = ntv3_mat[:, :w_lim].sum(dim=2)                      # [B, W, K]
+            raw_ntv3 = ntv3_mat[:, :w_lim].sum(dim=2)  # [B, W, K]
             if raw_ntv3.shape[-1] < self.ntv3_dim:
                 win_ntv3 = F.pad(raw_ntv3, (0, self.ntv3_dim - raw_ntv3.shape[-1]))
             else:
                 win_ntv3 = raw_ntv3[..., : self.ntv3_dim]
         else:
-            win_ntv3 = torch.zeros((z_cond.shape[0], w_lim, self.ntv3_dim), device=z_cond.device)
+            win_ntv3 = torch.zeros(
+                (z_cond.shape[0], w_lim, self.ntv3_dim), device=z_cond.device
+            )
 
         tok_e = self.tok_summary_emb(primary_tok)
-        win_summary = F.gelu(self.win_enc(torch.cat([tok_e, win_ntv3, win_dosage], dim=-1))).mean(dim=1)
+        win_summary = F.gelu(
+            self.win_enc(torch.cat([tok_e, win_ntv3, win_dosage], dim=-1))
+        ).mean(dim=1)
 
         h_q = self.posterior(torch.cat([win_summary, z_cond], dim=-1))
         mu, logvar = self.fc_mu(h_q), self.fc_logvar(h_q)
         u = self.reparameterize(mu, logvar)
 
         w_idx = torch.arange(w_lim, device=z_cond.device).unsqueeze(0)
-        h_win = self.dec_mlp(self.cond_proj(torch.cat([z_cond, u], dim=-1)).unsqueeze(1) + self.win_pos_emb(w_idx))
+        h_win = self.dec_mlp(
+            self.cond_proj(torch.cat([z_cond, u], dim=-1)).unsqueeze(1)
+            + self.win_pos_emb(w_idx)
+        )
 
-        logits = self.macro_logit_head(h_win)                  # [B, W, V]
-        pred_dos = F.softplus(self.dosage_head(h_win))         # [B, W, 1]
-        pred_ntv3 = self.ntv3_head(h_win)                      # [B, W, K]
+        logits = self.macro_logit_head(h_win)  # [B, W, V]
+        pred_dos = F.softplus(self.dosage_head(h_win))  # [B, W, 1]
+        pred_ntv3 = self.ntv3_head(h_win)  # [B, W, K]
 
-        ce_loss = F.cross_entropy(logits.reshape(-1, self.vocab_size), primary_tok.reshape(-1))
+        ce_loss = F.cross_entropy(
+            logits.reshape(-1, self.vocab_size), primary_tok.reshape(-1)
+        )
         dos_loss = F.smooth_l1_loss(pred_dos, win_dosage)
         ntv3_loss = F.mse_loss(pred_ntv3, win_ntv3)
         recon_loss = ce_loss + 0.5 * dos_loss + 0.5 * ntv3_loss
@@ -449,14 +486,19 @@ class GenomicWindowLatentCVAE(BaseLatentCVAE):
         temperature: float = 1.0,
     ) -> dict[str, torch.Tensor]:
         z_cond = z_jepa.detach()
-        u_vec = self.sample_nuisance(z_cond.shape[0], z_cond.device, u=u, temperature=temperature)
+        u_vec = self.sample_nuisance(
+            z_cond.shape[0], z_cond.device, u=u, temperature=temperature
+        )
         w_idx = torch.arange(self.num_windows, device=z_cond.device).unsqueeze(0)
-        h_win = self.dec_mlp(self.cond_proj(torch.cat([z_cond, u_vec], dim=-1)).unsqueeze(1) + self.win_pos_emb(w_idx))
+        h_win = self.dec_mlp(
+            self.cond_proj(torch.cat([z_cond, u_vec], dim=-1)).unsqueeze(1)
+            + self.win_pos_emb(w_idx)
+        )
         logits = self.macro_logit_head(h_win) / max(0.05, temperature)
         probs = torch.softmax(logits, dim=-1)
-        sampled_toks = torch.multinomial(probs.reshape(-1, self.vocab_size), num_samples=1).view(
-            z_cond.shape[0], self.num_windows
-        )
+        sampled_toks = torch.multinomial(
+            probs.reshape(-1, self.vocab_size), num_samples=1
+        ).view(z_cond.shape[0], self.num_windows)
         return {
             "primary_token_ids": sampled_toks,
             "window_dosage": F.softplus(self.dosage_head(h_win)).squeeze(-1),
@@ -497,15 +539,23 @@ class TextEmbeddingLatentCVAE(BaseLatentCVAE):
         self.chunk_pos = nn.Embedding(num_chunks, hidden_dim)
         self.cond_proj = nn.Linear(jepa_dim + nuisance_dim, hidden_dim)
         dec_layer = nn.TransformerEncoderLayer(
-            d_model=hidden_dim, nhead=4, dim_feedforward=hidden_dim * 2, batch_first=True, norm_first=True
+            d_model=hidden_dim,
+            nhead=4,
+            dim_feedforward=hidden_dim * 2,
+            batch_first=True,
+            norm_first=True,
         )
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.decoder_tf = nn.TransformerEncoder(dec_layer, num_layers=2, enable_nested_tensor=False)
+        self.decoder_tf = nn.TransformerEncoder(
+            dec_layer, num_layers=2, enable_nested_tensor=False
+        )
         self.out_proj = nn.Linear(hidden_dim, txt_embed_dim)
 
-    def forward_elbo(self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor) -> CVAEOutput:
+    def forward_elbo(
+        self, x: torch.Tensor | dict[str, torch.Tensor], z_jepa: torch.Tensor
+    ) -> CVAEOutput:
         z_cond = z_jepa.detach()
         emb = x["chunk_embeddings"].float() if isinstance(x, dict) else x.float()
         s_lim = min(self.num_chunks, emb.shape[1])
@@ -517,7 +567,9 @@ class TextEmbeddingLatentCVAE(BaseLatentCVAE):
         u = self.reparameterize(mu, logvar)
 
         s_idx = torch.arange(s_lim, device=z_cond.device).unsqueeze(0)
-        h_seq = self.cond_proj(torch.cat([z_cond, u], dim=-1)).unsqueeze(1) + self.chunk_pos(s_idx)
+        h_seq = self.cond_proj(torch.cat([z_cond, u], dim=-1)).unsqueeze(
+            1
+        ) + self.chunk_pos(s_idx)
         pred_emb = self.out_proj(self.decoder_tf(h_seq))
 
         cos_loss = 1.0 - F.cosine_similarity(pred_emb, emb, dim=-1).mean()
@@ -542,7 +594,11 @@ class TextEmbeddingLatentCVAE(BaseLatentCVAE):
         temperature: float = 1.0,
     ) -> torch.Tensor:
         z_cond = z_jepa.detach()
-        u_vec = self.sample_nuisance(z_cond.shape[0], z_cond.device, u=u, temperature=temperature)
+        u_vec = self.sample_nuisance(
+            z_cond.shape[0], z_cond.device, u=u, temperature=temperature
+        )
         s_idx = torch.arange(self.num_chunks, device=z_cond.device).unsqueeze(0)
-        h_seq = self.cond_proj(torch.cat([z_cond, u_vec], dim=-1)).unsqueeze(1) + self.chunk_pos(s_idx)
+        h_seq = self.cond_proj(torch.cat([z_cond, u_vec], dim=-1)).unsqueeze(
+            1
+        ) + self.chunk_pos(s_idx)
         return self.out_proj(self.decoder_tf(h_seq))

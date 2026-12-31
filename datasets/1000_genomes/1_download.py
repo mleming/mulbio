@@ -33,8 +33,13 @@ if str(DATASETS_DIR) not in sys.path:
 try:
     from _download_utils import cohort_raw_dir
 except ImportError:
+
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 S3_BUCKET = "1000genomes"
@@ -79,9 +84,7 @@ RELEASES: dict[str, ReleaseSpec] = {
                 "1000G_2504_high_coverage/1000G_2504_high_coverage.sequence.index",
                 "release/20130502/integrated_call_samples_v3.20130502.ALL.panel",
             ),
-            (
-                "release/20130502/integrated_call_samples_v3.20130502.ALL.panel",
-            ),
+            ("release/20130502/integrated_call_samples_v3.20130502.ALL.panel",),
         ),
     ),
     "nygc_30x_snv_indel": ReleaseSpec(
@@ -97,25 +100,17 @@ RELEASES: dict[str, ReleaseSpec] = {
                 "1000G_2504_high_coverage/20130606_g1k_3202_samples_ped_population.txt",
                 "data_collections/1000G_2504_high_coverage/20130606_g1k_3202_samples_ped_population.txt",
             ),
-            (
-                "release/20130502/integrated_call_samples_v3.20130502.ALL.panel",
-            ),
+            ("release/20130502/integrated_call_samples_v3.20130502.ALL.panel",),
         ),
     ),
     "phase3_grch37": ReleaseSpec(
         name="phase3_grch37",
         genome_build="GRCh37",
         description="1000 Genomes Phase 3 Integrated Phased Callset (2,504 unrelated samples, GRCh37)",
-        candidate_prefixes=(
-            "release/20130502/",
-        ),
+        candidate_prefixes=("release/20130502/",),
         metadata_keys=(
-            (
-                "release/20130502/integrated_call_samples_v3.20130502.ALL.panel",
-            ),
-            (
-                "release/20130502/integrated_call_samples.20130502.ALL.ped",
-            ),
+            ("release/20130502/integrated_call_samples_v3.20130502.ALL.panel",),
+            ("release/20130502/integrated_call_samples.20130502.ALL.ped",),
         ),
     ),
 }
@@ -132,7 +127,9 @@ class S3ObjectInfo:
         return self.key.rsplit("/", 1)[-1]
 
 
-def ensure_local_space(target_dir: Path, required_bytes: int, min_free_gb: float) -> None:
+def ensure_local_space(
+    target_dir: Path, required_bytes: int, min_free_gb: float
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_bytes = shutil.disk_usage(target_dir).free
     floor_bytes = int(min_free_gb * (1024**3))
@@ -197,7 +194,9 @@ def list_s3_prefix_https(prefix: str, timeout_sec: float = 30.0) -> list[S3Objec
         if continuation_token:
             params["continuation-token"] = continuation_token
         url = f"{S3_HTTPS_BASE}/?{urllib.parse.urlencode(params)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"})
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"}
+        )
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             xml_bytes = resp.read()
 
@@ -214,8 +213,12 @@ def list_s3_prefix_https(prefix: str, timeout_sec: float = 30.0) -> list[S3Objec
             key_txt = key_el.text.strip()
             if key_txt.endswith("/"):
                 continue
-            etag_txt = (etag_el.text or "").strip().strip('"') if etag_el is not None else ""
-            objects.append(S3ObjectInfo(key=key_txt, size=int(size_el.text.strip()), etag=etag_txt))
+            etag_txt = (
+                (etag_el.text or "").strip().strip('"') if etag_el is not None else ""
+            )
+            objects.append(
+                S3ObjectInfo(key=key_txt, size=int(size_el.text.strip()), etag=etag_txt)
+            )
 
         is_trunc = root.find(f"{ns}IsTruncated")
         if is_trunc is not None and (is_trunc.text or "").strip().lower() == "true":
@@ -245,7 +248,9 @@ def head_s3_key_https(key: str, timeout_sec: float = 20.0) -> S3ObjectInfo | Non
         return None
 
 
-_CHROM_TOKEN_RE = re.compile(r"(?:^|[._-])chr(?P<chrom>[0-9]{1,2}|X|Y|MT)(?:[._-]|$)", re.IGNORECASE)
+_CHROM_TOKEN_RE = re.compile(
+    r"(?:^|[._-])chr(?P<chrom>[0-9]{1,2}|X|Y|MT)(?:[._-]|$)", re.IGNORECASE
+)
 
 
 def _score_vcf_candidate(filename: str, release_name: str) -> tuple[int, int, str]:
@@ -268,7 +273,12 @@ def _score_vcf_candidate(filename: str, release_name: str) -> tuple[int, int, st
 
     release_match_bonus = 0
     if release_name == "phase3_grch37":
-        if low.startswith("all.chr") and ".genotypes.vcf.gz" in low and "svs" not in low and "cs" not in low:
+        if (
+            low.startswith("all.chr")
+            and ".genotypes.vcf.gz" in low
+            and "svs" not in low
+            and "cs" not in low
+        ):
             release_match_bonus = 100
     elif "phased" in low and "filtered" in low:
         release_match_bonus = 100
@@ -292,7 +302,8 @@ def select_chromosome_objects(
             continue
         low = fname.lower()
         if release_name == "phase3_grch37" and any(
-            skip in low for skip in ("wgs_svs", "chip.", "exome", "only", "sites.vcf.gz")
+            skip in low
+            for skip in ("wgs_svs", "chip.", "exome", "only", "sites.vcf.gz")
         ):
             continue
         if "sites.vcf.gz" in low or "unphased" in low:
@@ -311,7 +322,9 @@ def select_chromosome_objects(
         if not cands:
             missing_chroms.append(chrom)
             continue
-        best_vcf = max(cands, key=lambda o: _score_vcf_candidate(o.filename, release_name))
+        best_vcf = max(
+            cands, key=lambda o: _score_vcf_candidate(o.filename, release_name)
+        )
         selected.append(best_vcf)
         if include_tbi:
             for idx_ext in (".tbi", ".csi"):
@@ -340,13 +353,17 @@ def verify_bgzf_and_size(path: Path, expected_size: int) -> None:
         )
     if path.name.endswith((".vcf.gz", ".tbi")):
         if actual < 28:
-            raise RuntimeError(f"Compressed genomic file {path.name} is truncated ({actual} bytes).")
+            raise RuntimeError(
+                f"Compressed genomic file {path.name} is truncated ({actual} bytes)."
+            )
         with open(path, "rb") as fh:
             head = fh.read(2)
             fh.seek(-28, os.SEEK_END)
             tail = fh.read(28)
         if head != b"\x1f\x8b":
-            raise RuntimeError(f"{path.name} does not start with valid gzip magic bytes.")
+            raise RuntimeError(
+                f"{path.name} does not start with valid gzip magic bytes."
+            )
         if tail != BGZF_EOF_BLOCK:
             raise RuntimeError(
                 f"{path.name} is missing the standard 28-byte BGZF EOF marker (likely truncated transfer)."
@@ -377,7 +394,11 @@ def load_manifest_md5s(raw_dir: Path) -> dict[str, str]:
                 continue
             md5_tok = next((t.lower() for t in parts if hex32_re.match(t)), None)
             file_tok = next(
-                (Path(t.lstrip("*./")).name for t in parts if not hex32_re.match(t) and not t.isdigit()),
+                (
+                    Path(t.lstrip("*./")).name
+                    for t in parts
+                    if not hex32_re.match(t) and not t.isdigit()
+                ),
                 None,
             )
             if md5_tok and file_tok:
@@ -388,7 +409,9 @@ def load_manifest_md5s(raw_dir: Path) -> dict[str, str]:
 def resolve_backend(requested: str) -> str:
     if requested == "aws":
         if shutil.which("aws") is None:
-            raise SystemExit("`--backend aws` requested, but `aws` CLI was not found on PATH.")
+            raise SystemExit(
+                "`--backend aws` requested, but `aws` CLI was not found on PATH."
+            )
         return "aws"
     if requested == "https":
         return "https"
@@ -407,10 +430,14 @@ def download_s3_object(
     if dest_path.is_file() and not force:
         if obj.size == 0 or dest_path.stat().st_size == obj.size:
             verify_bgzf_and_size(dest_path, obj.size)
-            print(f"[1_download] SKIP {dest_path.name} ({obj.size / (1024**2):.1f} MB already verified)")
+            print(
+                f"[1_download] SKIP {dest_path.name} ({obj.size / (1024**2):.1f} MB already verified)"
+            )
             return False
 
-    ensure_local_space(dest_path.parent, required_bytes=obj.size, min_free_gb=min_free_gb)
+    ensure_local_space(
+        dest_path.parent, required_bytes=obj.size, min_free_gb=min_free_gb
+    )
     part_path = dest_path.parent / f".tmp_{dest_path.name}.part"
 
     if backend == "aws":
@@ -427,7 +454,9 @@ def download_s3_object(
         ]
         if not sys.stdout.isatty():
             cmd.append("--no-progress")
-        print(f"[1_download] aws s3 cp --no-sign-request {s3_uri} ({obj.size / (1024**2):.1f} MB)")
+        print(
+            f"[1_download] aws s3 cp --no-sign-request {s3_uri} ({obj.size / (1024**2):.1f} MB)"
+        )
         subprocess.run(cmd, check=True)
     else:
         quoted_key = urllib.parse.quote(obj.key, safe="/")
@@ -448,9 +477,16 @@ def download_s3_object(
             print(f"[1_download] wget {https_url} ({obj.size / (1024**2):.1f} MB)")
             subprocess.run(cmd, check=True)
         else:
-            print(f"[1_download] urllib GET {https_url} ({obj.size / (1024**2):.1f} MB)")
-            req = urllib.request.Request(https_url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(part_path, "wb") as out_fh:
+            print(
+                f"[1_download] urllib GET {https_url} ({obj.size / (1024**2):.1f} MB)"
+            )
+            req = urllib.request.Request(
+                https_url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"}
+            )
+            with (
+                urllib.request.urlopen(req, timeout=120) as resp,
+                open(part_path, "wb") as out_fh,
+            ):
                 shutil.copyfileobj(resp, out_fh, length=8 * 1024 * 1024)
 
     verify_bgzf_and_size(part_path, obj.size)
@@ -500,7 +536,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Download 1000 Genomes phased VCFs and sample metadata from s3://1000genomes into 1_raw."
     )
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/1000_genomes/1_raw directory.")
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override datasets/1000_genomes/1_raw directory.",
+    )
     parser.add_argument(
         "--release",
         choices=tuple(RELEASES.keys()),
@@ -519,12 +560,35 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="Transfer tool: `aws` (`aws s3 cp --no-sign-request`), `https` (`wget`/HTTPS), or `auto` (default).",
     )
-    parser.add_argument("--no-tbi", action="store_true", help="Skip `.tbi`/`.csi` tabix index files.")
-    parser.add_argument("--no-metadata", action="store_true", help="Skip sample population `.panel`/`.ped` files.")
-    parser.add_argument("--no-verify-md5", action="store_true", help="Skip post-download manifest MD5 verification.")
-    parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT, help="Disk reserve floor (GB).")
-    parser.add_argument("--dry-run", action="store_true", help="List resolved S3 keys and sizes without downloading.")
-    parser.add_argument("--force", action="store_true", help="Re-download files even if already present and verified.")
+    parser.add_argument(
+        "--no-tbi", action="store_true", help="Skip `.tbi`/`.csi` tabix index files."
+    )
+    parser.add_argument(
+        "--no-metadata",
+        action="store_true",
+        help="Skip sample population `.panel`/`.ped` files.",
+    )
+    parser.add_argument(
+        "--no-verify-md5",
+        action="store_true",
+        help="Skip post-download manifest MD5 verification.",
+    )
+    parser.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=MIN_LOCAL_FREE_GB_DEFAULT,
+        help="Disk reserve floor (GB).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List resolved S3 keys and sizes without downloading.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download files even if already present and verified.",
+    )
     args = parser.parse_args(argv)
 
     raw_dir = cohort_raw_dir(__file__, args.dest)
@@ -532,7 +596,9 @@ def main(argv: list[str] | None = None) -> int:
     requested_chroms = parse_requested_chroms(args.chroms)
     backend = resolve_backend(args.backend)
 
-    print(f"[1_download] Querying s3://{S3_BUCKET} ({S3_REGION}) for release={spec.name} ({spec.genome_build}) ...")
+    print(
+        f"[1_download] Querying s3://{S3_BUCKET} ({S3_REGION}) for release={spec.name} ({spec.genome_build}) ..."
+    )
     resolved_prefix, prefix_objects = resolve_release_objects(spec)
     selected_objs, missing_chroms = select_chromosome_objects(
         prefix_objects,
@@ -543,7 +609,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if missing_chroms:
         if missing_chroms == ["Y"] and spec.name.startswith("nygc_30x"):
-            print("[1_download] Note: NYGC 30x phased panels cover chr1..22 + chrX (chrY is omitted upstream).")
+            print(
+                "[1_download] Note: NYGC 30x phased panels cover chr1..22 + chrX (chrY is omitted upstream)."
+            )
         else:
             raise RuntimeError(
                 f"Could not find phased VCFs for chromosome(s) {missing_chroms} under s3://{S3_BUCKET}/{resolved_prefix}"
@@ -572,14 +640,24 @@ def main(argv: list[str] | None = None) -> int:
     bytes_remaining = sum(
         o.size
         for o in plan
-        if args.force or not (raw_dir / o.filename).is_file() or (raw_dir / o.filename).stat().st_size != o.size
+        if args.force
+        or not (raw_dir / o.filename).is_file()
+        or (raw_dir / o.filename).stat().st_size != o.size
     )
-    ensure_local_space(raw_dir, required_bytes=bytes_remaining, min_free_gb=args.min_free_gb)
+    ensure_local_space(
+        raw_dir, required_bytes=bytes_remaining, min_free_gb=args.min_free_gb
+    )
 
     downloaded_count = 0
     for item in plan:
         dest_file = raw_dir / item.filename
-        if download_s3_object(item, dest_file, backend=backend, min_free_gb=args.min_free_gb, force=args.force):
+        if download_s3_object(
+            item,
+            dest_file,
+            backend=backend,
+            min_free_gb=args.min_free_gb,
+            force=args.force,
+        ):
             downloaded_count += 1
 
     if not args.no_verify_md5:
@@ -598,7 +676,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 checked_md5 += 1
         if checked_md5:
-            print(f"[1_download] Verified {checked_md5} file(s) against upstream MD5 manifest.")
+            print(
+                f"[1_download] Verified {checked_md5} file(s) against upstream MD5 manifest."
+            )
 
     receipt = {
         "dataset": "1000_genomes",
@@ -611,7 +691,12 @@ def main(argv: list[str] | None = None) -> int:
         "requested_chroms": requested_chroms,
         "downloaded_at_utc": datetime.now(timezone.utc).isoformat(),
         "files": [
-            {"filename": o.filename, "s3_key": o.key, "size_bytes": o.size, "etag": o.etag}
+            {
+                "filename": o.filename,
+                "s3_key": o.key,
+                "size_bytes": o.size,
+                "etag": o.etag,
+            }
             for o in plan
         ],
     }

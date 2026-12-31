@@ -64,10 +64,14 @@ def _has_netrc_credentials(hostname: str) -> bool:
         auth = netrc.netrc(str(netrc_path)).authenticators(hostname)
         return auth is not None and bool(auth[0]) and bool(auth[2])
     except netrc.NetrcParseError as exc:
-        raise ValueError(f"Invalid ~/.netrc syntax ({exc}); quote passwords containing spaces.") from exc
+        raise ValueError(
+            f"Invalid ~/.netrc syntax ({exc}); quote passwords containing spaces."
+        ) from exc
 
 
-def verify_sha256sums(raw_dir: Path, checksum_file: str = "SHA256SUMS.txt") -> tuple[int, list[str]]:
+def verify_sha256sums(
+    raw_dir: Path, checksum_file: str = "SHA256SUMS.txt"
+) -> tuple[int, list[str]]:
     """Validate downloaded files against `SHA256SUMS.txt` when provided by the host."""
     manifest = raw_dir / checksum_file
     if not manifest.is_file():
@@ -131,13 +135,19 @@ def download_wget_mirror(
                 auth_label = "~/.netrc"
             else:
                 secrets = {**_load_env_file(secrets_env), **os.environ}
-                resolved_user = user or secrets.get("PHYSIONET_USER") or secrets.get("PHYSIONET_USERNAME")
+                resolved_user = (
+                    user
+                    or secrets.get("PHYSIONET_USER")
+                    or secrets.get("PHYSIONET_USERNAME")
+                )
                 resolved_pass = secrets.get("PHYSIONET_PASSWORD")
 
                 if not resolved_pass and sys.stdin.isatty():
                     if not resolved_user:
                         resolved_user = input(f"Username for {hostname}: ").strip()
-                    resolved_pass = getpass.getpass(f"Password for {resolved_user}@{hostname}: ")
+                    resolved_pass = getpass.getpass(
+                        f"Password for {resolved_user}@{hostname}: "
+                    )
 
                 if not resolved_user or not resolved_pass:
                     raise RuntimeError(
@@ -145,7 +155,11 @@ def download_wget_mirror(
                         f"set PHYSIONET_USER and PHYSIONET_PASSWORD in {secrets_env} (chmod 600)."
                     )
 
-                shm = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
+                shm = (
+                    Path("/dev/shm")
+                    if Path("/dev/shm").is_dir()
+                    else Path(tempfile.gettempdir())
+                )
                 fd, tmp_name = tempfile.mkstemp(prefix="mulbio_wgetrc_", dir=str(shm))
                 os.chmod(tmp_name, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as wf:
@@ -188,7 +202,9 @@ def download_wget_mirror(
                 "and signed Data Use Agreement for this dataset version."
             )
         if proc.returncode != 0:
-            raise RuntimeError(f"wget failed with exit code {proc.returncode} on {url}.")
+            raise RuntimeError(
+                f"wget failed with exit code {proc.returncode} on {url}."
+            )
 
     finally:
         if temp_wgetrc is not None and temp_wgetrc.exists():

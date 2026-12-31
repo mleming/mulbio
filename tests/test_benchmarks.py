@@ -3,6 +3,7 @@ Benchmarks are only worth shipping if they move when the thing they measure move
 Each test plants a known structure and asserts the benchmark reports it, and -
 more importantly - asserts it does NOT report it when the structure is absent.
 """
+
 from __future__ import annotations
 
 import torch
@@ -32,7 +33,9 @@ def test_sex_probe_separates_signal_from_noise() -> None:
     torch.manual_seed(0)
     sex = (torch.rand(N) > 0.5).float()
     assert sex_probe(_latent_encoding(sex), sex).value > 0.9
-    assert sex_probe(torch.randn(N, D), sex).value < 0.7, "noise must not pass the floor"
+    assert (
+        sex_probe(torch.randn(N, D), sex).value < 0.7
+    ), "noise must not pass the floor"
 
 
 def test_sex_probe_flags_a_failing_encoder() -> None:
@@ -85,7 +88,9 @@ def test_identity_at_zero_catches_zeroed_dynamics() -> None:
     working = identity_at_zero(lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z)
     zeroed = identity_at_zero(lambda zz, dt: zz, z)
 
-    assert working.value < 1e-6 and zeroed.value < 1e-6, "both pass the naive identity check"
+    assert (
+        working.value < 1e-6 and zeroed.value < 1e-6
+    ), "both pass the naive identity check"
     assert zeroed.detail["degenerate"] is True
     assert working.detail["degenerate"] is False
     assert "DEGENERATE" in zeroed.interpretation
@@ -99,7 +104,10 @@ def test_identity_at_zero_flags_a_violated_identity() -> None:
     """
     z = torch.randn(64, D)
     violated = identity_at_zero(
-        lambda zz, dt: torch.nn.functional.normalize(zz + 0.3 * torch.ones_like(zz), dim=-1), z
+        lambda zz, dt: torch.nn.functional.normalize(
+            zz + 0.3 * torch.ones_like(zz), dim=-1
+        ),
+        z,
     )
     assert violated.value > 0.1
     assert violated.detail["identity_violated"] is True
@@ -110,12 +118,16 @@ def test_identity_at_zero_flags_a_violated_identity() -> None:
 def test_identity_verdicts_are_mutually_exclusive() -> None:
     z = torch.randn(64, D)
     good = identity_at_zero(lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z)
-    assert good.detail["identity_violated"] is False and good.detail["degenerate"] is False
+    assert (
+        good.detail["identity_violated"] is False and good.detail["degenerate"] is False
+    )
 
 
 def test_additivity_separates_composable_from_non_composable_dynamics() -> None:
     z = torch.randn(64, D)
-    additive = multistep_additivity(lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z)
+    additive = multistep_additivity(
+        lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z
+    )
     nonadd = multistep_additivity(lambda zz, dt: zz + 0.3 * dt * torch.tanh(zz * dt), z)
     assert additive.value < 1e-4
     assert nonadd.value > additive.value
@@ -123,7 +135,12 @@ def test_additivity_separates_composable_from_non_composable_dynamics() -> None:
 
 def test_time_reversal_closes_for_invertible_dynamics() -> None:
     z = torch.randn(64, D)
-    assert time_reversal_consistency(lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z).value < 1e-4
+    assert (
+        time_reversal_consistency(
+            lambda zz, dt: zz + 0.05 * dt * torch.ones_like(zz), z
+        ).value
+        < 1e-4
+    )
 
 
 def test_persistence_skill_is_zero_for_a_no_op_rollout() -> None:
@@ -154,4 +171,6 @@ def test_result_skill_is_signed_so_positive_is_always_better() -> None:
     torch.manual_seed(0)
     age = torch.rand(N) * 60 + 20
     mae = brain_age_probe(_latent_encoding(age / 10.0), age)
-    assert mae.higher_is_better is False and mae.skill > 0, "lower MAE must give positive skill"
+    assert (
+        mae.higher_is_better is False and mae.skill > 0
+    ), "lower MAE must give positive skill"

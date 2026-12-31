@@ -26,6 +26,7 @@ so a survival run wired through that path sees a cohort where nobody died. The
 likelihood is still finite and training converges to a degenerate all-censored
 solution without raising. `build_survival_labels` refuses instead.
 """
+
 from __future__ import annotations
 
 import math
@@ -36,7 +37,16 @@ from typing import Any
 import torch
 
 # Clinically conventional horizons: acute ICU through one year.
-DEFAULT_HORIZON_DAYS: tuple[float, ...] = (1.0, 3.0, 7.0, 14.0, 30.0, 90.0, 180.0, 365.0)
+DEFAULT_HORIZON_DAYS: tuple[float, ...] = (
+    1.0,
+    3.0,
+    7.0,
+    14.0,
+    30.0,
+    90.0,
+    180.0,
+    365.0,
+)
 
 SCHEMA_MIMIC = "mimic_iv"
 SCHEMA_EICU = "eicu"
@@ -186,11 +196,17 @@ def build_survival_labels(
     an all-censored cohort trains quietly to a degenerate solution, and that is the
     exact failure the current default-to-censored path would produce.
     """
-    if not horizon_days or any(b <= a for a, b in zip(horizon_days, horizon_days[1:], strict=False)):
-        raise ValueError(f"horizon_days must be strictly increasing and non-empty, got {horizon_days!r}")
+    if not horizon_days or any(
+        b <= a for a, b in zip(horizon_days, horizon_days[1:], strict=False)
+    ):
+        raise ValueError(
+            f"horizon_days must be strictly increasing and non-empty, got {horizon_days!r}"
+        )
 
     n = len(censoring)
-    lasts: Sequence[float | None] = last_event_days if last_event_days is not None else [None] * n
+    lasts: Sequence[float | None] = (
+        last_event_days if last_event_days is not None else [None] * n
+    )
     if len(lasts) != n:
         raise ValueError(f"last_event_days has length {len(lasts)}, expected {n}")
 
@@ -202,7 +218,9 @@ def build_survival_labels(
 
     for cen, last in zip(censoring, lasts, strict=True):
         cen = cen or {}
-        event, t_days, schema, source = extract_event(cen, last, eicu_event_key=eicu_event_key)
+        event, t_days, schema, source = extract_event(
+            cen, last, eicu_event_key=eicu_event_key
+        )
         if t_days is None or t_days < 0.0:
             dropped += 1
             continue

@@ -1,4 +1,5 @@
 """Medical Imaging JEPA model over 3D neuroimaging (OASIS/ABIDE/ADNI) and 2D scans."""
+
 from __future__ import annotations
 
 import math
@@ -44,10 +45,14 @@ class _ViTPatchEncoder(nn.Module):
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.encoder = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=depth, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(embed_dim)
 
-    def forward(self, patches: torch.Tensor, patch_indices: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, patches: torch.Tensor, patch_indices: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Encode patch vectors `(batch, num_patches, patch_dim)` into `(batch, num_patches, embed_dim)`."""
         bsz, n, _ = patches.shape
         x = self.patch_proj(patches)
@@ -55,7 +60,9 @@ class _ViTPatchEncoder(nn.Module):
             pos = self.pos_embed[:, :n, :]
         else:
             pos_bank = self.pos_embed.expand(bsz, -1, -1)
-            pos = torch.gather(pos_bank, 1, patch_indices.unsqueeze(-1).expand(-1, -1, x.shape[-1]))
+            pos = torch.gather(
+                pos_bank, 1, patch_indices.unsqueeze(-1).expand(-1, -1, x.shape[-1])
+            )
         return self.norm(self.encoder(x + pos))
 
 
@@ -77,10 +84,15 @@ class ImagingJEPA(nn.Module):
         self.embed_dim = embed_dim
 
         self.context_encoder = _ViTPatchEncoder(
-            patch_dim=self.patch_dim, embed_dim=embed_dim, num_heads=num_heads, depth=depth
+            patch_dim=self.patch_dim,
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            depth=depth,
         )
         self.target_encoder = clone_as_ema_target(self.context_encoder)
-        self.predictor = LatentPredictor(embed_dim=embed_dim, predictor_dim=embed_dim // 2)
+        self.predictor = LatentPredictor(
+            embed_dim=embed_dim, predictor_dim=embed_dim // 2
+        )
         self.good_view_head = GoodViewHead(embed_dim=embed_dim)
 
     def _to_patches(self, volume_or_patches: torch.Tensor) -> torch.Tensor:
@@ -106,20 +118,32 @@ class ImagingJEPA(nn.Module):
 
         gen: torch.Generator | None = None
         if not self.training:
-            gen = torch.Generator(device="cpu").manual_seed(1337 + view_slot * 997 + bsz)
+            gen = torch.Generator(device="cpu").manual_seed(
+                1337 + view_slot * 997 + bsz
+            )
 
         def _rand_int(high: int, shape: tuple[int, ...]) -> torch.Tensor:
             if high <= 1:
                 return torch.zeros(shape, dtype=torch.long, device=device)
             if gen is not None:
-                return torch.randint(0, high, shape, generator=gen, dtype=torch.long).to(device)
+                return torch.randint(
+                    0, high, shape, generator=gen, dtype=torch.long
+                ).to(device)
             return torch.randint(0, high, shape, dtype=torch.long, device=device)
 
         if grid_g >= 2 and (grid_g**3) == num_patches:
             if gen is not None:
-                u = float(torch.empty((), dtype=torch.float32).uniform_(crop_scale[0], crop_scale[1], generator=gen).item())
+                u = float(
+                    torch.empty((), dtype=torch.float32)
+                    .uniform_(crop_scale[0], crop_scale[1], generator=gen)
+                    .item()
+                )
             else:
-                u = float(torch.empty((), device=device).uniform_(crop_scale[0], crop_scale[1]).item())
+                u = float(
+                    torch.empty((), device=device)
+                    .uniform_(crop_scale[0], crop_scale[1])
+                    .item()
+                )
             side = max(2, min(grid_g, int(round(grid_g * (u ** (1.0 / 3.0))))))
             cd = ch = cw = side
 
@@ -130,9 +154,13 @@ class ImagingJEPA(nn.Module):
             dd = d0 + torch.arange(cd, device=device).view(1, cd, 1, 1)
             hh = h0 + torch.arange(ch, device=device).view(1, 1, ch, 1)
             ww = w0 + torch.arange(cw, device=device).view(1, 1, 1, cw)
-            box_idx = (dd * (grid_g * grid_g) + hh * grid_g + ww).reshape(bsz, cd * ch * cw)
+            box_idx = (dd * (grid_g * grid_g) + hh * grid_g + ww).reshape(
+                bsz, cd * ch * cw
+            )
         else:
-            span_n = max(2, min(num_patches, int(math.ceil(num_patches * sum(crop_scale) * 0.5))))
+            span_n = max(
+                2, min(num_patches, int(math.ceil(num_patches * sum(crop_scale) * 0.5)))
+            )
             starts = _rand_int(num_patches - span_n + 1, (bsz, 1))
             box_idx = starts + torch.arange(span_n, device=device).unsqueeze(0)
 
@@ -218,7 +246,9 @@ class ImagingJEPA(nn.Module):
         pred_targets = self.predictor(ctx_tokens, ctx_idx, tgt_idx)
         pooled = ctx_tokens.mean(dim=1)
 
-        loss = F.smooth_l1_loss(pred_targets, gt_targets) + 0.05 * vicreg_variance_floor(pooled)
+        loss = F.smooth_l1_loss(
+            pred_targets, gt_targets
+        ) + 0.05 * vicreg_variance_floor(pooled)
         return JEPAForwardOutput(
             loss=loss,
             predicted_targets=pred_targets,

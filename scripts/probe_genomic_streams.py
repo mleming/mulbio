@@ -41,7 +41,11 @@ from mulbio.eval.genomic_streams import (  # noqa: E402
     fit_trunk,
     stochastic_views,
 )
-from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
+from mulbio.device import (
+    configure_backend,
+    describe_device,
+    resolve_device,
+)  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 
 STREAM_LABELS = {"ids": "token IDs", "ntv3": "NTv3 deltas", "dosage": "dosage"}
@@ -50,9 +54,15 @@ STREAM_LABELS = {"ids": "token IDs", "ntv3": "NTv3 deltas", "dosage": "dosage"}
 def _model(seed: int, ntv3_dim: int, vocab_size: int) -> GenomicJEPA:
     torch.manual_seed(seed)
     return GenomicJEPA(
-        embed_dim=64, block_size=16, num_heads=4, depth=2, predictor_depth=1,
-        vocab_size=vocab_size, ntv3_dim=ntv3_dim,
-        num_window_set_queries=2, num_global_set_tokens=2,
+        embed_dim=64,
+        block_size=16,
+        num_heads=4,
+        depth=2,
+        predictor_depth=1,
+        vocab_size=vocab_size,
+        ntv3_dim=ntv3_dim,
+        num_window_set_queries=2,
+        num_global_set_tokens=2,
     )
 
 
@@ -71,7 +81,9 @@ def run_attribution(args: argparse.Namespace) -> None:
             cohort = build_controlled_cohort(
                 args.subjects, signal=signal, seed=seed, ntv3_dim=args.ntv3_dim
             ).to(args.resolved_device)
-            model = _model(seed, args.ntv3_dim, args.vocab_size).to(args.resolved_device)
+            model = _model(seed, args.ntv3_dim, args.vocab_size).to(
+                args.resolved_device
+            )
             fit_trunk(model, cohort, steps=args.steps, seed=seed)
             result = attribution(model, cohort)
             full.append(result.r2_full)
@@ -85,19 +97,27 @@ def run_attribution(args: argparse.Namespace) -> None:
         # Displacement is reported in units of the latent's own spread, so it says
         # nothing once that spread has collapsed -- print it only when it means something.
         collapsed = mean(std) < 1e-6
-        print(f"\n  factor planted in {signal.upper():<8} recovered R^2 {mean(full):+.3f}"
-              f"   output std {mean(std):.5f}")
+        print(
+            f"\n  factor planted in {signal.upper():<8} recovered R^2 {mean(full):+.3f}"
+            f"   output std {mean(std):.5f}"
+        )
         print(f"    {'stream removed':<18}{'z displacement':>16}{'R^2 lost':>11}")
         for stream in STREAMS:
             shown = "--" if collapsed else f"{mean(disp[stream]):.3f}"
-            print(f"    {STREAM_LABELS[stream]:<18}{shown:>16}{mean(lost[stream]):>+11.3f}")
+            print(
+                f"    {STREAM_LABELS[stream]:<18}{shown:>16}{mean(lost[stream]):>+11.3f}"
+            )
         print(f"    {'IDs AND NTv3':<18}{'':>16}{mean(full) - mean(joint):>+11.3f}")
         if collapsed:
-            print("    NOTE: the latent has collapsed to a near-constant, so displacement is "
-                  "undefined and R^2 is not meaningful here.")
+            print(
+                "    NOTE: the latent has collapsed to a near-constant, so displacement is "
+                "undefined and R^2 is not meaningful here."
+            )
         elif mean(std) < 1e-3 and mean(full) > 0.5:
-            print("    NOTE: informative but near-constant -- fusion mixes in native scale "
-                  "and will ignore this trunk.")
+            print(
+                "    NOTE: informative but near-constant -- fusion mixes in native scale "
+                "and will ignore this trunk."
+            )
 
 
 def run_losses(args: argparse.Namespace) -> None:
@@ -112,8 +132,12 @@ def run_losses(args: argparse.Namespace) -> None:
         ).to(args.resolved_device)
         holdout = cohort.take(torch.arange(min(128, args.subjects)))
         generator = torch.Generator().manual_seed(99)
-        student = stochastic_views(holdout, p_split=0.25, p_ntv3=0.15, generator=generator)
-        teacher = stochastic_views(holdout, p_split=0.05, p_ntv3=0.0, generator=generator)
+        student = stochastic_views(
+            holdout, p_split=0.25, p_ntv3=0.15, generator=generator
+        )
+        teacher = stochastic_views(
+            holdout, p_split=0.05, p_ntv3=0.0, generator=generator
+        )
 
         model = _model(seed, args.ntv3_dim, args.vocab_size).to(args.resolved_device)
         fit_trunk(model, cohort, steps=args.steps, seed=seed)
@@ -125,15 +149,21 @@ def run_losses(args: argparse.Namespace) -> None:
     print(f"\n  {'masked':<22}{mean['masked']:.4f}")
     print(f"  {'decomp':<22}{mean['decomp']:.4f}")
     print(f"  {'good_view':<22}{mean['good_view']:.4f}")
-    print(f"\n  masked-term baselines   global mean {mean['null_global_mean']:.4f}"
-          f"   per-subject mean (oracle) {mean['null_subject_mean']:.4f}")
+    print(
+        f"\n  masked-term baselines   global mean {mean['null_global_mean']:.4f}"
+        f"   per-subject mean (oracle) {mean['null_subject_mean']:.4f}"
+    )
     gain = 1.0 - mean["masked"] / max(mean["null_global_mean"], 1e-12)
     print(f"  cross-locus prediction beats a global mean by {100.0 * gain:+.1f}%")
-    print(f"  teacher variance        across windows {mean['teacher_var_across_windows']:.5f}"
-          f"   across subjects {mean['teacher_var_across_subjects']:.5f}")
+    print(
+        f"  teacher variance        across windows {mean['teacher_var_across_windows']:.5f}"
+        f"   across subjects {mean['teacher_var_across_subjects']:.5f}"
+    )
     if gain < 0.10:
-        print("  NOTE: the masked term is barely beating a constant. Most of its loss "
-              "reduction is the teacher target shrinking, not prediction improving.")
+        print(
+            "  NOTE: the masked term is barely beating a constant. Most of its loss "
+            "reduction is the teacher target shrinking, not prediction improving."
+        )
 
 
 def main() -> int:
@@ -143,9 +173,12 @@ def main() -> int:
     parser.add_argument("--subjects", type=int, default=320)
     parser.add_argument("--ntv3-dim", type=int, default=16)
     parser.add_argument("--vocab-size", type=int, default=256)
-    parser.add_argument("--losses", action="store_true", help="also decompose the pretraining terms")
-    parser.add_argument("--device", default="auto",
-                        help="auto picks CUDA, then Apple MPS, then CPU.")
+    parser.add_argument(
+        "--losses", action="store_true", help="also decompose the pretraining terms"
+    )
+    parser.add_argument(
+        "--device", default="auto", help="auto picks CUDA, then Apple MPS, then CPU."
+    )
     args = parser.parse_args()
 
     args.resolved_device = resolve_device(args.device)

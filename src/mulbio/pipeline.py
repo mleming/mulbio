@@ -12,6 +12,7 @@ randomly initialised weights is noise in the shape of an MRI, and nothing about 
 says so. `WeightStatus` keeps that visible, the CLI refuses to run untrained by default,
 and when it is allowed every output carries the fact in its metadata.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -46,7 +47,9 @@ MODALITIES: tuple[Modality, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 
 #: `MODEL_REGISTRY` is keyed by a Literal, so a lookup with a runtime string is an
 #: overload error. This view keeps the registry authoritative while allowing str keys.
-REGISTRY_BY_NAME: dict[str, PretrainedSpec] = {str(k): v for k, v in MODEL_REGISTRY.items()}
+REGISTRY_BY_NAME: dict[str, PretrainedSpec] = {
+    str(k): v for k, v in MODEL_REGISTRY.items()
+}
 
 #: Decoder identifier per target modality. Registered in `hub.MODEL_REGISTRY`.
 DECODER_IDS: dict[str, str] = {
@@ -78,7 +81,9 @@ class WeightStatus:
     def summary(self) -> str:
         parts = [f"{len(self.loaded)} component(s) loaded"]
         if self.untrained:
-            parts.append(f"{len(self.untrained)} randomly initialised: {', '.join(sorted(self.untrained))}")
+            parts.append(
+                f"{len(self.untrained)} randomly initialised: {', '.join(sorted(self.untrained))}"
+            )
         return "; ".join(parts)
 
     def as_dict(self) -> dict[str, Any]:
@@ -120,7 +125,10 @@ def _resolve_weights(
     if model_id not in REGISTRY_BY_NAME:
         return None, f"{model_id} is not in MODEL_REGISTRY"
     try:
-        return download_weights(model_id=cast(ModelID, model_id), cache_dir=cache_dir), None
+        return (
+            download_weights(model_id=cast(ModelID, model_id), cache_dir=cache_dir),
+            None,
+        )
     except Exception as exc:  # noqa: BLE001 - surfaced to the caller verbatim
         return None, f"{type(exc).__name__}: {exc}"
 
@@ -130,7 +138,8 @@ def _count_layers(sd: dict[str, torch.Tensor], prefix: str) -> int | None:
     idx = {
         int(k[len(prefix) + 8 :].split(".", 1)[0])
         for k in sd
-        if k.startswith(prefix + ".layers.") and k[len(prefix) + 8 :].split(".", 1)[0].isdigit()
+        if k.startswith(prefix + ".layers.")
+        and k[len(prefix) + 8 :].split(".", 1)[0].isdigit()
     }
     return max(idx) + 1 if idx else None
 
@@ -225,12 +234,15 @@ def _build_module(
         dec_kw["nuisance_dim"] = int(inferred["nuisance_dim"])
     if spec.modality == "imaging_decoder":
         return ImagingLatentCVAE(
-            spatial_dims=3, in_channels=1,
-            base_grid=int(inferred.get("base_grid", im_grid)), **dec_kw,
+            spatial_dims=3,
+            in_channels=1,
+            base_grid=int(inferred.get("base_grid", im_grid)),
+            **dec_kw,
         )
     if spec.modality == "tabular_decoder":
         return TabularLatentCVAE(
-            num_features=int(inferred.get("num_features", n_features)), **dec_kw,
+            num_features=int(inferred.get("num_features", n_features)),
+            **dec_kw,
         )
     if spec.modality == "genomic_decoder":
         return GenomicWindowLatentCVAE(**dec_kw)
@@ -245,8 +257,12 @@ def _build_module(
     if spec.modality == "ehr":
         return EHRJEPA(**{"embed_dim": latent_dim, **inferred})
     if spec.modality == "latent_space":
-        base = dict(genomic_dim=latent_dim, imaging_dim=latent_dim,
-                    ehr_dim=latent_dim, shared_dim=latent_dim)
+        base = dict(
+            genomic_dim=latent_dim,
+            imaging_dim=latent_dim,
+            ehr_dim=latent_dim,
+            shared_dim=latent_dim,
+        )
         return SharedLatentSpace(**{**base, **inferred})
     return instantiate_architecture(model_id)  # type: ignore[arg-type]
 
@@ -275,7 +291,11 @@ def load_models(
     offline: bool = False,
 ) -> LoadedModels:
     """Build the requested components, loading pretrained weights where available."""
-    cfg = MulbioConfig(cache_dir=cache_dir or MulbioConfig().cache_dir, device=device, latent_dim=latent_dim)
+    cfg = MulbioConfig(
+        cache_dir=cache_dir or MulbioConfig().cache_dir,
+        device=device,
+        latent_dim=latent_dim,
+    )
     status = WeightStatus()
     dev = torch.device(device)
     out = LoadedModels(config=cfg, status=status, device=dev)
@@ -299,7 +319,9 @@ def load_models(
             try:
                 sd = _load_state_dict(path, device)
             except Exception as exc:  # noqa: BLE001
-                status.errors[slot] = f"{model_id}: unreadable checkpoint: {type(exc).__name__}: {exc}"
+                status.errors[slot] = (
+                    f"{model_id}: unreadable checkpoint: {type(exc).__name__}: {exc}"
+                )
         else:
             status.errors[slot] = f"{model_id}: {err}"
 
@@ -308,7 +330,11 @@ def load_models(
         # requested shape and report it rather than letting construction raise.
         try:
             module = _build_module(
-                model_id, latent_dim=latent_dim, im_grid=im_grid, n_features=n_features, state_dict=sd
+                model_id,
+                latent_dim=latent_dim,
+                im_grid=im_grid,
+                n_features=n_features,
+                state_dict=sd,
             )
         except Exception as exc:  # noqa: BLE001
             status.errors[slot] = (
@@ -317,7 +343,11 @@ def load_models(
             )
             sd = None
             module = _build_module(
-                model_id, latent_dim=latent_dim, im_grid=im_grid, n_features=n_features, state_dict=None
+                model_id,
+                latent_dim=latent_dim,
+                im_grid=im_grid,
+                n_features=n_features,
+                state_dict=None,
             )
         if sd is not None:
             missing, unexpected = module.load_state_dict(sd, strict=False)
@@ -349,6 +379,7 @@ def load_models(
 # Latent construction
 # ---------------------------------------------------------------------------
 
+
 def _age_to_months(age_years: float) -> float:
     return float(age_years) * 12.0
 
@@ -370,7 +401,9 @@ def sample_prior_latent(
 
 
 @torch.no_grad()
-def encode_modality(models: LoadedModels, modality: str, payload: dict[str, torch.Tensor]) -> torch.Tensor:
+def encode_modality(
+    models: LoadedModels, modality: str, payload: dict[str, torch.Tensor]
+) -> torch.Tensor:
     """Run one modality encoder over a prepared payload, returning `(1, latent_dim)`."""
     enc = models.encoders.get(modality)
     if enc is None:
@@ -381,12 +414,16 @@ def encode_modality(models: LoadedModels, modality: str, payload: dict[str, torc
     if modality == "gen":
         return enc.encode(payload["positions"].to(dev), payload["dosages"].to(dev))  # type: ignore[operator]
     return enc.encode(  # type: ignore[operator]
-        payload["code_ids"].to(dev), payload["values"].to(dev), payload["timestamps"].to(dev)
+        payload["code_ids"].to(dev),
+        payload["values"].to(dev),
+        payload["timestamps"].to(dev),
     )
 
 
 @torch.no_grad()
-def project_to_shared(models: LoadedModels, modality: str, z_mod: torch.Tensor) -> torch.Tensor:
+def project_to_shared(
+    models: LoadedModels, modality: str, z_mod: torch.Tensor
+) -> torch.Tensor:
     """Map a modality latent onto the shared manifold `Z`."""
     if models.shared is None:
         return F.normalize(z_mod, p=2, dim=-1)
@@ -413,7 +450,11 @@ def roll_to_age(
 
 @torch.no_grad()
 def decode_modality(
-    models: LoadedModels, modality: str, z: torch.Tensor, seed: int, temperature: float = 1.0
+    models: LoadedModels,
+    modality: str,
+    z: torch.Tensor,
+    seed: int,
+    temperature: float = 1.0,
 ) -> Any:
     """Decode a shared-space latent into the target modality."""
     dec = models.decoders.get(modality)
@@ -445,7 +486,9 @@ def build_runtime_pipeline(models: LoadedModels) -> MulbioPipeline:
 
     def _prior(t_out, gen, context: ConditioningBundle | None = None):  # type: ignore[no-untyped-def]
         seed = int(torch.randint(0, 2**31 - 1, (1,), generator=gen).item())
-        return sample_prior_latent(models.shared, models.config.latent_dim, seed, models.device)
+        return sample_prior_latent(
+            models.shared, models.config.latent_dim, seed, models.device
+        )
 
     def _tab(z, fields, context):  # type: ignore[no-untyped-def]
         out = decode_modality(models, "ehr_tab", z, seed=0)

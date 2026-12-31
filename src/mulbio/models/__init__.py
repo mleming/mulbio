@@ -1,4 +1,5 @@
 """Modality-specific JEPA encoders, shared latent space projector, and survival heads."""
+
 from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.heads import CensoredSurvivalHead, PhenotypeProbeHead

@@ -35,7 +35,11 @@ except ImportError:
     DEFAULT_SECRETS_ENV = Path.home() / ".config" / "mulbio" / "secrets.env"
 
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
@@ -58,7 +62,9 @@ def _load_private_env(path: Path) -> dict[str, str]:
         return {}
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode & 0o077:
-        raise PermissionError(f"Credential file {path} has mode {oct(mode)}; run: chmod 600 {path}")
+        raise PermissionError(
+            f"Credential file {path} has mode {oct(mode)}; run: chmod 600 {path}"
+        )
     parsed: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -81,7 +87,9 @@ def resolve_nitrc_credentials(
     if netrc_path.is_file():
         mode = stat.S_IMODE(netrc_path.stat().st_mode)
         if mode & 0o077:
-            raise PermissionError(f"~/.netrc has insecure permissions {oct(mode)}; run: chmod 600 ~/.netrc")
+            raise PermissionError(
+                f"~/.netrc has insecure permissions {oct(mode)}; run: chmod 600 ~/.netrc"
+            )
         nrc = netrc.netrc(str(netrc_path))
         for cand in (hostname, hostname.removeprefix("www.")):
             auth = nrc.authenticators(cand)
@@ -141,7 +149,9 @@ def discover_oasis3_sessions(jsession: str, limit: int) -> list[str]:
         check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
-        raise RuntimeError(f"Unable to list OASIS-3 experiments from {XNAT_HOST} (exit {res.returncode}).")
+        raise RuntimeError(
+            f"Unable to list OASIS-3 experiments from {XNAT_HOST} (exit {res.returncode})."
+        )
     labels = sorted(
         {
             (row.get("label") or row.get("ID") or "").strip()
@@ -151,7 +161,9 @@ def discover_oasis3_sessions(jsession: str, limit: int) -> list[str]:
         }
     )
     if not labels:
-        raise RuntimeError("XNAT returned 0 OASIS-3 MR sessions; verify OASIS-3 project access on NITRC-IR.")
+        raise RuntimeError(
+            "XNAT returned 0 OASIS-3 MR sessions; verify OASIS-3 project access on NITRC-IR."
+        )
     return labels[:limit]
 
 
@@ -167,7 +179,11 @@ def download_oasis3_sessions(
         ensure_local_space(raw_dir, min_free_gb)
         subj_id = exp_id.split("_")[0]
         out_dir = raw_dir / "oasis3" / subj_id / exp_id
-        if not force and out_dir.is_dir() and (any(out_dir.rglob("*.nii*")) or any(out_dir.rglob("*.dcm"))):
+        if (
+            not force
+            and out_dir.is_dir()
+            and (any(out_dir.rglob("*.nii*")) or any(out_dir.rglob("*.dcm")))
+        ):
             print(f"[1_download] SKIP {exp_id} (already extracted in {out_dir})")
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -178,21 +194,45 @@ def download_oasis3_sessions(
         )
         print(f"[1_download] OASIS-3 {exp_id} (scans={scan_type}) -> {out_dir}")
         res = subprocess.run(
-            ["curl", "-sS", "-f", "-L", "--retry", "5", "--config", "-", "-o", str(zip_part), url],
+            [
+                "curl",
+                "-sS",
+                "-f",
+                "-L",
+                "--retry",
+                "5",
+                "--config",
+                "-",
+                "-o",
+                str(zip_part),
+                url,
+            ],
             input=f'cookie = "JSESSIONID={jsession}"\n',
             check=False,
         )
-        if res.returncode != 0 or not zip_part.is_file() or not zipfile.is_zipfile(zip_part):
+        if (
+            res.returncode != 0
+            or not zip_part.is_file()
+            or not zipfile.is_zipfile(zip_part)
+        ):
             zip_part.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to download valid ZIP for {exp_id} (curl exit {res.returncode}).")
+            raise RuntimeError(
+                f"Failed to download valid ZIP for {exp_id} (curl exit {res.returncode})."
+            )
         with zipfile.ZipFile(zip_part, "r") as zf:
             zf.extractall(out_dir)
         zip_part.unlink(missing_ok=True)
 
 
-def _download_open_tarball(raw_dir: Path, tar_name: str, marker_subdir: str, min_free_gb: float, force: bool) -> None:
+def _download_open_tarball(
+    raw_dir: Path, tar_name: str, marker_subdir: str, min_free_gb: float, force: bool
+) -> None:
     marker_path = raw_dir / marker_subdir
-    if not force and marker_path.is_dir() and (any(marker_path.rglob("*.img")) or any(marker_path.rglob("*.nii*"))):
+    if (
+        not force
+        and marker_path.is_dir()
+        and (any(marker_path.rglob("*.img")) or any(marker_path.rglob("*.nii*")))
+    ):
         print(f"[1_download] SKIP {tar_name} ({marker_path} already populated)")
         return
     ensure_local_space(raw_dir, min_free_gb)
@@ -212,10 +252,21 @@ def _download_open_tarball(raw_dir: Path, tar_name: str, marker_subdir: str, min
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download OASIS MRI data into datasets/oasis/1_raw.")
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/oasis/1_raw directory.")
-    parser.add_argument("--oasis1-disc", type=int, nargs="+", choices=range(1, 13), default=None)
-    parser.add_argument("--oasis2-part", type=int, nargs="+", choices=[1, 2], default=None)
+    parser = argparse.ArgumentParser(
+        description="Download OASIS MRI data into datasets/oasis/1_raw."
+    )
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override datasets/oasis/1_raw directory.",
+    )
+    parser.add_argument(
+        "--oasis1-disc", type=int, nargs="+", choices=range(1, 13), default=None
+    )
+    parser.add_argument(
+        "--oasis2-part", type=int, nargs="+", choices=[1, 2], default=None
+    )
     parser.add_argument("--sessions", nargs="*", default=[])
     parser.add_argument("--sessions-file", type=Path, default=None)
     parser.add_argument("--oasis3-auto-limit", type=int, default=None)
@@ -230,13 +281,21 @@ def main() -> None:
     if args.oasis1_disc:
         for disc in args.oasis1_disc:
             _download_open_tarball(
-                raw_dir, f"oasis_cross-sectional_disc{disc}.tar.gz", f"disc{disc}", args.min_free_gb, args.force
+                raw_dir,
+                f"oasis_cross-sectional_disc{disc}.tar.gz",
+                f"disc{disc}",
+                args.min_free_gb,
+                args.force,
             )
         ran_any = True
     if args.oasis2_part:
         for part in args.oasis2_part:
             _download_open_tarball(
-                raw_dir, f"OAS2_RAW_PART{part}.tar.gz", f"OAS2_RAW_PART{part}", args.min_free_gb, args.force
+                raw_dir,
+                f"OAS2_RAW_PART{part}.tar.gz",
+                f"OAS2_RAW_PART{part}",
+                args.min_free_gb,
+                args.force,
             )
         ran_any = True
 
@@ -251,9 +310,16 @@ def main() -> None:
         user, pw = resolve_nitrc_credentials(XNAT_HOST, cli_user=args.user)
         jsession = open_xnat_jsession(user, pw)
         if args.oasis3_auto_limit:
-            sessions.extend(discover_oasis3_sessions(jsession, limit=args.oasis3_auto_limit))
+            sessions.extend(
+                discover_oasis3_sessions(jsession, limit=args.oasis3_auto_limit)
+            )
         download_oasis3_sessions(
-            raw_dir, list(dict.fromkeys(sessions)), args.scan_type, jsession, args.min_free_gb, args.force
+            raw_dir,
+            list(dict.fromkeys(sessions)),
+            args.scan_type,
+            jsession,
+            args.min_free_gb,
+            args.force,
         )
         ran_any = True
 

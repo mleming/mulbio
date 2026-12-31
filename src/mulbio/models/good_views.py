@@ -1,4 +1,5 @@
 """Projector and queue-stabilized second-order anti-collapse head for good-view JEPAs."""
+
 from __future__ import annotations
 
 import torch
@@ -98,9 +99,13 @@ class GoodViewHead(nn.Module):
             self._queue[: end - self.queue_size].copy_(rows[first:])
 
         self._queue_ptr.fill_(end % self.queue_size)
-        self._queue_filled.fill_(min(self.queue_size, int(self._queue_filled.item()) + n))
+        self._queue_filled.fill_(
+            min(self.queue_size, int(self._queue_filled.item()) + n)
+        )
 
-    def forward(self, z1: torch.Tensor, z2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(
+        self, z1: torch.Tensor, z2: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute `(total_loss, p1, p2)` in fp32 for numerical stability under AMP."""
         p1 = self.projector(z1).float()
         p2 = self.projector(z2).float()

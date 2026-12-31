@@ -55,8 +55,11 @@ def test_an_unknown_top_level_key_is_rejected() -> None:
 
 
 def test_underscore_keys_are_kept_as_notes() -> None:
-    cfg = {**GOOD, "_comment": "why this exists",
-           "data": {**GOOD["data"], "_note": "pooled on purpose"}}
+    cfg = {
+        **GOOD,
+        "_comment": "why this exists",
+        "data": {**GOOD["data"], "_note": "pooled on purpose"},
+    }
     validate_trainer_config(cfg)
 
 

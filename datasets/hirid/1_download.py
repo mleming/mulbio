@@ -73,7 +73,9 @@ ESTIMATED_GB: dict[str, float] = {
 }
 
 
-def ensure_local_space(target_dir: Path, required_gb: float, min_free_gb: float) -> None:
+def ensure_local_space(
+    target_dir: Path, required_gb: float, min_free_gb: float
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb - required_gb < min_free_gb:
@@ -93,7 +95,9 @@ def _prepare_wget_auth_env(
         return child_env, None, "~/.netrc"
 
     secrets = {**_load_env_file(secrets_env), **os.environ}
-    resolved_user = user or secrets.get("PHYSIONET_USER") or secrets.get("PHYSIONET_USERNAME")
+    resolved_user = (
+        user or secrets.get("PHYSIONET_USER") or secrets.get("PHYSIONET_USERNAME")
+    )
     resolved_pass = secrets.get("PHYSIONET_PASSWORD")
 
     if not resolved_pass and sys.stdin.isatty():
@@ -118,7 +122,9 @@ def _prepare_wget_auth_env(
     return child_env, temp_wgetrc, "ephemeral-wgetrc"
 
 
-def verify_selected_sha256sums(raw_dir: Path, selected_rel_paths: tuple[str, ...]) -> int:
+def verify_selected_sha256sums(
+    raw_dir: Path, selected_rel_paths: tuple[str, ...]
+) -> int:
     manifest = raw_dir / "SHA256SUMS.txt"
     if not manifest.is_file():
         return 0
@@ -165,7 +171,9 @@ def _safe_unpack_tarball(tar_path: Path, target_dir: Path) -> int:
         for member in tf.getmembers():
             dest = (resolved_root / member.name).resolve()
             if dest != resolved_root and resolved_root not in dest.parents:
-                raise RuntimeError(f"Refusing unsafe tar member path {member.name!r} in {tar_path}")
+                raise RuntimeError(
+                    f"Refusing unsafe tar member path {member.name!r} in {tar_path}"
+                )
             safe_members.append(member)
         try:
             tf.extractall(path=resolved_root, members=safe_members, filter="data")
@@ -200,14 +208,18 @@ def download_selective_hirid(
         if verify_checksums:
             n_ok = verify_selected_sha256sums(raw_dir, rel_files)
             if n_ok:
-                print(f"[1_download:hirid] Verified {n_ok} archive(s) against SHA256SUMS.txt.")
+                print(
+                    f"[1_download:hirid] Verified {n_ok} archive(s) against SHA256SUMS.txt."
+                )
         return
 
     if shutil.which("wget") is None:
         raise RuntimeError("`wget` was not found on PATH.")
 
     hostname = parsed.hostname or "physionet.org"
-    child_env, temp_wgetrc, auth_label = _prepare_wget_auth_env(hostname, user, secrets_env)
+    child_env, temp_wgetrc, auth_label = _prepare_wget_auth_env(
+        hostname, user, secrets_env
+    )
     try:
         for rel in rel_files:
             url = f"{base}/{rel}"
@@ -227,14 +239,18 @@ def download_selective_hirid(
             print(f"[1_download:hirid] {url} -> {dst_f} (auth={auth_label})")
             proc = subprocess.run(cmd, env=child_env, check=False)
             if proc.returncode == 6:
-                raise RuntimeError(f"wget authentication failed (exit 6) for {hostname}.")
+                raise RuntimeError(
+                    f"wget authentication failed (exit 6) for {hostname}."
+                )
             if proc.returncode == 8:
                 raise RuntimeError(
                     f"wget HTTP error (exit 8) on {url}. Confirm your PhysioNet credentialing "
                     "and approved HiRID v1.1.1 data-owner access request."
                 )
             if proc.returncode != 0:
-                raise RuntimeError(f"wget failed with exit code {proc.returncode} on {url}.")
+                raise RuntimeError(
+                    f"wget failed with exit code {proc.returncode} on {url}."
+                )
     finally:
         if temp_wgetrc is not None and temp_wgetrc.exists():
             temp_wgetrc.unlink()
@@ -242,25 +258,55 @@ def download_selective_hirid(
     if verify_checksums:
         n_ok = verify_selected_sha256sums(raw_dir, rel_files)
         if n_ok:
-            print(f"[1_download:hirid] Verified {n_ok} archive(s) against SHA256SUMS.txt.")
+            print(
+                f"[1_download:hirid] Verified {n_ok} archive(s) against SHA256SUMS.txt."
+            )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Download HiRID v1.1.1 into datasets/hirid/1_raw.")
-    p.add_argument("--dest", type=Path, default=None, help="Override datasets/hirid/1_raw.")
-    p.add_argument("--base-url", type=str, default=HIRID_BASE_URL, help="Override PhysioNet HiRID v1.1.1 URL.")
-    p.add_argument("--user", type=str, default=None, help="PhysioNet username if ~/.netrc is not configured.")
+    p = argparse.ArgumentParser(
+        description="Download HiRID v1.1.1 into datasets/hirid/1_raw."
+    )
+    p.add_argument(
+        "--dest", type=Path, default=None, help="Override datasets/hirid/1_raw."
+    )
+    p.add_argument(
+        "--base-url",
+        type=str,
+        default=HIRID_BASE_URL,
+        help="Override PhysioNet HiRID v1.1.1 URL.",
+    )
+    p.add_argument(
+        "--user",
+        type=str,
+        default=None,
+        help="PhysioNet username if ~/.netrc is not configured.",
+    )
     p.add_argument(
         "--format",
         choices=["parquet", "csv", "both"],
         default="parquet",
         help="Raw table archive format to fetch under raw_stage/ (default: parquet, ~7 GB).",
     )
-    p.add_argument("--full-mirror", action="store_true", help="Mirror the full PhysioNet folder (~35+ GB).")
-    p.add_argument("--unpack", action="store_true", help="Extract downloaded `.tar.gz` archives in place.")
+    p.add_argument(
+        "--full-mirror",
+        action="store_true",
+        help="Mirror the full PhysioNet folder (~35+ GB).",
+    )
+    p.add_argument(
+        "--unpack",
+        action="store_true",
+        help="Extract downloaded `.tar.gz` archives in place.",
+    )
     p.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
-    p.add_argument("--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification.")
-    p.add_argument("--dry-run", action="store_true", help="Print planned files without downloading.")
+    p.add_argument(
+        "--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification."
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned files without downloading.",
+    )
     return p
 
 
@@ -270,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.full_mirror:
         if args.dry_run:
-            print(f"[DRY-RUN:hirid] Full recursive PhysioNet mirror: {args.base_url} -> {raw_dir}")
+            print(
+                f"[DRY-RUN:hirid] Full recursive PhysioNet mirror: {args.base_url} -> {raw_dir}"
+            )
             return 0
         ensure_local_space(raw_dir, required_gb=35.0, min_free_gb=args.min_free_gb)
         download_wget_mirror(
@@ -286,7 +334,9 @@ def main(argv: list[str] | None = None) -> int:
     est_gb = ESTIMATED_GB[args.format] * (2.0 if args.unpack else 1.0)
     if args.dry_run:
         base = args.base_url.rstrip("/")
-        print(f"[DRY-RUN:hirid] Selective {args.format} pull (~{est_gb:.1f} GB) -> {raw_dir}")
+        print(
+            f"[DRY-RUN:hirid] Selective {args.format} pull (~{est_gb:.1f} GB) -> {raw_dir}"
+        )
         for rel in rel_files:
             print(f"  - {base}/{rel}")
         return 0

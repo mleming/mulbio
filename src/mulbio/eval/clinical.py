@@ -14,6 +14,7 @@ is train and what is test. Probes are ridge-regularized closed-form least square
 point is to measure what is linearly decodable from a frozen representation, not to fit a
 second model on top of it.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -109,8 +110,12 @@ def linear_probe(
     ye = y_test.flatten().double()
 
     mu, sd = zt.mean(0, keepdim=True), zt.std(0, keepdim=True).clamp_min(1e-6)
-    zt_n = torch.cat([(zt - mu) / sd, torch.ones(zt.shape[0], 1, dtype=torch.double)], dim=1)
-    ze_n = torch.cat([(ze - mu) / sd, torch.ones(ze.shape[0], 1, dtype=torch.double)], dim=1)
+    zt_n = torch.cat(
+        [(zt - mu) / sd, torch.ones(zt.shape[0], 1, dtype=torch.double)], dim=1
+    )
+    ze_n = torch.cat(
+        [(ze - mu) / sd, torch.ones(ze.shape[0], 1, dtype=torch.double)], dim=1
+    )
 
     d = zt_n.shape[1]
     reg = ridge * torch.eye(d, dtype=torch.double)
@@ -150,13 +155,20 @@ def crossmodal_probe_matrix(
             if var not in targets_test:
                 continue
             out[mod][var] = linear_probe(
-                latents_train[mod], targets_train[var],
-                latents_test[mod], targets_test[var], ridge=ridge,
+                latents_train[mod],
+                targets_train[var],
+                latents_test[mod],
+                targets_test[var],
+                ridge=ridge,
             )
     return out
 
 
-def psnr(reference: torch.Tensor, reconstruction: torch.Tensor, data_range: float | None = None) -> float:
+def psnr(
+    reference: torch.Tensor,
+    reconstruction: torch.Tensor,
+    data_range: float | None = None,
+) -> float:
     """Peak signal-to-noise ratio in dB over a whole volume or batch."""
     ref = reference.double()
     rec = reconstruction.double()
@@ -193,7 +205,9 @@ def ssim(
         win -= 1
     win = max(win, 3)
     pad = win // 2
-    pool = lambda t: F.avg_pool3d(t, kernel_size=win, stride=1, padding=pad, count_include_pad=False)  # noqa: E731
+    pool = lambda t: F.avg_pool3d(
+        t, kernel_size=win, stride=1, padding=pad, count_include_pad=False
+    )  # noqa: E731
 
     mu_x, mu_y = pool(ref), pool(rec)
     sxx = pool(ref * ref) - mu_x * mu_x
@@ -296,4 +310,6 @@ def expected_calibration_error(
     if not counts:
         return float("nan")
     total = float(sum(counts))
-    return sum(abs(a - b) * c for a, b, c in zip(mp, orate, counts, strict=True)) / total
+    return (
+        sum(abs(a - b) * c for a, b, c in zip(mp, orate, counts, strict=True)) / total
+    )

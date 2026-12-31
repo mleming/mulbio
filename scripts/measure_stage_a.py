@@ -67,9 +67,13 @@ def phantom_cohort(n: int, grid: int, seed: int = 0) -> torch.Tensor:
             cycles = FOV_MM / mm
             ph = 6.283 * rnd()
             amp = 0.10 + 0.08 * rnd()
-            vol = vol + amp * torch.sin(cycles * torch.pi * xx + ph) * torch.cos(
-                cycles * torch.pi * yy + ph
-            ) * cortex
+            vol = (
+                vol
+                + amp
+                * torch.sin(cycles * torch.pi * xx + ph)
+                * torch.cos(cycles * torch.pi * yy + ph)
+                * cortex
+            )
         vols.append(vol)
     return torch.stack(vols).unsqueeze(1)
 
@@ -97,8 +101,10 @@ def measurable_scales(grid: int) -> tuple[list[float], list[float]]:
     be the same silent-resolution-loss mistake one level up.
     """
     nyquist_mm = 2.0 * FOV_MM / grid
-    return ([mm for mm in SCALES_MM if mm >= nyquist_mm],
-            [mm for mm in SCALES_MM if mm < nyquist_mm])
+    return (
+        [mm for mm in SCALES_MM if mm >= nyquist_mm],
+        [mm for mm in SCALES_MM if mm < nyquist_mm],
+    )
 
 
 def _sharpness_step(sharp: SpatialSharpnessLoss):
@@ -117,8 +123,15 @@ def _sharpness_step(sharp: SpatialSharpnessLoss):
     return step
 
 
-def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
-        base_ch: int = 32, sharpness: bool = False) -> list[ReconstructionReport]:
+def run(
+    grid: int,
+    n_train: int,
+    n_test: int,
+    steps: int,
+    seed: int,
+    base_ch: int = 32,
+    sharpness: bool = False,
+) -> list[ReconstructionReport]:
     train = phantom_cohort(n_train, grid, seed=seed)
     test = phantom_cohort(n_test, grid, seed=seed + 7919)
     jepa_dim, nuisance_dim = 256, 32
@@ -131,13 +144,23 @@ def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
     reports.append(
         evaluate_reconstruction(
             build=lambda: ImagingLatentCVAE(
-                spatial_dims=3, base_grid=grid, jepa_dim=jepa_dim,
-                nuisance_dim=nuisance_dim, base_ch=base_ch,
+                spatial_dims=3,
+                base_grid=grid,
+                jepa_dim=jepa_dim,
+                nuisance_dim=nuisance_dim,
+                base_ch=base_ch,
             ),
             step=lambda m, v: m.forward_elbo(v, z_train).loss,
-            reconstruct=lambda m, v: m.forward_elbo(v, z_test).reconstruction.view_as(v),
-            train_vols=train, test_vols=test, label="vector bottleneck (ImagingLatentCVAE)",
-            steps=steps, feature_scales_mm=scales, fov_mm=FOV_MM, seed=seed,
+            reconstruct=lambda m, v: m.forward_elbo(v, z_test).reconstruction.view_as(
+                v
+            ),
+            train_vols=train,
+            test_vols=test,
+            label="vector bottleneck (ImagingLatentCVAE)",
+            steps=steps,
+            feature_scales_mm=scales,
+            fov_mm=FOV_MM,
+            seed=seed,
             compression=grid**3 / cvae_latent,
         )
     )
@@ -147,8 +170,13 @@ def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
             build=lambda: ImagingSpatialAutoencoder(spatial_dims=3, base_ch=base_ch),
             step=lambda m, v: m(v).loss,
             reconstruct=lambda m, v: m(v).reconstruction,
-            train_vols=train, test_vols=test, label="spatial latent, pixel MSE + KL",
-            steps=steps, feature_scales_mm=scales, fov_mm=FOV_MM, seed=seed,
+            train_vols=train,
+            test_vols=test,
+            label="spatial latent, pixel MSE + KL",
+            steps=steps,
+            feature_scales_mm=scales,
+            fov_mm=FOV_MM,
+            seed=seed,
             compression=ae.compression_ratio((grid,) * 3),
         )
     )
@@ -159,12 +187,18 @@ def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
         sharp = SpatialSharpnessLoss()
         reports.append(
             evaluate_reconstruction(
-                build=lambda: ImagingSpatialAutoencoder(spatial_dims=3, base_ch=base_ch),
+                build=lambda: ImagingSpatialAutoencoder(
+                    spatial_dims=3, base_ch=base_ch
+                ),
                 step=_sharpness_step(sharp),
                 reconstruct=lambda m, v: m(v).reconstruction,
-                train_vols=train, test_vols=test,
+                train_vols=train,
+                test_vols=test,
                 label="spatial latent + sharpness losses",
-                steps=steps, feature_scales_mm=scales, fov_mm=FOV_MM, seed=seed,
+                steps=steps,
+                feature_scales_mm=scales,
+                fov_mm=FOV_MM,
+                seed=seed,
                 compression=ae.compression_ratio((grid,) * 3),
             )
         )
@@ -172,30 +206,48 @@ def run(grid: int, n_train: int, n_test: int, steps: int, seed: int,
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--grid", type=int, default=32)
     p.add_argument("--n-train", type=int, default=24)
     p.add_argument("--n-test", type=int, default=8)
     p.add_argument("--steps", type=int, default=400)
-    p.add_argument("--sharpness", action="store_true",
-                   help="Also train a row under SpatialSharpnessLoss (2.5D perceptual, "
-                        "3D edge, multi-scale band) instead of a bare pixel MSE.")
-    p.add_argument("--base-ch", type=int, default=32,
-                   help="Channel width. Lower it to fit a CPU; raise it on a GPU.")
+    p.add_argument(
+        "--sharpness",
+        action="store_true",
+        help="Also train a row under SpatialSharpnessLoss (2.5D perceptual, "
+        "3D edge, multi-scale band) instead of a bare pixel MSE.",
+    )
+    p.add_argument(
+        "--base-ch",
+        type=int,
+        default=32,
+        help="Channel width. Lower it to fit a CPU; raise it on a GPU.",
+    )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--min-psnr", type=float, default=35.0)
     p.add_argument("--min-retention", type=float, default=0.90)
     p.add_argument("--gate-mm", type=float, default=6.0)
     args = p.parse_args()
 
-    reports = run(args.grid, args.n_train, args.n_test, args.steps, args.seed,
-                  args.base_ch, sharpness=args.sharpness)
+    reports = run(
+        args.grid,
+        args.n_train,
+        args.n_test,
+        args.steps,
+        args.seed,
+        args.base_ch,
+        sharpness=args.sharpness,
+    )
     scales, unmeasurable = measurable_scales(args.grid)
     head = f"{'architecture':<44}{'compress':>10}{'PSNR':>9}" + "".join(
         f"{str(int(mm)) + 'mm':>8}" for mm in scales
     )
-    print(f"\n  held-out reconstruction: {args.n_train} train / {args.n_test} test "
-          f"subjects at {args.grid}^3, {args.steps} steps\n")
+    print(
+        f"\n  held-out reconstruction: {args.n_train} train / {args.n_test} test "
+        f"subjects at {args.grid}^3, {args.steps} steps\n"
+    )
     print("  " + head)
     print("  " + "-" * len(head))
     for r in reports:
@@ -204,35 +256,55 @@ def main() -> int:
         print("  " + row)
     print()
     if unmeasurable:
-        print(f"  NOTE: at {args.grid}^3 a voxel is {FOV_MM / args.grid:.1f} mm, so "
-              f"{', '.join(f'{m:.0f} mm' for m in unmeasurable)} is past Nyquist and is")
+        print(
+            f"  NOTE: at {args.grid}^3 a voxel is {FOV_MM / args.grid:.1f} mm, so "
+            f"{', '.join(f'{m:.0f} mm' for m in unmeasurable)} is past Nyquist and is"
+        )
         print("        not reported: a number there would describe aliasing, not")
-        print(f"        reconstruction. Use --grid {int(2 * FOV_MM / min(SCALES_MM))} "
-              "to measure every scale, which needs a GPU.")
+        print(
+            f"        reconstruction. Use --grid {int(2 * FOV_MM / min(SCALES_MM))} "
+            "to measure every scale, which needs a GPU."
+        )
         print()
     # The vector bottleneck is a FIXED number of numbers, so its compression ratio
     # falls with the grid. At a small grid it is barely a bottleneck at all and the
     # comparison does not test the premise, however clean the table looks.
-    cvae_here = args.grid ** 3 / (256 + 32)
+    cvae_here = args.grid**3 / (256 + 32)
     cvae_native = 128**3 / (256 + 32)
     if cvae_here < 0.1 * cvae_native:
-        print(f"  WARNING: at {args.grid}^3 the vector bottleneck compresses only "
-              f"{cvae_here:,.0f}:1, against {cvae_native:,.0f}:1 at the 128^3 the ETL")
-        print("        stores. Its 288 numbers are not under pressure at this scale, so")
-        print("        this run does NOT decide anything: it exercises the harness. The")
-        print("        capacity gap the spatial latent exists to close "
-              f"({cvae_native / 16:,.0f}x at 128^3) is")
-        print(f"        only {cvae_here / 16:,.0f}x here. Re-run with --grid 128 on a GPU to decide.")
+        print(
+            f"  WARNING: at {args.grid}^3 the vector bottleneck compresses only "
+            f"{cvae_here:,.0f}:1, against {cvae_native:,.0f}:1 at the 128^3 the ETL"
+        )
+        print(
+            "        stores. Its 288 numbers are not under pressure at this scale, so"
+        )
+        print(
+            "        this run does NOT decide anything: it exercises the harness. The"
+        )
+        print(
+            "        capacity gap the spatial latent exists to close "
+            f"({cvae_native / 16:,.0f}x at 128^3) is"
+        )
+        print(
+            f"        only {cvae_here / 16:,.0f}x here. Re-run with --grid 128 on a GPU to decide."
+        )
         print()
     # The sharpness terms exist to hold 3-6 mm cortical structure. If the grid cannot
     # resolve that, their row is measuring something else entirely and must not be read
     # as a verdict on them.
     if args.sharpness and min(SCALES_MM) < 2.0 * FOV_MM / args.grid:
         finest = min(scales) if scales else float("nan")
-        print(f"  WARNING: --sharpness was requested, but at {args.grid}^3 the finest "
-              f"measurable scale is {finest:.0f} mm.")
-        print("        Those terms target 3-6 mm cortical detail, which is past Nyquist")
-        print("        here, so this run cannot evaluate what they are for. The numbers")
+        print(
+            f"  WARNING: --sharpness was requested, but at {args.grid}^3 the finest "
+            f"measurable scale is {finest:.0f} mm."
+        )
+        print(
+            "        Those terms target 3-6 mm cortical detail, which is past Nyquist"
+        )
+        print(
+            "        here, so this run cannot evaluate what they are for. The numbers"
+        )
         print("        below say nothing about whether they help.")
         print()
     gate = f">= {args.min_psnr:.0f} dB and >= {args.min_retention:.0%} at {args.gate_mm:.0f} mm"
@@ -241,13 +313,17 @@ def main() -> int:
         ok = r.meets(args.min_psnr, args.min_retention, args.gate_mm)
         print(f"    {'PASS' if ok else 'FAIL'}  {r.label}")
     if args.gate_mm not in scales:
-        print(f"    (the {args.gate_mm:.0f} mm gate is not measurable at this grid; "
-              f"falling back to {max(scales):.0f} mm)")
+        print(
+            f"    (the {args.gate_mm:.0f} mm gate is not measurable at this grid; "
+            f"falling back to {max(scales):.0f} mm)"
+        )
         args.gate_mm = max(scales)
     spatial = reports[-1]
     print()
     if spatial.meets(args.min_psnr, args.min_retention, args.gate_mm):
-        print("  -> the best spatial-latent row clears the gate; stage B is worth building.")
+        print(
+            "  -> the best spatial-latent row clears the gate; stage B is worth building."
+        )
     elif args.sharpness:
         print("  -> the best spatial-latent row does NOT clear the gate, with the")
         print("     sharpness terms already applied. Either the grid is too coarse to")

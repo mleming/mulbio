@@ -12,6 +12,7 @@ are staged under `1_raw/` for recognised headers rather than demanding one exact
 filename. A cohort that stages no clinical CSV simply yields nothing, which the
 caller reports; it is never silently filled with zeros.
 """
+
 from __future__ import annotations
 
 import csv
@@ -22,12 +23,45 @@ from typing import Any
 
 # Ordered by preference: the first header present in a file wins.
 SUBJECT_COLUMNS: tuple[str, ...] = (
-    "PTID", "RID", "Subject", "SubjectID", "subject_id", "participant_id",
-    "OASISID", "OASIS_session_label", "MRI ID", "ID", "Session",
+    "PTID",
+    "RID",
+    "Subject",
+    "SubjectID",
+    "subject_id",
+    "participant_id",
+    "OASISID",
+    "OASIS_session_label",
+    "MRI ID",
+    "ID",
+    "Session",
 )
-AGE_COLUMNS: tuple[str, ...] = ("AGE", "Age", "age", "ageAtEntry", "age_at_visit", "AGE_BL")
-SEX_COLUMNS: tuple[str, ...] = ("PTGENDER", "M/F", "Sex", "SEX", "GENDER", "gender", "sex")
-DX_COLUMNS: tuple[str, ...] = ("DX", "DX_bl", "DIAGNOSIS", "Diagnosis", "dx", "cdr", "CDR", "CDRGLOB")
+AGE_COLUMNS: tuple[str, ...] = (
+    "AGE",
+    "Age",
+    "age",
+    "ageAtEntry",
+    "age_at_visit",
+    "AGE_BL",
+)
+SEX_COLUMNS: tuple[str, ...] = (
+    "PTGENDER",
+    "M/F",
+    "Sex",
+    "SEX",
+    "GENDER",
+    "gender",
+    "sex",
+)
+DX_COLUMNS: tuple[str, ...] = (
+    "DX",
+    "DX_bl",
+    "DIAGNOSIS",
+    "Diagnosis",
+    "dx",
+    "cdr",
+    "CDR",
+    "CDRGLOB",
+)
 APOE_COLUMNS: tuple[str, ...] = ("APOE4", "apoe4", "APOE_genotype")
 MMSE_COLUMNS: tuple[str, ...] = ("MMSE", "mmse", "MMSCORE")
 
@@ -141,7 +175,9 @@ def covariates_for_subject(
     demographics: Mapping[str, Mapping[str, Any]], subject_id: str
 ) -> dict[str, Any]:
     """`static_covariates` for one subject, keyed so `eval.covariates` recognises them."""
-    rec = demographics.get(subject_id) or demographics.get(normalize_subject_id(subject_id))
+    rec = demographics.get(subject_id) or demographics.get(
+        normalize_subject_id(subject_id)
+    )
     if not rec:
         return {}
     cov: dict[str, Any] = {}

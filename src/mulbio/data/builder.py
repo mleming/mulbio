@@ -5,6 +5,7 @@ Declarative JSON config adapter that builds stratified train/val/test
 PyTorch DataLoaders for `LongitudinalSubjectDataset` and `LongitudinalPairDataset`,
 and flattens experiment JSON configs for MLflow parameter logging.
 """
+
 from __future__ import annotations
 
 import json
@@ -26,7 +27,9 @@ from mulbio.data.splits import (
 from mulbio.device import default_pin_memory
 
 
-def load_experiment_config(config_or_path: str | Path | Mapping[str, Any]) -> dict[str, Any]:
+def load_experiment_config(
+    config_or_path: str | Path | Mapping[str, Any],
+) -> dict[str, Any]:
     """Load an experiment specification from a `.json` path or mapping."""
     if isinstance(config_or_path, (str, Path)):
         path = Path(config_or_path)
@@ -50,7 +53,9 @@ def build_dataloaders_from_config(
 
     raw_ratios = data_cfg.get("ratios", [0.8, 0.1, 0.1])
     if len(raw_ratios) != 3:
-        raise ValueError(f"`data.ratios` must have 3 elements [train, val, test], got {raw_ratios!r}")
+        raise ValueError(
+            f"`data.ratios` must have 3 elements [train, val, test], got {raw_ratios!r}"
+        )
     ratios = (float(raw_ratios[0]), float(raw_ratios[1]), float(raw_ratios[2]))
 
     tier_root = Path(data_cfg["tier_root"]) if data_cfg.get("tier_root") else None
@@ -72,8 +77,12 @@ def build_dataloaders_from_config(
         )
         collate_fn = collate_longitudinal_subjects
     elif mode == "pair":
-        ctx_mods = tuple(data_cfg.get("context_modalities", ("im", "ehr_txt", "ehr_tab")))
-        tgt_mods = tuple(data_cfg.get("target_modalities", ("im", "ehr_txt", "ehr_tab")))
+        ctx_mods = tuple(
+            data_cfg.get("context_modalities", ("im", "ehr_txt", "ehr_tab"))
+        )
+        tgt_mods = tuple(
+            data_cfg.get("target_modalities", ("im", "ehr_txt", "ehr_tab"))
+        )
         datasets, assignment = build_pair_dataset_splits(  # type: ignore[assignment]
             dataset=dataset_name,
             tier_root=tier_root,
@@ -90,7 +99,9 @@ def build_dataloaders_from_config(
         )
         collate_fn = collate_longitudinal_pairs
     else:
-        raise ValueError(f"Unsupported `data.mode` {mode!r}; expected 'subject' or 'pair'.")
+        raise ValueError(
+            f"Unsupported `data.mode` {mode!r}; expected 'subject' or 'pair'."
+        )
 
     loader_cfg = dict(data_cfg.get("loader", {}))
     batch_size = int(loader_cfg.get("batch_size", 4))
@@ -118,7 +129,9 @@ def build_dataloaders_from_config(
     return loaders, assignment
 
 
-def flatten_config_for_mlflow(exp_cfg: Mapping[str, Any]) -> dict[str, str | int | float | bool]:
+def flatten_config_for_mlflow(
+    exp_cfg: Mapping[str, Any],
+) -> dict[str, str | int | float | bool]:
     """
     Extract both top-level allowlisted keys (matching `scripts/export_mlflow_public.py`)
     and dot-separated nested keys for `mlflow.log_params(...)`.

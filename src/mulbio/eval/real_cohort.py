@@ -101,9 +101,14 @@ class EvaluationCohort:
             cohort = self.cohort_of[i]
             by_dataset[cohort] = by_dataset.get(cohort, 0) + 1
         by_modality = {
-            mod: sum(1 for i in rows if bool(mask[i])) for mod, mask in sorted(self.present.items())
+            mod: sum(1 for i in rows if bool(mask[i]))
+            for mod, mask in sorted(self.present.items())
         }
-        observed = sum(1 for i in rows if bool(self.survival_mask[i]) and self.event_observed[i] > 0)
+        observed = sum(
+            1
+            for i in rows
+            if bool(self.survival_mask[i]) and self.event_observed[i] > 0
+        )
         followed = sum(1 for i in rows if bool(self.survival_mask[i]))
         return {
             "n_subjects": len(rows),
@@ -132,7 +137,8 @@ class EvaluationCohort:
             "targets_available": sorted(self.targets),
             "unavailable": dict(sorted(self.unavailable.items())),
             "coverage": {
-                name: int(mask.sum()) for name, mask in sorted(self.target_masks.items())
+                name: int(mask.sum())
+                for name, mask in sorted(self.target_masks.items())
             },
         }
 
@@ -227,7 +233,13 @@ def _split_indices(
     folds = [_deterministic_fold(s, seed, test_fraction) for s in subject_ids]
     train = [i for i, f in enumerate(folds) if f == "train"]
     test = [i for i, f in enumerate(folds) if f == "test"]
-    prov.update({"split_source": "deterministic_hash", "seed": seed, "test_fraction": test_fraction})
+    prov.update(
+        {
+            "split_source": "deterministic_hash",
+            "seed": seed,
+            "test_fraction": test_fraction,
+        }
+    )
     return train, test, prov
 
 
@@ -296,8 +308,15 @@ def load_evaluation_cohort(
     # `torch.load` on a truncated or non-torch file raises UnpicklingError, which is
     # not an OSError or a ValueError and used to escape this handler entirely.
     READ_ERRORS = (
-        OSError, KeyError, TypeError, ValueError, RuntimeError,
-        pickle.UnpicklingError, EOFError, AttributeError, IndexError,
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        pickle.UnpicklingError,
+        EOFError,
+        AttributeError,
+        IndexError,
     )
 
     # Pass 1: read and shape every payload on CPU. Kept separate from the forward
@@ -345,7 +364,10 @@ def load_evaluation_cohort(
             return encode_im_batch(enc, torch.stack(items), device)
         if mod == "gen":
             return encode_gen_batch(
-                enc, torch.stack([x[0] for x in items]), torch.stack([x[1] for x in items]), device
+                enc,
+                torch.stack([x[0] for x in items]),
+                torch.stack([x[1] for x in items]),
+                device,
             )
         return encode_ehr_batch(
             enc,
@@ -383,7 +405,9 @@ def load_evaluation_cohort(
         subject_ids.append(str(rec["subject_id"]))
         cohort_of.append(str(rec["cohort"]))
         subject_dir = Path(next(iter(files.values()))[0]).parent
-        while subject_dir.parent.name != "3_tensor" and subject_dir.parent != subject_dir:
+        while (
+            subject_dir.parent.name != "3_tensor" and subject_dir.parent != subject_dir
+        ):
             subject_dir = subject_dir.parent
         cov, cen = _read_timeline(subject_dir)
         covariates.append(cov)
@@ -431,7 +455,9 @@ def load_evaluation_cohort(
     )
 
     factors: dict[str, torch.Tensor] = {"cohort_idx": cohort_idx}
-    factor_masks: dict[str, torch.Tensor] = {"cohort_idx": torch.ones(n, dtype=torch.bool)}
+    factor_masks: dict[str, torch.Tensor] = {
+        "cohort_idx": torch.ones(n, dtype=torch.bool)
+    }
     unavailable: dict[str, str] = dict(PLANTED_ONLY_FACTORS)
 
     if int(table.age_mask.sum()) >= min_target_coverage:
@@ -483,11 +509,17 @@ def load_evaluation_cohort(
     if len(diagnoses) >= min_target_coverage:
         for label in sorted(set(diagnoses)):
             flag = torch.tensor(
-                [1.0 if d == label else 0.0 for d in table.diagnosis], dtype=torch.float32
+                [1.0 if d == label else 0.0 for d in table.diagnosis],
+                dtype=torch.float32,
             )
-            mask = torch.tensor([d is not None for d in table.diagnosis], dtype=torch.bool)
+            mask = torch.tensor(
+                [d is not None for d in table.diagnosis], dtype=torch.bool
+            )
             positives = int(flag.sum())
-            if positives >= min_target_coverage and (int(mask.sum()) - positives) >= min_target_coverage:
+            if (
+                positives >= min_target_coverage
+                and (int(mask.sum()) - positives) >= min_target_coverage
+            ):
                 targets[f"dx_{label}"] = flag
                 target_masks[f"dx_{label}"] = mask
     else:
@@ -522,7 +554,9 @@ def load_evaluation_cohort(
         event_observed[i] = 1.0 if observed else 0.0
         survival_mask[i] = True
 
-    n_events = int(event_observed[survival_mask].sum()) if bool(survival_mask.any()) else 0
+    n_events = (
+        int(event_observed[survival_mask].sum()) if bool(survival_mask.any()) else 0
+    )
     n_followed = int(survival_mask.sum())
     if n_events < 1:
         unavailable["survival"] = (
@@ -539,7 +573,9 @@ def load_evaluation_cohort(
         "time_sources": time_sources,
     }
 
-    train, test, split_prov = _split_indices(subject_ids, split_file, seed, test_fraction)
+    train, test, split_prov = _split_indices(
+        subject_ids, split_file, seed, test_fraction
+    )
     if not train or not test:
         raise RealCohortError(
             f"the split produced {len(train)} train and {len(test)} test subjects; "

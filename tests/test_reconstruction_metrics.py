@@ -81,7 +81,9 @@ def test_retention_is_worse_at_finer_scales() -> None:
     blurred = gaussian_blur(v, 2.0)
     coarse = detail_retention(blurred, v, 48.0, FOV, GRID)
     fine = detail_retention(blurred, v, 12.0, FOV, GRID)
-    assert coarse > fine, f"coarse {coarse:.3f} should survive better than fine {fine:.3f}"
+    assert (
+        coarse > fine
+    ), f"coarse {coarse:.3f} should survive better than fine {fine:.3f}"
 
 
 def test_the_harness_trains_and_scores_on_held_out_volumes() -> None:
@@ -100,8 +102,12 @@ def test_the_harness_trains_and_scores_on_held_out_volumes() -> None:
         build=Tiny,
         step=lambda m, v: torch.nn.functional.mse_loss(m(v), v),
         reconstruct=lambda m, v: m(v),
-        train_vols=train, test_vols=test, label="tiny", steps=5,
-        feature_scales_mm=(24.0,), fov_mm=FOV,
+        train_vols=train,
+        test_vols=test,
+        label="tiny",
+        steps=5,
+        feature_scales_mm=(24.0,),
+        fov_mm=FOV,
     )
     assert report.n_train == 3 and report.n_test == 2
     assert math.isfinite(report.psnr_db)
@@ -114,7 +120,9 @@ def test_the_gate_needs_both_psnr_and_retention() -> None:
     weak_detail = ReconstructionReport("x", 10, 2, psnr_db=40.0, retention={6.0: 0.40})
     assert good.meets(35.0, 0.90, 6.0)
     assert not weak_psnr.meets(35.0, 0.90, 6.0), "passed on retention alone"
-    assert not weak_detail.meets(35.0, 0.90, 6.0), "passed on PSNR alone -- the blur case"
+    assert not weak_detail.meets(
+        35.0, 0.90, 6.0
+    ), "passed on PSNR alone -- the blur case"
 
 
 def test_the_gate_fails_closed_without_retention_data() -> None:

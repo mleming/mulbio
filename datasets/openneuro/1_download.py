@@ -38,8 +38,13 @@ if str(DATASETS_DIR) not in sys.path:
 try:
     from _download_utils import cohort_raw_dir
 except ImportError:
+
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 S3_BUCKET = "openneuro.org"
@@ -59,8 +64,27 @@ DEFAULT_OPENNEURO_DATASETS: tuple[str, ...] = (
 DEFAULT_STRUCTURAL_SUFFIXES: tuple[str, ...] = ("T1w", "T2w", "FLAIR")
 
 ACCESSION_RE = re.compile(r"^ds\d{6}$")
-BIDS_DATATYPES = ("anat", "func", "dwi", "fmap", "perf", "pet", "meg", "eeg", "ieeg", "beh", "micr")
-EXCLUDED_BIDS_DIRS = {"derivatives", "sourcedata", "stimuli", "code", ".datalad", ".git"}
+BIDS_DATATYPES = (
+    "anat",
+    "func",
+    "dwi",
+    "fmap",
+    "perf",
+    "pet",
+    "meg",
+    "eeg",
+    "ieeg",
+    "beh",
+    "micr",
+)
+EXCLUDED_BIDS_DIRS = {
+    "derivatives",
+    "sourcedata",
+    "stimuli",
+    "code",
+    ".datalad",
+    ".git",
+}
 
 
 @dataclass(frozen=True)
@@ -77,11 +101,15 @@ class S3ObjectInfo:
 def validate_accession(ds_id: str) -> str:
     cleaned = ds_id.strip().lower()
     if not ACCESSION_RE.match(cleaned):
-        raise SystemExit(f"Invalid OpenNeuro dataset accession {ds_id!r}; expected format `dsXXXXXX` (e.g. ds007116).")
+        raise SystemExit(
+            f"Invalid OpenNeuro dataset accession {ds_id!r}; expected format `dsXXXXXX` (e.g. ds007116)."
+        )
     return cleaned
 
 
-def ensure_local_space(target_dir: Path, required_bytes: int, min_free_gb: float) -> None:
+def ensure_local_space(
+    target_dir: Path, required_bytes: int, min_free_gb: float
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_bytes = shutil.disk_usage(target_dir).free
     floor_bytes = int(min_free_gb * (1024**3))
@@ -106,25 +134,35 @@ def resolve_backend(requested: str, tag: str | None) -> str:
         return "openneuro-py"
     if requested == "aws":
         if shutil.which("aws") is None:
-            raise SystemExit("`--backend aws` requested, but `aws` CLI was not found on PATH.")
+            raise SystemExit(
+                "`--backend aws` requested, but `aws` CLI was not found on PATH."
+            )
         return "aws"
     if requested == "https":
         return "https"
     return "aws" if shutil.which("aws") is not None else "https"
 
 
-def list_s3_dataset_objects(ds_id: str, timeout_sec: float = 30.0) -> list[S3ObjectInfo]:
+def list_s3_dataset_objects(
+    ds_id: str, timeout_sec: float = 30.0
+) -> list[S3ObjectInfo]:
     """List all objects under `s3://openneuro.org/<ds_id>/` via anonymous S3 ListObjectsV2 HTTPS XML."""
     prefix = f"{ds_id}/"
     objects: list[S3ObjectInfo] = []
     continuation_token: str | None = None
 
     while True:
-        params: dict[str, str] = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
+        params: dict[str, str] = {
+            "list-type": "2",
+            "prefix": prefix,
+            "max-keys": "1000",
+        }
         if continuation_token:
             params["continuation-token"] = continuation_token
         url = f"{S3_HTTPS_BASE}?{urllib.parse.urlencode(params)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "mulbio-openneuro-downloader/1.0"})
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "mulbio-openneuro-downloader/1.0"}
+        )
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             xml_bytes = resp.read()
 
@@ -141,8 +179,12 @@ def list_s3_dataset_objects(ds_id: str, timeout_sec: float = 30.0) -> list[S3Obj
             k = key_el.text.strip()
             if k.endswith("/"):
                 continue
-            etag = (etag_el.text or "").strip().strip('"') if etag_el is not None else ""
-            objects.append(S3ObjectInfo(key=k, size=int(size_el.text.strip()), etag=etag))
+            etag = (
+                (etag_el.text or "").strip().strip('"') if etag_el is not None else ""
+            )
+            objects.append(
+                S3ObjectInfo(key=k, size=int(size_el.text.strip()), etag=etag)
+            )
 
         trunc_el = root.find(f"{ns}IsTruncated")
         if trunc_el is not None and (trunc_el.text or "").strip().lower() == "true":
@@ -204,7 +246,11 @@ def plan_bids_objects(
 
         sub_part = next((p for p in parts if p.startswith("sub-")), None)
         if sub_part is None:
-            if include_derivatives and obj.size <= 20 * 1024 * 1024 and parts[-1].endswith((".json", ".tsv")):
+            if (
+                include_derivatives
+                and obj.size <= 20 * 1024 * 1024
+                and parts[-1].endswith((".json", ".tsv"))
+            ):
                 top_metadata.append(obj)
             continue
 
@@ -212,7 +258,9 @@ def plan_bids_objects(
             continue
 
         fname = parts[-1]
-        if fname.endswith(("_sessions.tsv", "_sessions.json", "_scans.tsv", "_scans.json")):
+        if fname.endswith(
+            ("_sessions.tsv", "_sessions.json", "_scans.tsv", "_scans.json")
+        ):
             by_subject.setdefault(sub_part, []).append(obj)
             continue
 
@@ -248,11 +296,15 @@ def plan_bids_objects(
 def verify_nifti_and_size(path: Path, expected_size: int) -> None:
     actual = path.stat().st_size
     if expected_size > 0 and actual != expected_size:
-        raise RuntimeError(f"Size mismatch on {path.name}: expected {expected_size:,}B, got {actual:,}B.")
+        raise RuntimeError(
+            f"Size mismatch on {path.name}: expected {expected_size:,}B, got {actual:,}B."
+        )
     low = path.name.lower()
     if low.endswith(".nii.gz"):
         if actual < 36:
-            raise RuntimeError(f"Compressed NIfTI {path.name} is truncated ({actual}B).")
+            raise RuntimeError(
+                f"Compressed NIfTI {path.name} is truncated ({actual}B)."
+            )
         with open(path, "rb") as fh:
             if fh.read(2) != b"\x1f\x8b":
                 raise RuntimeError(f"{path.name} does not start with gzip magic bytes.")
@@ -283,7 +335,9 @@ def download_s3_object(
             verify_nifti_and_size(dest_path, obj.size)
             return False
 
-    ensure_local_space(dest_path.parent, required_bytes=obj.size, min_free_gb=min_free_gb)
+    ensure_local_space(
+        dest_path.parent, required_bytes=obj.size, min_free_gb=min_free_gb
+    )
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.parent / f".tmp_{dest_path.name}.part"
 
@@ -306,15 +360,22 @@ def download_s3_object(
         else:
             quoted_key = urllib.parse.quote(obj.key, safe="/")
             url = f"{S3_HTTPS_BASE}/{quoted_key}"
-            req = urllib.request.Request(url, headers={"User-Agent": "mulbio-openneuro-downloader/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(part_path, "wb") as out_fh:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "mulbio-openneuro-downloader/1.0"}
+            )
+            with (
+                urllib.request.urlopen(req, timeout=120) as resp,
+                open(part_path, "wb") as out_fh,
+            ):
                 shutil.copyfileobj(resp, out_fh, length=4 * 1024 * 1024)
 
         verify_nifti_and_size(part_path, obj.size)
         if re.fullmatch(r"[0-9a-fA-F]{32}", obj.etag):
             got_md5 = compute_md5(part_path)
             if got_md5 != obj.etag.lower():
-                raise RuntimeError(f"ETag MD5 mismatch on {dest_path.name}: expected {obj.etag}, got {got_md5}")
+                raise RuntimeError(
+                    f"ETag MD5 mismatch on {dest_path.name}: expected {obj.etag}, got {got_md5}"
+                )
 
         part_path.replace(dest_path)
         return True
@@ -357,12 +418,16 @@ def download_via_openneuro_py(
             else:
                 include_patterns.append(f"{sub}/*")
     elif datatypes:
-        include_patterns.extend(["sub-*/*_sessions.*", "sub-*/*_scans.*", "sub-*/ses-*/*_scans.*"])
+        include_patterns.extend(
+            ["sub-*/*_sessions.*", "sub-*/*_scans.*", "sub-*/ses-*/*_scans.*"]
+        )
         for dt in sorted(datatypes):
             include_patterns.append(f"sub-*/{dt}/*")
             include_patterns.append(f"sub-*/ses-*/{dt}/*")
 
-    exclude_patterns = [] if include_derivatives else ["derivatives/*", "sourcedata/*", "stimuli/*"]
+    exclude_patterns = (
+        [] if include_derivatives else ["derivatives/*", "sourcedata/*", "stimuli/*"]
+    )
     ds_dest.mkdir(parents=True, exist_ok=True)
     kwargs: dict[str, object] = {
         "dataset": ds_id,
@@ -374,7 +439,9 @@ def download_via_openneuro_py(
     if subjects_whitelist or datatypes:
         kwargs["include"] = include_patterns
 
-    print(f"[1_download] Pulling {ds_id} (tag={tag or 'latest'}) via openneuro-py -> {ds_dest}")
+    print(
+        f"[1_download] Pulling {ds_id} (tag={tag or 'latest'}) via openneuro-py -> {ds_dest}"
+    )
     on.download(**kwargs)
 
 
@@ -382,7 +449,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Download BIDS neuroimaging datasets from OpenNeuro (s3://openneuro.org) into 1_raw."
     )
-    parser.add_argument("--dest", type=Path, default=None, help="Override datasets/openneuro/1_raw directory.")
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override datasets/openneuro/1_raw directory.",
+    )
     parser.add_argument(
         "--datasets",
         nargs="+",
@@ -409,11 +481,32 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Disable BIDS suffix filtering and pull all NIfTI series in the selected `--datatypes`.",
     )
-    parser.add_argument("--subjects", nargs="+", default=None, help="Optional BIDS participant filter (e.g. `sub-01`).")
-    parser.add_argument("--max-subjects", type=int, default=None, help="Cap subjects per dataset for smoke tests.")
-    parser.add_argument("--include-derivatives", action="store_true", help="Include `derivatives/` & `sourcedata/`.")
-    parser.add_argument("--tag", type=str, default=None, help="Optional pinned OpenNeuro snapshot version.")
-    parser.add_argument("--backend", choices=["auto", "aws", "https", "openneuro-py"], default="auto")
+    parser.add_argument(
+        "--subjects",
+        nargs="+",
+        default=None,
+        help="Optional BIDS participant filter (e.g. `sub-01`).",
+    )
+    parser.add_argument(
+        "--max-subjects",
+        type=int,
+        default=None,
+        help="Cap subjects per dataset for smoke tests.",
+    )
+    parser.add_argument(
+        "--include-derivatives",
+        action="store_true",
+        help="Include `derivatives/` & `sourcedata/`.",
+    )
+    parser.add_argument(
+        "--tag",
+        type=str,
+        default=None,
+        help="Optional pinned OpenNeuro snapshot version.",
+    )
+    parser.add_argument(
+        "--backend", choices=["auto", "aws", "https", "openneuro-py"], default="auto"
+    )
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
@@ -429,22 +522,34 @@ def main(argv: list[str] | None = None) -> int:
     else:
         unknown_dt = set(raw_dt) - set(BIDS_DATATYPES)
         if unknown_dt:
-            raise SystemExit(f"Unsupported BIDS --datatypes {sorted(unknown_dt)}; expected {BIDS_DATATYPES} or 'all'.")
+            raise SystemExit(
+                f"Unsupported BIDS --datatypes {sorted(unknown_dt)}; expected {BIDS_DATATYPES} or 'all'."
+            )
         datatypes_set = set(raw_dt)
 
-    if args.all_suffixes or (args.suffixes and any(s.lower() == "all" for s in args.suffixes)):
+    if args.all_suffixes or (
+        args.suffixes and any(s.lower() == "all" for s in args.suffixes)
+    ):
         suffixes_set: set[str] | None = None
     else:
-        suffixes_set = {s.strip() for s in args.suffixes if s.strip()} if args.suffixes else None
+        suffixes_set = (
+            {s.strip() for s in args.suffixes if s.strip()} if args.suffixes else None
+        )
 
-    subj_whitelist = {_normalize_sub_label(s) for s in args.subjects if s.strip()} if args.subjects else None
+    subj_whitelist = (
+        {_normalize_sub_label(s) for s in args.subjects if s.strip()}
+        if args.subjects
+        else None
+    )
     summary_datasets: list[dict[str, object]] = []
 
     for ds_id in accessions:
         ds_dest = raw_dir / ds_id
         if backend == "openneuro-py":
             if args.dry_run:
-                print(f"[DRY-RUN] Would invoke openneuro-py for {ds_id} (tag={args.tag or 'latest'}) -> {ds_dest}")
+                print(
+                    f"[DRY-RUN] Would invoke openneuro-py for {ds_id} (tag={args.tag or 'latest'}) -> {ds_dest}"
+                )
                 continue
             ensure_local_space(raw_dir, required_bytes=0, min_free_gb=args.min_free_gb)
             download_via_openneuro_py(
@@ -455,7 +560,9 @@ def main(argv: list[str] | None = None) -> int:
                 subjects_whitelist=subj_whitelist,
                 include_derivatives=args.include_derivatives,
             )
-            summary_datasets.append({"dataset_id": ds_id, "backend": backend, "tag": args.tag or "latest"})
+            summary_datasets.append(
+                {"dataset_id": ds_id, "backend": backend, "tag": args.tag or "latest"}
+            )
             continue
 
         print(f"[1_download] Indexing s3://{S3_BUCKET}/{ds_id}/ ...")
@@ -481,7 +588,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.dry_run:
             for sample_o in planned[:12]:
-                print(f"  - s3://{S3_BUCKET}/{sample_o.key} ({sample_o.size / (1024**2):.2f} MB)")
+                print(
+                    f"  - s3://{S3_BUCKET}/{sample_o.key} ({sample_o.size / (1024**2):.2f} MB)"
+                )
             if len(planned) > 12:
                 print(f"  ... ({len(planned) - 12} more files)")
             continue
@@ -493,17 +602,27 @@ def main(argv: list[str] | None = None) -> int:
             or not (ds_dest / o.rel_to_dataset(ds_id)).is_file()
             or (ds_dest / o.rel_to_dataset(ds_id)).stat().st_size != o.size
         )
-        ensure_local_space(raw_dir, required_bytes=remaining_bytes, min_free_gb=args.min_free_gb)
+        ensure_local_space(
+            raw_dir, required_bytes=remaining_bytes, min_free_gb=args.min_free_gb
+        )
 
         newly_downloaded = 0
         skipped = 0
         for idx, obj in enumerate(planned, start=1):
             rel = obj.rel_to_dataset(ds_id)
             dst_file = ds_dest / rel
-            if download_s3_object(obj, dst_file, backend=backend, min_free_gb=args.min_free_gb, force=args.force):
+            if download_s3_object(
+                obj,
+                dst_file,
+                backend=backend,
+                min_free_gb=args.min_free_gb,
+                force=args.force,
+            ):
                 newly_downloaded += 1
                 if rel.lower().endswith((".nii.gz", ".nii")):
-                    print(f"[1_download] [{idx}/{len(planned)}] {ds_id}/{rel} ({obj.size / (1024**2):.1f} MB)")
+                    print(
+                        f"[1_download] [{idx}/{len(planned)}] {ds_id}/{rel} ({obj.size / (1024**2):.1f} MB)"
+                    )
             else:
                 skipped += 1
 
@@ -535,7 +654,9 @@ def main(argv: list[str] | None = None) -> int:
     tmp_manifest.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     tmp_manifest.replace(raw_dir / "download_manifest.json")
 
-    print(f"[DONE] OpenNeuro Tier-1 ready in {raw_dir} ({len(summary_datasets)} dataset(s) synced).")
+    print(
+        f"[DONE] OpenNeuro Tier-1 ready in {raw_dir} ({len(summary_datasets)} dataset(s) synced)."
+    )
     return 0
 
 

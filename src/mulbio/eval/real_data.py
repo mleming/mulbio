@@ -83,7 +83,9 @@ def extract_head_state_dict(obj: Any, head: str) -> dict[str, Any] | None:
     if not isinstance(obj, dict):
         return None
     if "jepa_encoders" in obj and isinstance(obj["jepa_encoders"], dict):
-        if head in obj["jepa_encoders"] and isinstance(obj["jepa_encoders"][head], dict):
+        if head in obj["jepa_encoders"] and isinstance(
+            obj["jepa_encoders"][head], dict
+        ):
             return obj["jepa_encoders"][head]
     for key in ("model_state_dict", "state_dict", "encoder", "model"):
         if key in obj and isinstance(obj[key], dict):
@@ -101,7 +103,10 @@ def infer_jepa_arch_from_state_dict(
     for k, v in sd.items():
         if not hasattr(v, "shape"):
             continue
-        if k.endswith(("norm.weight", "encoder_norm.weight", "trunk_norm.weight")) and v.ndim == 1:
+        if (
+            k.endswith(("norm.weight", "encoder_norm.weight", "trunk_norm.weight"))
+            and v.ndim == 1
+        ):
             embed_dim = int(v.shape[0])
             break
         if "in_proj_weight" in k and v.ndim == 2:
@@ -143,12 +148,22 @@ def infer_jepa_arch_from_state_dict(
             continue
         if any(
             tok in k
-            for tok in ("token_embed", "concept_embed", "vocab_embed", "code_embed", "base_token")
+            for tok in (
+                "token_embed",
+                "concept_embed",
+                "vocab_embed",
+                "code_embed",
+                "base_token",
+            )
         ):
             vocab_size = int(v.shape[0])
             break
 
-    num_heads = 8 if (embed_dim >= 128 and embed_dim % 8 == 0) else (4 if embed_dim % 4 == 0 else 1)
+    num_heads = (
+        8
+        if (embed_dim >= 128 and embed_dim % 8 == 0)
+        else (4 if embed_dim % 4 == 0 else 1)
+    )
     return {
         "embed_dim": embed_dim,
         "depth": depth,
@@ -160,10 +175,14 @@ def infer_jepa_arch_from_state_dict(
     }
 
 
-def load_state_dict_lenient(module: Any, state_dict: dict[str, Any], label: str) -> tuple[int, int]:
+def load_state_dict_lenient(
+    module: Any, state_dict: dict[str, Any], label: str
+) -> tuple[int, int]:
     """Load weights, reporting what did not line up rather than failing on it."""
     missing, unexpected = module.load_state_dict(state_dict, strict=False)
-    print(f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})")
+    print(
+        f"[CKPT] Loaded {label} (missing={len(missing)}, unexpected={len(unexpected)})"
+    )
     return len(missing), len(unexpected)
 
 
@@ -174,10 +193,10 @@ def index_tier3_subjects(
 ) -> list[dict[str, Any]]:
     """Index the real `.pt` tensors under `datasets/<cohort>/3_tensor/<subject_id>/`.
 
-      - im:      `<subject>/im/**/*.pt` (sorted longitudinally by filename / days_from_t0)
-      - gen:     `<subject>/gen/**/*.pt`
-      - ehr_tab: `<subject>/ehr_tab/**/*.pt` or `<subject>/ehr/*tab*.pt`
-      - ehr_txt: `<subject>/ehr_txt/**/*.pt` or `<subject>/ehr/*txt*.pt`
+    - im:      `<subject>/im/**/*.pt` (sorted longitudinally by filename / days_from_t0)
+    - gen:     `<subject>/gen/**/*.pt`
+    - ehr_tab: `<subject>/ehr_tab/**/*.pt` or `<subject>/ehr/*tab*.pt`
+    - ehr_txt: `<subject>/ehr_txt/**/*.pt` or `<subject>/ehr/*txt*.pt`
     """
     records: list[dict[str, Any]] = []
     if not data_dir.is_dir():
@@ -258,7 +277,11 @@ def load_trunks(
     from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
 
-    items = list(head_ckpts.items()) if isinstance(head_ckpts, Mapping) else list(head_ckpts)
+    items = (
+        list(head_ckpts.items())
+        if isinstance(head_ckpts, Mapping)
+        else list(head_ckpts)
+    )
     encoders: dict[str, Any] = {}
     specs: dict[str, dict[str, int]] = {}
 
@@ -267,7 +290,9 @@ def load_trunks(
         if not path.is_file():
             raise FileNotFoundError(f"checkpoint for head {head!r} not found: {path}")
         raw = load_checkpoint_any(path)
-        block = require_real_data(raw, f"the {head!r} trunk at {path}", allow_simulated=allow_simulated)
+        block = require_real_data(
+            raw, f"the {head!r} trunk at {path}", allow_simulated=allow_simulated
+        )
         sd = extract_head_state_dict(raw, head)
         if sd is None:
             raise ValueError(
@@ -338,7 +363,9 @@ def extract_days_from_t0(payload: Any, fallback_path: Path | None = None) -> flo
     return 0.0
 
 
-def prepare_im_payload(payload: Any, patch_size: int, grid_size: int) -> tuple[Any, Any]:
+def prepare_im_payload(
+    payload: Any, patch_size: int, grid_size: int
+) -> tuple[Any, Any]:
     """Normalise an imaging payload to `(patches [N, C*P^3], volume [C, G, G, G])`.
 
     Split out of `encode_im_payload` so that many subjects can cross the trunk in
@@ -348,14 +375,23 @@ def prepare_im_payload(payload: Any, patch_size: int, grid_size: int) -> tuple[A
     """
     import torch.nn.functional as F
 
-    vol = payload["volume"] if (isinstance(payload, dict) and "volume" in payload) else payload
+    vol = (
+        payload["volume"]
+        if (isinstance(payload, dict) and "volume" in payload)
+        else payload
+    )
     v = vol.float()
     if v.ndim == 3:
         v = v.unsqueeze(0).unsqueeze(0)
     elif v.ndim == 4:
         v = v.unsqueeze(0)
     if v.shape[-1] != grid_size or v.shape[-2] != grid_size or v.shape[-3] != grid_size:
-        v = F.interpolate(v, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False)
+        v = F.interpolate(
+            v,
+            size=(grid_size, grid_size, grid_size),
+            mode="trilinear",
+            align_corners=False,
+        )
     # Patchify (1, C, G, G, G) -> (1, N_patches, C * P^3)
     p = patch_size
     patches = v.unfold(2, p, p).unfold(3, p, p).unfold(4, p, p)
@@ -390,7 +426,9 @@ def prepare_gen_payload(payload: Any, seq_len: int) -> tuple[Any, Any]:
     return pos, dos
 
 
-def prepare_ehr_payload(payload: Any, vocab_size: int, seq_len: int) -> tuple[Any, Any, Any]:
+def prepare_ehr_payload(
+    payload: Any, vocab_size: int, seq_len: int
+) -> tuple[Any, Any, Any]:
     """Normalise an EHR payload to `(codes [L], values [L], times [L])`."""
     import torch
 
@@ -407,7 +445,11 @@ def prepare_ehr_payload(payload: Any, vocab_size: int, seq_len: int) -> tuple[An
                 vals = payload[vk].float().view(-1)
                 break
         for tk in ("times", "timestamps", "hours", "days_from_t0", "time_delta"):
-            if tk in payload and hasattr(payload[tk], "shape") and payload[tk].ndim >= 1:
+            if (
+                tk in payload
+                and hasattr(payload[tk], "shape")
+                and payload[tk].ndim >= 1
+            ):
                 times = payload[tk].float().view(-1)
                 break
     elif hasattr(payload, "shape"):
@@ -418,8 +460,16 @@ def prepare_ehr_payload(payload: Any, vocab_size: int, seq_len: int) -> tuple[An
 
     n = min(seq_len, int(codes.numel()))
     codes = (codes[:n].abs() % max(2, vocab_size - 1)) + 1
-    vals = vals[:n] if (vals is not None and vals.numel() >= n) else torch.zeros(n, dtype=torch.float32)
-    times = times[:n] if (times is not None and times.numel() >= n) else torch.linspace(0.0, 24.0, n)
+    vals = (
+        vals[:n]
+        if (vals is not None and vals.numel() >= n)
+        else torch.zeros(n, dtype=torch.float32)
+    )
+    times = (
+        times[:n]
+        if (times is not None and times.numel() >= n)
+        else torch.linspace(0.0, 24.0, n)
+    )
 
     if n < seq_len:
         pad = seq_len - n
@@ -458,12 +508,16 @@ def encode_gen_batch(enc_gen: Any, positions: Any, dosages: Any, device: Any) ->
     return enc_gen.encode(positions.to(device), dosages.to(device))
 
 
-def encode_ehr_batch(enc_ehr: Any, codes: Any, values: Any, times: Any, device: Any) -> Any:
+def encode_ehr_batch(
+    enc_ehr: Any, codes: Any, values: Any, times: Any, device: Any
+) -> Any:
     """Encode stacked EHR `[B, L]` tensors into pooled embeddings `[B, E]`."""
     return enc_ehr.encode(codes.to(device), values.to(device), times.to(device))
 
 
-def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
+def encode_im_payload(
+    enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any
+) -> Any:
     """Single-subject imaging encode. Returns `(pooled [E], volume [C, G, G, G])` on `device`."""
     patches, volume = prepare_im_payload(payload, patch_size, grid_size)
     pooled = encode_im_batch(enc_im, patches.unsqueeze(0), device)
@@ -473,10 +527,14 @@ def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int
 def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
     """Single-subject genomic encode. Returns pooled `[E]`."""
     pos, dos = prepare_gen_payload(payload, seq_len)
-    return encode_gen_batch(enc_gen, pos.unsqueeze(0), dos.unsqueeze(0), device).squeeze(0)
+    return encode_gen_batch(
+        enc_gen, pos.unsqueeze(0), dos.unsqueeze(0), device
+    ).squeeze(0)
 
 
-def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
+def encode_ehr_payload(
+    enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any
+) -> Any:
     """Single-subject EHR encode. Returns pooled `[E]`."""
     codes, vals, times = prepare_ehr_payload(payload, vocab_size, seq_len)
     return encode_ehr_batch(
@@ -484,7 +542,9 @@ def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int
     ).squeeze(0)
 
 
-def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> dict[str, Any]:
+def load_stage2(
+    path: Path, *, device: Any, allow_simulated: bool = False
+) -> dict[str, Any]:
     """Rebuild the stage-2 adapters, fusion block and shared latent space from a checkpoint.
 
     The checkpoint written by `submit_job.py --stage2-only` is self-describing -- it
@@ -501,7 +561,9 @@ def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> di
     if not path.is_file():
         raise FileNotFoundError(f"stage-2 checkpoint not found: {path}")
     obj = load_checkpoint_any(path)
-    block = require_real_data(obj, f"the stage-2 checkpoint at {path}", allow_simulated=allow_simulated)
+    block = require_real_data(
+        obj, f"the stage-2 checkpoint at {path}", allow_simulated=allow_simulated
+    )
     if not isinstance(obj, dict) or "fusion" not in obj:
         raise ValueError(
             f"{path} does not look like a stage-2 checkpoint (no 'fusion' entry). "
@@ -512,7 +574,9 @@ def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> di
     latent_dim = int(obj.get("latent_dim", 0))
     head_specs: dict[str, dict[str, int]] = dict(obj.get("head_specs") or {})
     if not modalities or latent_dim <= 0:
-        raise ValueError(f"{path} records modalities={modalities!r} latent_dim={latent_dim!r}")
+        raise ValueError(
+            f"{path} records modalities={modalities!r} latent_dim={latent_dim!r}"
+        )
 
     adapters = nn.ModuleDict()
     for head in modalities:
@@ -528,14 +592,19 @@ def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> di
         modalities=modalities, latent_dim=latent_dim, num_heads=4
     ).to(device)
     latent_space = SharedLatentSpace(
-        genomic_dim=latent_dim, imaging_dim=latent_dim, ehr_dim=latent_dim, shared_dim=latent_dim
+        genomic_dim=latent_dim,
+        imaging_dim=latent_dim,
+        ehr_dim=latent_dim,
+        shared_dim=latent_dim,
     ).to(device)
 
     if obj.get("adapters"):
         load_state_dict_lenient(adapters, obj["adapters"], f"stage2 adapters <- {path}")
     load_state_dict_lenient(fusion, obj["fusion"], f"stage2 fusion <- {path}")
     if obj.get("latent_space"):
-        load_state_dict_lenient(latent_space, obj["latent_space"], f"stage2 latent_space <- {path}")
+        load_state_dict_lenient(
+            latent_space, obj["latent_space"], f"stage2 latent_space <- {path}"
+        )
 
     for module in (adapters, fusion, latent_space):
         module.eval()

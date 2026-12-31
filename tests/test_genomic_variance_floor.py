@@ -28,8 +28,14 @@ import mulbio.models.genomic_jepa as gj
 def _model(good_view_weight: float) -> gj.GenomicJEPA:
     torch.manual_seed(0)
     return gj.GenomicJEPA(
-        embed_dim=32, block_size=16, num_heads=4, depth=2, predictor_depth=1,
-        vocab_size=256, ntv3_dim=8, good_view_weight=good_view_weight,
+        embed_dim=32,
+        block_size=16,
+        num_heads=4,
+        depth=2,
+        predictor_depth=1,
+        vocab_size=256,
+        ntv3_dim=8,
+        good_view_weight=good_view_weight,
     )
 
 
@@ -85,6 +91,7 @@ def test_the_floor_sees_the_pooled_embedding_itself(monkeypatch) -> None:
 def test_the_other_trunks_floor_unconditionally() -> None:
     """Imaging and EHR never had this branch; guard against one being introduced."""
     import pathlib
+
     for name in ("imaging_jepa", "ehr_jepa"):
         src = pathlib.Path(f"src/mulbio/models/{name}.py").read_text()
         assert "vicreg_variance_floor(pooled)" in src, f"{name} lost its variance floor"

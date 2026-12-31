@@ -1,4 +1,5 @@
 """Hugging Face Hub registry and pretrained checkpoint loader for MulBio JEPA models."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -44,8 +45,15 @@ class PretrainedSpec:
 
     repo_id: str
     modality: Literal[
-        "genomics", "imaging", "ehr", "latent_space", "survival_head",
-        "imaging_decoder", "tabular_decoder", "text_decoder", "genomic_decoder",
+        "genomics",
+        "imaging",
+        "ehr",
+        "latent_space",
+        "survival_head",
+        "imaging_decoder",
+        "tabular_decoder",
+        "text_decoder",
+        "genomic_decoder",
     ]
     embed_dim: int = 256
     shared_dim: int = 256
@@ -135,7 +143,9 @@ def instantiate_architecture(model_id: ModelID) -> nn.Module:
         ValueError: If `model_id` is not present in `MODEL_REGISTRY`.
     """
     if model_id not in MODEL_REGISTRY:
-        raise ValueError(f"Unknown model_id '{model_id}'. Valid options: {list(MODEL_REGISTRY)}")
+        raise ValueError(
+            f"Unknown model_id '{model_id}'. Valid options: {list(MODEL_REGISTRY)}"
+        )
 
     spec = MODEL_REGISTRY[model_id]
     if spec.modality == "genomics":
@@ -180,7 +190,9 @@ def download_weights(
         ValueError: If `model_id` is not registered in `MODEL_REGISTRY`.
     """
     if model_id not in MODEL_REGISTRY:
-        raise ValueError(f"Unknown model_id '{model_id}'. Valid options: {list(MODEL_REGISTRY)}")
+        raise ValueError(
+            f"Unknown model_id '{model_id}'. Valid options: {list(MODEL_REGISTRY)}"
+        )
 
     spec = MODEL_REGISTRY[model_id]
     downloaded = hf_hub_download(
@@ -213,7 +225,9 @@ def load_pretrained(
         Initialized PyTorch module moved to `device` and set to `.eval()` mode.
     """
     model = instantiate_architecture(model_id)
-    ckpt_path = download_weights(model_id=model_id, revision=revision, cache_dir=cache_dir)
+    ckpt_path = download_weights(
+        model_id=model_id, revision=revision, cache_dir=cache_dir
+    )
     state_dict = load_file(str(ckpt_path), device=str(device))
     model.load_state_dict(state_dict, strict=strict)
     return model.to(device).eval()

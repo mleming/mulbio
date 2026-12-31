@@ -59,7 +59,12 @@ BATTERY_FILES: dict[str, str] = {
 def _git(*args: str) -> str:
     try:
         out = subprocess.run(
-            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
+            ["git", *args],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
         return out.stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
@@ -77,31 +82,70 @@ def _parse_head_ckpts(entries: list[str]) -> dict[str, Path]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
-        "--head-ckpts", nargs="+", required=True,
+        "--head-ckpts",
+        nargs="+",
+        required=True,
         help="Stage-1 checkpoints as <head>=<path>; at least one.",
     )
-    parser.add_argument("--fusion-ckpt", type=Path, default=None, help="Stage-2 fusion_predictor.pt.")
-    parser.add_argument("--decoder-ckpt", type=Path, default=None, help="Stage-3 cvae_im.pt.")
-    parser.add_argument("--tier-root", type=Path, default=None,
-                        help="Where datasets/<cohort>/3_tensor lives. Defaults to datasets/ in the repo.")
-    parser.add_argument("--cohorts", nargs="*", default=None, help="Restrict to these cohorts.")
-    parser.add_argument("--max-subjects-per-cohort", type=int, default=0, help="0 = every subject on disk.")
-    parser.add_argument("--split-file", type=Path, default=None,
-                        help="Frozen stage-1 split, so evaluation holds out the subjects training did.")
+    parser.add_argument(
+        "--fusion-ckpt", type=Path, default=None, help="Stage-2 fusion_predictor.pt."
+    )
+    parser.add_argument(
+        "--decoder-ckpt", type=Path, default=None, help="Stage-3 cvae_im.pt."
+    )
+    parser.add_argument(
+        "--tier-root",
+        type=Path,
+        default=None,
+        help="Where datasets/<cohort>/3_tensor lives. Defaults to datasets/ in the repo.",
+    )
+    parser.add_argument(
+        "--cohorts", nargs="*", default=None, help="Restrict to these cohorts."
+    )
+    parser.add_argument(
+        "--max-subjects-per-cohort",
+        type=int,
+        default=0,
+        help="0 = every subject on disk.",
+    )
+    parser.add_argument(
+        "--split-file",
+        type=Path,
+        default=None,
+        help="Frozen stage-1 split, so evaluation holds out the subjects training did.",
+    )
     parser.add_argument("--im-grid", type=int, default=64)
     parser.add_argument("--gen-seq-len", type=int, default=1024)
     parser.add_argument("--ehr-seq-len", type=int, default=64)
-    parser.add_argument("--base-grid", type=int, default=32, help="Grid the decoder reconstructs at.")
+    parser.add_argument(
+        "--base-grid", type=int, default=32, help="Grid the decoder reconstructs at."
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--encode-batch-size", type=int, default=8,
-                        help="Subjects per trunk forward pass during cohort encoding.")
-    parser.add_argument("--out", type=Path, default=REPO_ROOT / "results",
-                        help="Results root; this run writes <out>/<model-id>/.")
-    parser.add_argument("--model-id", default="default", help="Folder name and the id stage 5 publishes under.")
-    parser.add_argument("--model-label", default=None, help="Human-readable label for the site.")
+    parser.add_argument(
+        "--encode-batch-size",
+        type=int,
+        default=8,
+        help="Subjects per trunk forward pass during cohort encoding.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "results",
+        help="Results root; this run writes <out>/<model-id>/.",
+    )
+    parser.add_argument(
+        "--model-id",
+        default="default",
+        help="Folder name and the id stage 5 publishes under.",
+    )
+    parser.add_argument(
+        "--model-label", default=None, help="Human-readable label for the site."
+    )
     return parser
 
 
@@ -119,8 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parser = build_parser()
-    parser.add_argument("--config", type=Path, default=None,
-                        help="JSON file setting any of the arguments above. Explicit flags win.")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="JSON file setting any of the arguments above. Explicit flags win.",
+    )
     raw = list(sys.argv[1:] if argv is None else argv)
     try:
         raw = apply_stage_config(parser, raw, stage="4")
@@ -137,15 +185,23 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[STAGE4] device={device} tier_root={tier_root} out={out_dir}")
 
     records = index_tier3_subjects(
-        tier_root, cohorts=args.cohorts, max_subjects_per_cohort=int(args.max_subjects_per_cohort)
+        tier_root,
+        cohorts=args.cohorts,
+        max_subjects_per_cohort=int(args.max_subjects_per_cohort),
     )
     print(f"[STAGE4] Indexed {len(records)} real Tier-3 subjects")
 
     encoders, specs = load_trunks(_parse_head_ckpts(args.head_ckpts), device=device)
     cohort = load_evaluation_cohort(
-        records, encoders, specs, device=device,
-        im_grid=int(args.im_grid), gen_seq_len=int(args.gen_seq_len),
-        ehr_seq_len=int(args.ehr_seq_len), seed=int(args.seed), split_file=args.split_file,
+        records,
+        encoders,
+        specs,
+        device=device,
+        im_grid=int(args.im_grid),
+        gen_seq_len=int(args.gen_seq_len),
+        ehr_seq_len=int(args.ehr_seq_len),
+        seed=int(args.seed),
+        split_file=args.split_file,
         encode_batch_size=int(args.encode_batch_size),
     )
     print(
@@ -159,16 +215,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.fusion_ckpt is not None:
         stage2 = load_stage2(Path(args.fusion_ckpt), device=device)
         fusion, adapters = stage2["fusion"], stage2["adapters"]
-        print(f"[STAGE4] Fusion over {stage2['modalities']} at latent_dim={stage2['latent_dim']}")
+        print(
+            f"[STAGE4] Fusion over {stage2['modalities']} at latent_dim={stage2['latent_dim']}"
+        )
 
     batteries = {
         "stage1_jepa": build_real_stage1(
-            records, encoders, specs, device=device, im_grid=int(args.im_grid),
-            gen_seq_len=int(args.gen_seq_len), ehr_seq_len=int(args.ehr_seq_len),
+            records,
+            encoders,
+            specs,
+            device=device,
+            im_grid=int(args.im_grid),
+            gen_seq_len=int(args.gen_seq_len),
+            ehr_seq_len=int(args.ehr_seq_len),
         ),
         "stage2_fusion": build_real_stage2(cohort, stage2, device=device),
         "stage3_decoders": build_real_stage3(
-            cohort, records, args.decoder_ckpt, device=device, base_grid=int(args.base_grid)
+            cohort,
+            records,
+            args.decoder_ckpt,
+            device=device,
+            base_grid=int(args.base_grid),
         ),
         "stage4_evaluation": build_real_stage4(cohort, fusion, adapters, device=device),
         "stage5_benchmarks": build_real_stage5(cohort, fusion, adapters, device=device),
@@ -176,7 +243,10 @@ def main(argv: list[str] | None = None) -> int:
 
     for battery_id, built in batteries.items():
         path = out_dir / BATTERY_FILES[battery_id]
-        path.write_text(json.dumps(built["metrics"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        path.write_text(
+            json.dumps(built["metrics"], indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
         print(f"[STAGE4] Wrote {path.name}")
 
     index = {
@@ -196,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
         "cohort": cohort.availability(),
         "provenance": cohort.provenance,
     }
-    (out_dir / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (out_dir / "index.json").write_text(
+        json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     unavailable = len(cohort.unavailable)
     print(

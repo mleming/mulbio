@@ -1,4 +1,5 @@
 """Self-supervised JEPA step helpers and EMA momentum schedules."""
+
 from __future__ import annotations
 
 import math
@@ -8,7 +9,9 @@ import torch
 from mulbio.models.genomic_jepa import GenomicJEPA
 
 
-def cosine_ema_momentum(step: int, max_steps: int, base_momentum: float = 0.996) -> float:
+def cosine_ema_momentum(
+    step: int, max_steps: int, base_momentum: float = 0.996
+) -> float:
     """Anneal EMA target encoder momentum from `base_momentum` toward `1.0` on a cosine schedule.
 
     Args:

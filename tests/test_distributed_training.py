@@ -18,6 +18,7 @@ look exactly the same.
 Two ranks of gloo on CPU test the plumbing, not the hardware; NCCL on real GPUs
 is not reachable from CI.
 """
+
 from __future__ import annotations
 
 import socket
@@ -30,7 +31,8 @@ import pytest
 import torch
 
 pytestmark = pytest.mark.skipif(
-    not torch.distributed.is_available(), reason="torch.distributed unavailable in this build"
+    not torch.distributed.is_available(),
+    reason="torch.distributed unavailable in this build",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,7 +102,9 @@ _PORT_RACE = ("address already in use", "connection refused", "connection reset"
 _ATTEMPTS = 3
 
 
-def _launch(tmp_path: Path, script: Path, *, wrap: bool, attempt: int) -> tuple[int, str, list[Path]]:
+def _launch(
+    tmp_path: Path, script: Path, *, wrap: bool, attempt: int
+) -> tuple[int, str, list[Path]]:
     port = _free_port()
     outs = [tmp_path / f"rank{r}_try{attempt}.pt" for r in range(2)]
     procs = []
@@ -116,8 +120,15 @@ def _launch(tmp_path: Path, script: Path, *, wrap: bool, attempt: int) -> tuple[
             "OUT": str(outs[rank]),
             "OMP_NUM_THREADS": "1",
         }
-        procs.append(subprocess.Popen([sys.executable, str(script)], env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        procs.append(
+            subprocess.Popen(
+                [sys.executable, str(script)],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
     worst, errors = 0, []
     for rank, proc in enumerate(procs):
         try:
@@ -140,7 +151,9 @@ def _run_two_ranks(tmp_path: Path, *, wrap: bool) -> tuple[torch.Tensor, torch.T
     for attempt in range(_ATTEMPTS):
         code, errors, outs = _launch(tmp_path, script, wrap=wrap, attempt=attempt)
         if code == 0:
-            return torch.load(outs[0], weights_only=True), torch.load(outs[1], weights_only=True)
+            return torch.load(outs[0], weights_only=True), torch.load(
+                outs[1], weights_only=True
+            )
         last = errors
         if not any(sig in errors.lower() for sig in _PORT_RACE):
             break
@@ -151,7 +164,10 @@ def _run_two_ranks(tmp_path: Path, *, wrap: bool) -> tuple[torch.Tensor, torch.T
 def test_ddp_shares_gradients_across_ranks(tmp_path: Path) -> None:
     left, right = _run_two_ranks(tmp_path, wrap=True)
     torch.testing.assert_close(
-        left, right, rtol=1e-6, atol=1e-7,
+        left,
+        right,
+        rtol=1e-6,
+        atol=1e-7,
         msg=lambda default: (
             "two ranks ended a step with different weights, so gradients were never "
             "all-reduced: the trunk's forward entry point is not reaching DDP's `forward`, "
@@ -175,4 +191,6 @@ def test_single_process_runs_report_themselves_as_not_distributed() -> None:
 
     ctx, device = init_distributed()
     assert not ctx.enabled and ctx.world_size == 1 and ctx.is_main
-    assert device is None, "a single-process run must keep the device the caller resolved"
+    assert (
+        device is None
+    ), "a single-process run must keep the device the caller resolved"

@@ -183,8 +183,14 @@ def test_a_published_baseline_must_cite_its_source() -> None:
 
 
 def test_a_cited_published_baseline_is_accepted() -> None:
-    r = BenchmarkResult("x", 0.8, "AUROC", baseline=0.75, baseline_tier=TIER_LITERATURE,
-                        baseline_source="MedFuse, MLHC 2022, Table 2")
+    r = BenchmarkResult(
+        "x",
+        0.8,
+        "AUROC",
+        baseline=0.75,
+        baseline_tier=TIER_LITERATURE,
+        baseline_source="MedFuse, MLHC 2022, Table 2",
+    )
     assert r.to_dict()["baseline_tier_label"] == "published"
     assert r.to_dict()["baseline_source"] == "MedFuse, MLHC 2022, Table 2"
 
@@ -200,4 +206,9 @@ def test_a_tier_without_a_baseline_is_rejected() -> None:
 
 
 def test_tier_labels_cover_every_tier() -> None:
-    assert sorted(TIER_LABELS) == [TIER_ANALYTIC, TIER_SAME_SPLIT, TIER_EXTERNAL, TIER_LITERATURE]
+    assert sorted(TIER_LABELS) == [
+        TIER_ANALYTIC,
+        TIER_SAME_SPLIT,
+        TIER_EXTERNAL,
+        TIER_LITERATURE,
+    ]

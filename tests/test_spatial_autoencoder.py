@@ -23,7 +23,9 @@ def ae(**kw) -> ImagingSpatialAutoencoder:
 def test_latent_is_spatial_not_a_vector() -> None:
     m = ae()
     out = m(torch.randn(2, 1, 32, 32, 32))
-    assert out.latent.dim() == 5, f"latent is {out.latent.dim()}-D, expected (B, C, D, H, W)"
+    assert (
+        out.latent.dim() == 5
+    ), f"latent is {out.latent.dim()}-D, expected (B, C, D, H, W)"
     assert tuple(out.latent.shape[1:]) == (4, 8, 8, 8)
 
 
@@ -50,9 +52,12 @@ def test_it_takes_no_conditioning() -> None:
     import inspect
 
     params = set(inspect.signature(ImagingSpatialAutoencoder.forward).parameters)
-    assert not params & {"z_jepa", "z", "cond", "condition"}, (
-        f"forward takes a conditioning argument: {sorted(params)}"
-    )
+    assert not params & {
+        "z_jepa",
+        "z",
+        "cond",
+        "condition",
+    }, f"forward takes a conditioning argument: {sorted(params)}"
 
 
 def test_kl_is_a_regulariser_not_a_prior() -> None:
@@ -70,7 +75,9 @@ def test_encode_returns_the_mean_by_default() -> None:
     v = torch.randn(1, 1, 16, 16, 16)
     with torch.no_grad():
         a, b = m.encode(v), m.encode(v)
-    assert torch.equal(a, b), "encode() is stochastic by default; stage B needs the mean"
+    assert torch.equal(
+        a, b
+    ), "encode() is stochastic by default; stage B needs the mean"
 
 
 def test_encode_can_sample() -> None:
@@ -108,8 +115,12 @@ def test_ch_mult_must_match_the_stage_count() -> None:
 def test_gradients_reach_both_halves() -> None:
     m = ae()
     m(torch.randn(2, 1, 16, 16, 16)).loss.backward()
-    enc = any(p.grad is not None and p.grad.abs().sum() > 0 for p in m.encoder.parameters())
-    dec = any(p.grad is not None and p.grad.abs().sum() > 0 for p in m.decoder.parameters())
+    enc = any(
+        p.grad is not None and p.grad.abs().sum() > 0 for p in m.encoder.parameters()
+    )
+    dec = any(
+        p.grad is not None and p.grad.abs().sum() > 0 for p in m.decoder.parameters()
+    )
     assert enc and dec, f"gradient reached encoder={enc} decoder={dec}"
 
 

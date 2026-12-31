@@ -239,7 +239,11 @@ def _read_biff8_xls_rows_pure(xls_path: Path) -> list[dict[str, Any]]:
 
     for name, obj_type, start_s, sz in entries_list:
         if obj_type == 2 and name.lower() in ("workbook", "book"):
-            if sz < mini_cutoff and root_start < 0xFFFFFFFC and minifat_start < 0xFFFFFFFC:
+            if (
+                sz < mini_cutoff
+                and root_start < 0xFFFFFFFC
+                and minifat_start < 0xFFFFFFFC
+            ):
                 mini_stream = _read_chain(root_start, root_size)
                 mfat_bytes = _read_chain(minifat_start)
                 mfat = struct.unpack(f"<{len(mfat_bytes) // 4}I", mfat_bytes)
@@ -305,10 +309,14 @@ def _read_biff8_xls_rows_pure(xls_path: Path) -> list[dict[str, Any]]:
                 is_16 = bool(flags & 0x01)
                 has_ext = bool(flags & 0x04)
                 has_rich = bool(flags & 0x08)
-                rt_runs = struct.unpack_from("<H", frags[f_idx], f_pos)[0] if has_rich else 0
+                rt_runs = (
+                    struct.unpack_from("<H", frags[f_idx], f_pos)[0] if has_rich else 0
+                )
                 if has_rich:
                     f_pos += 2
-                ext_sz = struct.unpack_from("<I", frags[f_idx], f_pos)[0] if has_ext else 0
+                ext_sz = (
+                    struct.unpack_from("<I", frags[f_idx], f_pos)[0] if has_ext else 0
+                )
                 if has_ext:
                     f_pos += 4
 
@@ -326,7 +334,11 @@ def _read_biff8_xls_rows_pure(xls_path: Path) -> list[dict[str, Any]]:
                     step = 2 if is_16 else 1
                     take = min(rem, (len(cur_b) - f_pos) // step)
                     raw_slice = cur_b[f_pos : f_pos + take * step]
-                    chars.append(raw_slice.decode("utf-16le" if is_16 else "latin1", errors="replace"))
+                    chars.append(
+                        raw_slice.decode(
+                            "utf-16le" if is_16 else "latin1", errors="replace"
+                        )
+                    )
                     f_pos += take * step
                     rem -= take
                 sst.append("".join(chars))
@@ -394,14 +406,19 @@ def _read_biff8_xls_rows_pure(xls_path: Path) -> list[dict[str, Any]]:
     headers = [str(cells.get((0, c), "")).strip() for c in range(max_c + 1)]
     out_rows: list[dict[str, Any]] = []
     for r in range(1, max_r + 1):
-        row_dict = {headers[c]: cells.get((r, c)) for c in range(max_c + 1) if headers[c]}
+        row_dict = {
+            headers[c]: cells.get((r, c)) for c in range(max_c + 1) if headers[c]
+        }
         if any(v is not None and str(v).strip() != "" for v in row_dict.values()):
             out_rows.append(row_dict)
     return out_rows
 
 
 def _load_spreadsheet_rows(raw_dir: Path) -> list[dict[str, Any]]:
-    for cand_csv in (*sorted(raw_dir.glob("IXI*.csv")), *sorted(raw_dir.glob("IXI*.tsv"))):
+    for cand_csv in (
+        *sorted(raw_dir.glob("IXI*.csv")),
+        *sorted(raw_dir.glob("IXI*.tsv")),
+    ):
         delim = "\t" if cand_csv.suffix.lower() == ".tsv" else ","
         with open(cand_csv, "r", encoding="utf-8", errors="ignore", newline="") as fh:
             return list(csv.DictReader(fh, delimiter=delim))
@@ -456,7 +473,9 @@ def load_ixi_demographics(raw_dir: Path) -> dict[str, dict[str, Any]]:
 
     for row in rows:
         norm_row = {str(k).strip().upper(): v for k, v in row.items() if k}
-        raw_id = norm_row.get("IXI_ID") or norm_row.get("SUBJECT_ID") or norm_row.get("ID")
+        raw_id = (
+            norm_row.get("IXI_ID") or norm_row.get("SUBJECT_ID") or norm_row.get("ID")
+        )
         sid = normalize_ixi_subject_id(raw_id)
         if not sid:
             continue
@@ -483,7 +502,9 @@ def load_ixi_demographics(raw_dir: Path) -> dict[str, dict[str, Any]]:
             except (TypeError, ValueError):
                 pass
         if age_val is None and study_iso and dob_iso:
-            diff_y = (date.fromisoformat(study_iso) - date.fromisoformat(dob_iso)).days / 365.25
+            diff_y = (
+                date.fromisoformat(study_iso) - date.fromisoformat(dob_iso)
+            ).days / 365.25
             if 10.0 <= diff_y <= 115.0:
                 age_val = round(diff_y, 4)
         if age_val is not None:
@@ -508,7 +529,9 @@ def load_ixi_demographics(raw_dir: Path) -> dict[str, dict[str, Any]]:
     return by_sid
 
 
-def discover_ixi_volumes(raw_dir: Path, include_dti: bool = False) -> list[RawVolumeSource]:
+def discover_ixi_volumes(
+    raw_dir: Path, include_dti: bool = False
+) -> list[RawVolumeSource]:
     found: list[RawVolumeSource] = []
     seen_keys: set[tuple[str, str]] = set()
 
@@ -551,7 +574,9 @@ def discover_ixi_volumes(raw_dir: Path, include_dti: bool = False) -> list[RawVo
         try:
             with tarfile.open(tp, mode="r:*") as tf:
                 for member in tf:
-                    if member.isfile() and member.name.lower().endswith((".nii.gz", ".nii")):
+                    if member.isfile() and member.name.lower().endswith(
+                        (".nii.gz", ".nii")
+                    ):
                         _register(member.name, "tar", tp, member.name)
         except (tarfile.TarError, OSError):
             continue
@@ -559,14 +584,18 @@ def discover_ixi_volumes(raw_dir: Path, include_dti: bool = False) -> list[RawVo
     return sorted(found, key=lambda s: (s.subject_id, s.series_tag))
 
 
-def canonicalize_ixi_volume(src: RawVolumeSource, dst_nii_gz: Path) -> tuple[list[int], list[float]]:
+def canonicalize_ixi_volume(
+    src: RawVolumeSource, dst_nii_gz: Path
+) -> tuple[list[int], list[float]]:
     """Convert raw IXI NIfTI (from file or `.tar` stream) into canonical RAS+ 3D `.nii.gz`."""
     nib = require_nibabel("IXI NIfTI canonicalization")
     if src.source_kind == "file":
         img_ras = nib.as_closest_canonical(nib.load(str(src.outer_path)))
         arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
         affine = np.asarray(img_ras.affine, dtype=np.float32)
-        spacing = [float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]]
+        spacing = [
+            float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]
+        ]
     else:
         suffix = ".nii.gz" if src.member_name.lower().endswith(".nii.gz") else ".nii"
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp_in:
@@ -579,7 +608,10 @@ def canonicalize_ixi_volume(src: RawVolumeSource, dst_nii_gz: Path) -> tuple[lis
             img_ras = nib.as_closest_canonical(nib.load(tmp_in.name))
             arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
             affine = np.asarray(img_ras.affine, dtype=np.float32)
-            spacing = [float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]]
+            spacing = [
+                float(z) if float(z) > 0 else 1.0
+                for z in img_ras.header.get_zooms()[:3]
+            ]
 
     if arr.ndim == 4:
         arr = arr[..., 0]
@@ -601,13 +633,29 @@ def canonicalize_ixi_volume(src: RawVolumeSource, dst_nii_gz: Path) -> tuple[lis
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="IXI Step 2 (1_raw tarballs + IXI.xls -> 2_preprocessed RAS+ NIfTIs).")
+    p = argparse.ArgumentParser(
+        description="IXI Step 2 (1_raw tarballs + IXI.xls -> 2_preprocessed RAS+ NIfTIs)."
+    )
     p.add_argument("--raw-dir", type=Path, default=RAW_DIR)
     p.add_argument("--out-dir", type=Path, default=PREPROC_DIR)
-    p.add_argument("--subjects", nargs="+", default=None, help="Restrict to specific IXI IDs (e.g. IXI002 IXI012).")
-    p.add_argument("--max-subjects", type=int, default=0, help="0 = process all discovered subjects.")
+    p.add_argument(
+        "--subjects",
+        nargs="+",
+        default=None,
+        help="Restrict to specific IXI IDs (e.g. IXI002 IXI012).",
+    )
+    p.add_argument(
+        "--max-subjects",
+        type=int,
+        default=0,
+        help="0 = process all discovered subjects.",
+    )
     p.add_argument("--body-part", type=str, default="brain")
-    p.add_argument("--include-dti", action="store_true", help="Include DTI volumes if IXI-DTI.tar is present.")
+    p.add_argument(
+        "--include-dti",
+        action="store_true",
+        help="Include DTI volumes if IXI-DTI.tar is present.",
+    )
     p.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -621,7 +669,9 @@ def main(argv: list[str] | None = None) -> int:
     body_part = normalize_body_part(args.body_part)
 
     if not raw_dir.is_dir():
-        raise FileNotFoundError(f"IXI raw directory not found: {raw_dir}. Run `1_download.py` first.")
+        raise FileNotFoundError(
+            f"IXI raw directory not found: {raw_dir}. Run `1_download.py` first."
+        )
 
     sources = discover_ixi_volumes(raw_dir, include_dti=args.include_dti)
     if not sources:
@@ -702,7 +752,9 @@ def main(argv: list[str] | None = None) -> int:
             "dataset": DATASET_NAME,
             "subject_id": sid,
             "t0_iso": t0_iso,
-            "t0_source": "ixi_study_date" if sid in demo_by_sid else "ixi_default_anchor",
+            "t0_source": (
+                "ixi_study_date" if sid in demo_by_sid else "ixi_default_anchor"
+            ),
             "date_shift_note": "",
             "modalities_present": ["im"],
             "static_covariates": static_covs,

@@ -15,6 +15,7 @@ The trunk is frozen by default and produces contextual token embeddings that
 replace the lookup table. Everything downstream - value projection, time MLP,
 temporal transformer, JEPA masking, EMA target - is unchanged.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -77,7 +78,9 @@ class PretrainedTextEmbedder(nn.Module):
             backbone, inferred = load_hf_backbone(model_name)
             hidden_size = inferred
         if hidden_size is None:
-            raise ValueError("hidden_size is required when a backbone is supplied directly.")
+            raise ValueError(
+                "hidden_size is required when a backbone is supplied directly."
+            )
 
         self.model_name = model_name
         self.hidden_size = int(hidden_size)
@@ -97,7 +100,9 @@ class PretrainedTextEmbedder(nn.Module):
             self.backbone.eval()
         return self
 
-    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """`[B, L]` token ids -> `[B, L, embed_dim]` contextual embeddings."""
         if attention_mask is None:
             attention_mask = (input_ids != 0).long()

@@ -74,7 +74,9 @@ def test_registry_only_lists_cohorts_that_publish_a_split() -> None:
 
 
 def test_validate_fold_is_renamed_to_val(tmp_path: Path) -> None:
-    write_split(tmp_path / SPLIT_NAME, [("1", "train"), ("2", "validate"), ("3", "test")])
+    write_split(
+        tmp_path / SPLIT_NAME, [("1", "train"), ("2", "validate"), ("3", "test")]
+    )
     got = load_official_assignment("mimic_iv", raw_dir=tmp_path)
     assert got == {"1": "train", "2": "val", "3": "test"}
 
@@ -92,7 +94,10 @@ def test_found_in_the_mimic_cxr_jpg_subdirectory(tmp_path: Path) -> None:
 
 def test_many_dicom_rows_per_subject_collapse_to_one_fold(tmp_path: Path) -> None:
     write_split(tmp_path / SPLIT_NAME, [("7", "train")] * 5 + [("8", "test")] * 3)
-    assert load_official_assignment("mimic_iv", raw_dir=tmp_path) == {"7": "train", "8": "test"}
+    assert load_official_assignment("mimic_iv", raw_dir=tmp_path) == {
+        "7": "train",
+        "8": "test",
+    }
 
 
 def test_subject_in_two_folds_is_rejected(tmp_path: Path) -> None:
@@ -129,16 +134,26 @@ def test_cohort_without_a_published_split_cannot_be_asked_for_one() -> None:
 
 
 def test_resolve_is_inert_for_cohorts_without_a_published_split() -> None:
-    assert resolve_official_split("oasis", use_official_split=True) == ("hash", None, {})
+    assert resolve_official_split("oasis", use_official_split=True) == (
+        "hash",
+        None,
+        {},
+    )
 
 
 def test_resolve_is_inert_when_switched_off() -> None:
-    assert resolve_official_split("mimic_iv", use_official_split=False) == ("hash", None, {})
+    assert resolve_official_split("mimic_iv", use_official_split=False) == (
+        "hash",
+        None,
+        {},
+    )
 
 
 def test_resolve_reports_provenance(tmp_path: Path) -> None:
     write_split(tmp_path / SPLIT_NAME, [("1", "train"), ("2", "train"), ("3", "test")])
-    source, assignment, prov = resolve_official_split("mimic_iv", True, raw_dir=tmp_path)
+    source, assignment, prov = resolve_official_split(
+        "mimic_iv", True, raw_dir=tmp_path
+    )
     assert source == "mimic_cxr_2.0.0"
     assert assignment == {"1": "train", "2": "train", "3": "test"}
     assert prov["published_subjects"] == 3
@@ -163,7 +178,9 @@ def test_published_folds_are_honoured_verbatim(tmp_path: Path) -> None:
     out.verify_disjoint()
 
 
-def test_ratios_apply_only_to_subjects_the_published_split_omits(tmp_path: Path) -> None:
+def test_ratios_apply_only_to_subjects_the_published_split_omits(
+    tmp_path: Path,
+) -> None:
     published = [f"p{i}" for i in range(4)]
     local = [f"L{i}" for i in range(20)]
     external = {s: "test" for s in published}
@@ -177,7 +194,9 @@ def test_ratios_apply_only_to_subjects_the_published_split_omits(tmp_path: Path)
     # every published subject in test, and the 20 local ones cut 50/25/25 among themselves
     assert set(published) <= set(out.test)
     assert sum(1 for s in out.train if s.startswith("L")) == 10
-    assert len(out.train) == 10, "published subjects must not inflate the local train cut"
+    assert (
+        len(out.train) == 10
+    ), "published subjects must not inflate the local train cut"
     out.verify_disjoint()
 
 
@@ -199,7 +218,9 @@ def test_bad_fold_name_in_an_external_assignment_is_rejected(tmp_path: Path) -> 
         build_stratified_subject_splits(
             dataset="mimic_iv",
             records=records_for(["1", "2"], tmp_path),
-            external_assignment={"1": "validate"},  # must already be normalised to "val"
+            external_assignment={
+                "1": "validate"
+            },  # must already be normalised to "val"
         )
 
 
@@ -289,19 +310,29 @@ def test_overlap_with_cohort_counts_matches() -> None:
 # changed seed was silently ignored despite the docstring promising otherwise.
 
 
-def _frozen(tmp_path: Path, seed: int = 42, ratios: tuple[float, float, float] = (0.8, 0.1, 0.1)):
+def _frozen(
+    tmp_path: Path, seed: int = 42, ratios: tuple[float, float, float] = (0.8, 0.1, 0.1)
+):
     import torch
 
     sids = [f"s{i}" for i in range(20)]
     for s in sids:
         d = tmp_path / s / "ehr_tab"
         d.mkdir(parents=True, exist_ok=True)
-        torch.save({"values": torch.zeros(2, 3), "days_from_t0": torch.zeros(2)}, d / "e.pt")
+        torch.save(
+            {"values": torch.zeros(2, 3), "days_from_t0": torch.zeros(2)}, d / "e.pt"
+        )
     recs = [
         TensorEventRecord(
-            dataset="oasis", subject_id=s, modality="ehr_tab", t0_iso="2000-01-01",
-            acq_date_iso="2000-01-01", days_from_t0=0.0, is_static=False,
-            rel_path=f"{s}/ehr_tab/e.pt", abs_path=tmp_path / s / "ehr_tab" / "e.pt",
+            dataset="oasis",
+            subject_id=s,
+            modality="ehr_tab",
+            t0_iso="2000-01-01",
+            acq_date_iso="2000-01-01",
+            days_from_t0=0.0,
+            is_static=False,
+            rel_path=f"{s}/ehr_tab/e.pt",
+            abs_path=tmp_path / s / "ehr_tab" / "e.pt",
         )
         for s in sids
     ]
@@ -317,7 +348,11 @@ def test_a_matching_configuration_is_accepted(tmp_path: Path) -> None:
 
     path = _frozen(tmp_path)
     _, assignment = build_subject_dataset_splits(
-        dataset="oasis", tier_root=tmp_path, split_file=path, seed=42, ratios=(0.8, 0.1, 0.1)
+        dataset="oasis",
+        tier_root=tmp_path,
+        split_file=path,
+        seed=42,
+        ratios=(0.8, 0.1, 0.1),
     )
     assert len(assignment.train) + len(assignment.val) + len(assignment.test) == 20
 
@@ -328,7 +363,10 @@ def test_a_changed_seed_no_longer_passes_silently(tmp_path: Path) -> None:
     path = _frozen(tmp_path)
     with pytest.raises(ValueError, match="seed: file=42 requested=1337"):
         build_subject_dataset_splits(
-            dataset="oasis", tier_root=tmp_path, split_file=path, seed=1337,
+            dataset="oasis",
+            tier_root=tmp_path,
+            split_file=path,
+            seed=1337,
             ratios=(0.8, 0.1, 0.1),
         )
 
@@ -339,7 +377,10 @@ def test_changed_ratios_are_rejected(tmp_path: Path) -> None:
     path = _frozen(tmp_path)
     with pytest.raises(ValueError, match="ratios"):
         build_subject_dataset_splits(
-            dataset="oasis", tier_root=tmp_path, split_file=path, seed=42,
+            dataset="oasis",
+            tier_root=tmp_path,
+            split_file=path,
+            seed=42,
             ratios=(0.7, 0.15, 0.15),
         )
 
@@ -351,7 +392,11 @@ def test_equivalent_unnormalized_ratios_are_not_a_mismatch(tmp_path: Path) -> No
 
     path = _frozen(tmp_path)
     _, assignment = build_subject_dataset_splits(
-        dataset="oasis", tier_root=tmp_path, split_file=path, seed=42, ratios=(8.0, 1.0, 1.0)
+        dataset="oasis",
+        tier_root=tmp_path,
+        split_file=path,
+        seed=42,
+        ratios=(8.0, 1.0, 1.0),
     )
     assert assignment.ratios == pytest.approx((0.8, 0.1, 0.1))
 

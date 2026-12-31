@@ -100,11 +100,17 @@ def test_stage3_cli_defaults_to_native_resolution() -> None:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        args = [a for a in node.args if isinstance(a, ast.Constant) and a.value == "--base-grid"]
+        args = [
+            a
+            for a in node.args
+            if isinstance(a, ast.Constant) and a.value == "--base-grid"
+        ]
         if not args:
             continue
         for kw in node.keywords:
             if kw.arg == "default" and isinstance(kw.value, ast.Constant):
                 found.append(int(kw.value.value))
     assert found, "--base-grid argument not found"
-    assert all(v == 128 for v in found), f"--base-grid defaults to {found}, expected 128"
+    assert all(
+        v == 128 for v in found
+    ), f"--base-grid defaults to {found}, expected 128"

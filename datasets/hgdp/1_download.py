@@ -44,8 +44,13 @@ if str(DATASETS_DIR) not in sys.path:
 try:
     from _download_utils import cohort_raw_dir
 except ImportError:
+
     def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
-        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+        return (
+            override.resolve()
+            if override is not None
+            else Path(script_file).resolve().parent / "1_raw"
+        )
 
 
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
@@ -80,9 +85,7 @@ RELEASES: dict[str, HGDPReleaseSpec] = {
             "ftp://ftp.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/stat_phasing",
             "https://ftp.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/stat_phasing",
         ),
-        vcf_patterns=(
-            "hgdp_wgs.20190516.statphase.autosomes.chr{chrom}.vcf.gz",
-        ),
+        vcf_patterns=("hgdp_wgs.20190516.statphase.autosomes.chr{chrom}.vcf.gz",),
         metadata_urls=(
             "ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/metadata/hgdp_wgs.20190516.metadata.txt",
             "http://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/metadata/hgdp_wgs.20190516.metadata.txt",
@@ -100,9 +103,7 @@ RELEASES: dict[str, HGDPReleaseSpec] = {
             "ftp://ftp.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516",
             "https://ftp.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516",
         ),
-        vcf_patterns=(
-            "hgdp_wgs.20190516.full.chr{chrom}.vcf.gz",
-        ),
+        vcf_patterns=("hgdp_wgs.20190516.full.chr{chrom}.vcf.gz",),
         metadata_urls=(
             "ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/metadata/hgdp_wgs.20190516.metadata.txt",
             "http://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/metadata/hgdp_wgs.20190516.metadata.txt",
@@ -118,9 +119,7 @@ RELEASES: dict[str, HGDPReleaseSpec] = {
             "https://storage.googleapis.com/gcp-public-data--gnomad/release/3.1.2/vcf/genomes",
             "https://gnomad-public-us-east-1.s3.amazonaws.com/release/3.1.2/vcf/genomes",
         ),
-        vcf_patterns=(
-            "gnomad.genomes.v3.1.2.hgdp_tgp.chr{chrom}.vcf.bgz",
-        ),
+        vcf_patterns=("gnomad.genomes.v3.1.2.hgdp_tgp.chr{chrom}.vcf.bgz",),
         metadata_urls=(
             "https://storage.googleapis.com/gcp-public-data--gnomad/release/3.1.2/metadata/genomes/gnomad.genomes.v3.1.2.hgdp_1kg_subset_sample_meta.tsv.bgz",
             "https://gnomad-public-us-east-1.s3.amazonaws.com/release/3.1.2/metadata/genomes/gnomad.genomes.v3.1.2.hgdp_1kg_subset_sample_meta.tsv.bgz",
@@ -129,7 +128,9 @@ RELEASES: dict[str, HGDPReleaseSpec] = {
 }
 
 _HREF_RE = re.compile(r'href=["\']([^"\'?#]+)["\']', re.IGNORECASE)
-_CHROM_TOKEN_RE = re.compile(r"(?:^|[._-])chr(?P<chrom>[0-9]{1,2}|X|Y|MT)(?:[._-]|$)", re.IGNORECASE)
+_CHROM_TOKEN_RE = re.compile(
+    r"(?:^|[._-])chr(?P<chrom>[0-9]{1,2}|X|Y|MT)(?:[._-]|$)", re.IGNORECASE
+)
 _CURL_BIN = shutil.which("curl")
 
 
@@ -144,7 +145,9 @@ def _local_dest_filename(remote_filename: str) -> str:
     return remote_filename
 
 
-def ensure_local_space(target_dir: Path, required_bytes: int, min_free_gb: float) -> None:
+def ensure_local_space(
+    target_dir: Path, required_bytes: int, min_free_gb: float
+) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_bytes = shutil.disk_usage(target_dir).free
     floor_bytes = int(min_free_gb * (1024**3))
@@ -202,7 +205,11 @@ def verify_bgzf_eof(path: Path) -> bool:
 def _probe_url(url: str, timeout_sec: float = 15.0) -> tuple[int | None, str]:
     if url.startswith("file://"):
         lp = Path(urllib.request.url2pathname(url[7:]))
-        return (lp.stat().st_size, "ok") if lp.is_file() else (None, "local file not found")
+        return (
+            (lp.stat().st_size, "ok")
+            if lp.is_file()
+            else (None, "local file not found")
+        )
 
     if url.startswith("ftp://"):
         if _CURL_BIN:
@@ -213,7 +220,9 @@ def _probe_url(url: str, timeout_sec: float = 15.0) -> tuple[int | None, str]:
                 check=False,
             )
             if res.returncode == 0:
-                m = re.search(r"Content-Length:\s*(\d+)", res.stdout, flags=re.IGNORECASE)
+                m = re.search(
+                    r"Content-Length:\s*(\d+)", res.stdout, flags=re.IGNORECASE
+                )
                 return (int(m.group(1)) if m else 0, "ok")
             msg = (res.stderr or f"curl exit {res.returncode}").strip()
             return (None, msg.splitlines()[-1] if msg else "ftp probe failed")
@@ -224,7 +233,9 @@ def _probe_url(url: str, timeout_sec: float = 15.0) -> tuple[int | None, str]:
         except Exception as exc:
             return (None, f"{type(exc).__name__}: {exc}")
 
-    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "mulbio-hgdp-downloader/1.1"})
+    req = urllib.request.Request(
+        url, method="HEAD", headers={"User-Agent": "mulbio-hgdp-downloader/1.1"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             clen = resp.headers.get("Content-Length")
@@ -233,15 +244,25 @@ def _probe_url(url: str, timeout_sec: float = 15.0) -> tuple[int | None, str]:
         if err.code in (403, 405):
             req_g = urllib.request.Request(
                 url,
-                headers={"User-Agent": "mulbio-hgdp-downloader/1.1", "Range": "bytes=0-0"},
+                headers={
+                    "User-Agent": "mulbio-hgdp-downloader/1.1",
+                    "Range": "bytes=0-0",
+                },
             )
             try:
                 with urllib.request.urlopen(req_g, timeout=timeout_sec) as resp:
                     cr = resp.headers.get("Content-Range", "")
-                    sz = int(cr.rsplit("/", 1)[-1]) if ("/" in cr and cr.rsplit("/", 1)[-1].isdigit()) else 0
+                    sz = (
+                        int(cr.rsplit("/", 1)[-1])
+                        if ("/" in cr and cr.rsplit("/", 1)[-1].isdigit())
+                        else 0
+                    )
                     return (sz, "ok")
             except Exception as exc2:
-                return (None, f"HTTP {err.code} / Range GET {type(exc2).__name__}: {exc2}")
+                return (
+                    None,
+                    f"HTTP {err.code} / Range GET {type(exc2).__name__}: {exc2}",
+                )
         return (None, f"HTTP {err.code} {err.reason}")
     except ssl.SSLError as ssl_err:
         return (None, f"SSLError: {ssl_err}")
@@ -252,18 +273,35 @@ def _probe_url(url: str, timeout_sec: float = 15.0) -> tuple[int | None, str]:
 def _discover_index_filenames(base_url: str, timeout_sec: float = 15.0) -> list[str]:
     if base_url.startswith("file://"):
         lp = Path(urllib.request.url2pathname(base_url[7:]))
-        return sorted(p.name for p in lp.iterdir() if p.is_file()) if lp.is_dir() else []
+        return (
+            sorted(p.name for p in lp.iterdir() if p.is_file()) if lp.is_dir() else []
+        )
     if base_url.startswith("ftp://") and _CURL_BIN:
         res = subprocess.run(
-            [_CURL_BIN, "-fsSL", "--list-only", "--max-time", str(int(max(5, timeout_sec))), base_url.rstrip("/") + "/"],
+            [
+                _CURL_BIN,
+                "-fsSL",
+                "--list-only",
+                "--max-time",
+                str(int(max(5, timeout_sec))),
+                base_url.rstrip("/") + "/",
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
         if res.returncode == 0:
-            return sorted({ln.strip() for ln in res.stdout.splitlines() if ln.strip() and not ln.startswith(".")})
+            return sorted(
+                {
+                    ln.strip()
+                    for ln in res.stdout.splitlines()
+                    if ln.strip() and not ln.startswith(".")
+                }
+            )
         return []
-    req = urllib.request.Request(base_url.rstrip("/") + "/", headers={"User-Agent": "mulbio-hgdp-downloader/1.1"})
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/", headers={"User-Agent": "mulbio-hgdp-downloader/1.1"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
@@ -287,7 +325,11 @@ def resolve_chrom_urls_for_spec(
     bases = (
         [explicit_base.rstrip("/")]
         if explicit_base
-        else ([env_base.rstrip("/")] if env_base else [b.rstrip("/") for b in spec.vcf_bases])
+        else (
+            [env_base.rstrip("/")]
+            if env_base
+            else [b.rstrip("/") for b in spec.vcf_bases]
+        )
     )
 
     diags: list[str] = []
@@ -328,11 +370,19 @@ def resolve_chrom_urls_for_spec(
                 tbi_remote = f"{remote_name}.tbi"
                 tbi_sz, _ = _probe_url(f"{base}/{tbi_remote}", timeout_sec=timeout_sec)
                 if tbi_remote in listing or tbi_sz is not None:
-                    candidate_items.append((_local_dest_filename(tbi_remote), f"{base}/{tbi_remote}", tbi_sz or 0))
+                    candidate_items.append(
+                        (
+                            _local_dest_filename(tbi_remote),
+                            f"{base}/{tbi_remote}",
+                            tbi_sz or 0,
+                        )
+                    )
 
         if any(fn.endswith(".vcf.gz") for fn, _, _ in candidate_items):
             return candidate_items, diags
-        diags.append(f"  - [{spec.name}] {base}: {first_err or 'no matching chr VCFs found'}")
+        diags.append(
+            f"  - [{spec.name}] {base}: {first_err or 'no matching chr VCFs found'}"
+        )
 
     return [], diags
 
@@ -353,7 +403,16 @@ def resolve_metadata_url(
             ]
         )
         for fn in _discover_index_filenames(base, timeout_sec=timeout_sec):
-            if any(fn.lower().endswith(ext) for ext in (".metadata.txt", "_metadata.tsv", ".tsv.bgz", ".panel", "sample_info.tsv")):
+            if any(
+                fn.lower().endswith(ext)
+                for ext in (
+                    ".metadata.txt",
+                    "_metadata.tsv",
+                    ".tsv.bgz",
+                    ".panel",
+                    "sample_info.tsv",
+                )
+            ):
                 candidates.append(f"{base}/{fn}")
     candidates.extend(spec.metadata_urls)
 
@@ -365,7 +424,9 @@ def resolve_metadata_url(
     return None
 
 
-def download_file_atomic(url: str, dest: Path, timeout_sec: float = 60.0) -> tuple[int, str]:
+def download_file_atomic(
+    url: str, dest: Path, timeout_sec: float = 60.0
+) -> tuple[int, str]:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.parent / f".part_{dest.name}"
 
@@ -373,7 +434,9 @@ def download_file_atomic(url: str, dest: Path, timeout_sec: float = 60.0) -> tup
         cmd = [_CURL_BIN, "-fL", "--retry", "3", "-C", "-", "-o", str(part), url]
         res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
-            raise RuntimeError(f"curl FTP download failed (exit {res.returncode}) for {url}")
+            raise RuntimeError(
+                f"curl FTP download failed (exit {res.returncode}) for {url}"
+            )
     else:
         existing = part.stat().st_size if part.is_file() else 0
         headers = {"User-Agent": "mulbio-hgdp-downloader/1.1"}
@@ -404,8 +467,15 @@ def download_file_atomic(url: str, dest: Path, timeout_sec: float = 60.0) -> tup
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Download open-access HGDP GRCh38 WGS VCFs and metadata into datasets/hgdp/1_raw.")
-    p.add_argument("--dest", type=Path, default=None, help="Override datasets/hgdp/1_raw directory.")
+    p = argparse.ArgumentParser(
+        description="Download open-access HGDP GRCh38 WGS VCFs and metadata into datasets/hgdp/1_raw."
+    )
+    p.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override datasets/hgdp/1_raw directory.",
+    )
     p.add_argument(
         "--release",
         choices=["auto", *RELEASES.keys()],
@@ -418,9 +488,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=["autosomes"],
         help="Chromosomes to download: e.g. `22`, `1-5`, `autosomes` (default), or `all`.",
     )
-    p.add_argument("--base-url", type=str, default=None, help="Override upstream HGDP VCF directory URL.")
-    p.add_argument("--no-metadata", action="store_true", help="Skip downloading HGDP sample population metadata.")
-    p.add_argument("--no-verify-bgzf", action="store_true", help="Disable 28-byte BGZF EOF verification.")
+    p.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Override upstream HGDP VCF directory URL.",
+    )
+    p.add_argument(
+        "--no-metadata",
+        action="store_true",
+        help="Skip downloading HGDP sample population metadata.",
+    )
+    p.add_argument(
+        "--no-verify-bgzf",
+        action="store_true",
+        help="Disable 28-byte BGZF EOF verification.",
+    )
     p.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     p.add_argument("--timeout", type=float, default=20.0)
     p.add_argument("--overwrite", action="store_true")
@@ -472,7 +555,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     print(f"[MIRROR] Selected release `{chosen_spec.name}` ({chosen_spec.description})")
-    meta_pair = None if args.no_metadata else resolve_metadata_url(chosen_spec, args.base_url, timeout_sec=args.timeout)
+    meta_pair = (
+        None
+        if args.no_metadata
+        else resolve_metadata_url(chosen_spec, args.base_url, timeout_sec=args.timeout)
+    )
 
     if args.dry_run:
         print(f"[DRY-RUN] Resolved {len(items)} HGDP file(s) -> {raw_dir}")
@@ -482,7 +569,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {fn:<52} ({sz / (1024**2):.2f} MB) <- {u}")
         return 0
 
-    ensure_local_space(raw_dir, required_bytes=sum(sz for _, _, sz in items), min_free_gb=args.min_free_gb)
+    ensure_local_space(
+        raw_dir,
+        required_bytes=sum(sz for _, _, sz in items),
+        min_free_gb=args.min_free_gb,
+    )
 
     manifest_files: list[dict[str, object]] = []
     if meta_pair is not None:
@@ -491,7 +582,9 @@ def main(argv: list[str] | None = None) -> int:
         if not m_dest.is_file() or args.overwrite:
             print(f"[GET]  {m_url} -> {m_dest}")
             nb, sha = download_file_atomic(m_url, m_dest, timeout_sec=args.timeout)
-            manifest_files.append({"filename": m_name, "url": m_url, "size_bytes": nb, "sha256": sha})
+            manifest_files.append(
+                {"filename": m_name, "url": m_url, "size_bytes": nb, "sha256": sha}
+            )
 
     for local_fname, url, est_sz in items:
         dest = raw_dir / local_fname
@@ -505,8 +598,12 @@ def main(argv: list[str] | None = None) -> int:
         nb, sha = download_file_atomic(url, dest, timeout_sec=args.timeout)
         if is_bgzf and not args.no_verify_bgzf and not verify_bgzf_eof(dest):
             dest.unlink(missing_ok=True)
-            raise SystemExit(f"Downloaded BGZF file `{local_fname}` is missing its 28-byte EOF block (deleted).")
-        manifest_files.append({"filename": local_fname, "url": url, "size_bytes": nb, "sha256": sha})
+            raise SystemExit(
+                f"Downloaded BGZF file `{local_fname}` is missing its 28-byte EOF block (deleted)."
+            )
+        manifest_files.append(
+            {"filename": local_fname, "url": url, "size_bytes": nb, "sha256": sha}
+        )
         print(f"[OK]   {local_fname} ({nb / (1024**2):.2f} MB)")
 
     if manifest_files:
@@ -516,7 +613,9 @@ def main(argv: list[str] | None = None) -> int:
                     "dataset": "hgdp",
                     "release": chosen_spec.name,
                     "genome_build": chosen_spec.genome_build,
-                    "downloaded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "downloaded_at_utc": datetime.now(timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    ),
                     "files": manifest_files,
                 },
                 indent=2,

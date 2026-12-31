@@ -24,7 +24,11 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
+from mulbio.device import (
+    configure_backend,
+    describe_device,
+    resolve_device,
+)  # noqa: E402
 
 from mulbio.eval.reconstruction import detail_retention, psnr  # noqa: E402
 from mulbio.models.spatial_autoencoder import (  # noqa: E402
@@ -43,7 +47,10 @@ def _save_weights(state_dict: dict[str, torch.Tensor], out_path: Path) -> Path:
         try:
             from safetensors.torch import save_file  # type: ignore[import-not-found]
 
-            save_file({k: v.detach().cpu().contiguous() for k, v in state_dict.items()}, str(out_path))
+            save_file(
+                {k: v.detach().cpu().contiguous() for k, v in state_dict.items()},
+                str(out_path),
+            )
             return out_path
         except ImportError:
             out_path = out_path.with_suffix(".pt")
@@ -52,21 +59,33 @@ def _save_weights(state_dict: dict[str, torch.Tensor], out_path: Path) -> Path:
 
 
 def _load_weights(ckpt_path: Path, device: torch.device) -> dict[str, torch.Tensor]:
-    candidates = [ckpt_path, ckpt_path.with_suffix(".safetensors"), ckpt_path.with_suffix(".pt")]
+    candidates = [
+        ckpt_path,
+        ckpt_path.with_suffix(".safetensors"),
+        ckpt_path.with_suffix(".pt"),
+    ]
     found = next((c for c in candidates if c.is_file()), None)
     if found is None:
-        raise FileNotFoundError(f"Checkpoint not found (checked {[str(c) for c in candidates]})")
+        raise FileNotFoundError(
+            f"Checkpoint not found (checked {[str(c) for c in candidates]})"
+        )
     if found.suffix == ".safetensors":
         from safetensors.torch import load_file  # type: ignore[import-not-found]
 
         return load_file(str(found), device=str(device))
     raw = torch.load(found, map_location=device, weights_only=False)
-    if isinstance(raw, dict) and "state_dict" in raw and isinstance(raw["state_dict"], dict):
+    if (
+        isinstance(raw, dict)
+        and "state_dict" in raw
+        and isinstance(raw["state_dict"], dict)
+    ):
         return raw["state_dict"]
     return raw
 
 
-def _infer_spatial_ae_from_state_dict(sd: dict[str, torch.Tensor]) -> ImagingSpatialAutoencoder:
+def _infer_spatial_ae_from_state_dict(
+    sd: dict[str, torch.Tensor],
+) -> ImagingSpatialAutoencoder:
     """Reconstruct exact `ImagingSpatialAutoencoder` geometry from its `state_dict` tensors."""
     w0 = sd["encoder.0.weight"]
     spatial_dims = w0.dim() - 2
@@ -77,9 +96,14 @@ def _infer_spatial_ae_from_state_dict(sd: dict[str, torch.Tensor]) -> ImagingSpa
     stride_indices = sorted(
         int(k.split(".")[1])
         for k, t in sd.items()
-        if k.startswith("encoder.") and k.endswith(".weight") and t.dim() >= 4 and int(t.shape[-1]) == 4
+        if k.startswith("encoder.")
+        and k.endswith(".weight")
+        and t.dim() >= 4
+        and int(t.shape[-1]) == 4
     )
-    ch_mult = tuple(int(sd[f"encoder.{idx}.weight"].shape[0]) // base_ch for idx in stride_indices)
+    ch_mult = tuple(
+        int(sd[f"encoder.{idx}.weight"].shape[0]) // base_ch for idx in stride_indices
+    )
     downsample_factor = 2 ** len(ch_mult)
 
     dec0 = sd["decoder.0.weight"]
@@ -101,7 +125,11 @@ def _discover_tier3_volumes(
     base_grid: int,
     max_subjects_per_cohort: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    body_part = modality.split("/", 1)[1] if "/" in modality else ("brain" if spatial_dims == 3 else "chest")
+    body_part = (
+        modality.split("/", 1)[1]
+        if "/" in modality
+        else ("brain" if spatial_dims == 3 else "chest")
+    )
     train_vols: list[torch.Tensor] = []
     val_vols: list[torch.Tensor] = []
 
@@ -109,7 +137,9 @@ def _discover_tier3_volumes(
         t3_root = REPO_ROOT / "datasets" / cohort / "3_tensor"
         if not t3_root.is_dir():
             continue
-        subj_dirs = sorted(p for p in t3_root.iterdir() if p.is_dir() and not p.name.startswith("."))
+        subj_dirs = sorted(
+            p for p in t3_root.iterdir() if p.is_dir() and not p.name.startswith(".")
+        )
         if max_subjects_per_cohort > 0:
             subj_dirs = subj_dirs[:max_subjects_per_cohort]
         n_train = max(1, int(round(0.85 * len(subj_dirs))))
@@ -128,7 +158,10 @@ def _discover_tier3_volumes(
                 if vol.dim() == 2:
                     vol = vol.unsqueeze(0)
                 vol = F.interpolate(
-                    vol.unsqueeze(0), size=(base_grid, base_grid), mode="bilinear", align_corners=False
+                    vol.unsqueeze(0),
+                    size=(base_grid, base_grid),
+                    mode="bilinear",
+                    align_corners=False,
                 ).squeeze(0)
             else:
                 if vol.dim() == 5:
@@ -148,16 +181,23 @@ def _discover_tier3_volumes(
     return torch.stack(train_vols, dim=0), torch.stack(val_vols, dim=0)
 
 
-def _synthetic_volumes(n: int, spatial_dims: int, grid: int, seed: int = 42) -> torch.Tensor:
+def _synthetic_volumes(
+    n: int, spatial_dims: int, grid: int, seed: int = 42
+) -> torch.Tensor:
     lin = torch.linspace(-1.0, 1.0, grid)
     coords = torch.meshgrid(*([lin] * spatial_dims), indexing="ij")
     vols: list[torch.Tensor] = []
     for k in range(n):
         g = torch.Generator().manual_seed(seed * 10007 + k)
-        r2 = sum((c * (1.0 + 0.15 * float(torch.rand(1, generator=g)) - 0.075)) ** 2 for c in coords)
+        r2 = sum(
+            (c * (1.0 + 0.15 * float(torch.rand(1, generator=g)) - 0.075)) ** 2
+            for c in coords
+        )
         r = torch.sqrt(r2)
         body = torch.sigmoid((0.80 - r) * 8.0)
-        cavity = torch.sigmoid((0.20 + 0.10 * float(torch.rand(1, generator=g)) - r) * 14.0)
+        cavity = torch.sigmoid(
+            (0.20 + 0.10 * float(torch.rand(1, generator=g)) - r) * 14.0
+        )
         v = body - 0.45 * cavity
         for freq in (4.0, 8.0, 16.0):
             ph = 6.28318 * float(torch.rand(1, generator=g))
@@ -169,14 +209,25 @@ def _synthetic_volumes(n: int, spatial_dims: int, grid: int, seed: int = 42) -> 
 
 
 def _standin_jepa_latents(vols: torch.Tensor, dim: int, seed: int = 42) -> torch.Tensor:
-    pool = F.adaptive_avg_pool3d(vols, 4) if vols.dim() == 5 else F.adaptive_avg_pool2d(vols, 8)
+    pool = (
+        F.adaptive_avg_pool3d(vols, 4)
+        if vols.dim() == 5
+        else F.adaptive_avg_pool2d(vols, 8)
+    )
     flat = pool.flatten(1)
     g = torch.Generator().manual_seed(seed)
-    proj = torch.randn((flat.shape[1], dim), generator=g, device=flat.device) / (flat.shape[1] ** 0.5)
+    proj = torch.randn((flat.shape[1], dim), generator=g, device=flat.device) / (
+        flat.shape[1] ** 0.5
+    )
     return F.normalize(flat @ proj, p=2, dim=-1)
 
 
-def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool, grid_override: int | None) -> int:
+def run_stage3a(
+    cfg: dict[str, Any],
+    device: torch.device,
+    allow_synthetic: bool,
+    grid_override: int | None,
+) -> int:
     tr_cfg = cfg.get("training", {})
     epochs = int(tr_cfg.get("epochs", 20))
     batch_size = int(tr_cfg.get("batch_size", 4))
@@ -193,7 +244,9 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
         train_v, val_v = _discover_tier3_volumes(cohorts, modality, s_dims, grid)
         if train_v.numel() == 0:
             if not allow_synthetic:
-                print(f"[STAGE3A:{branch_name}] Skipping (no Tier-3 volumes for {cohorts}; pass --allow-synthetic-smoke).")
+                print(
+                    f"[STAGE3A:{branch_name}] Skipping (no Tier-3 volumes for {cohorts}; pass --allow-synthetic-smoke)."
+                )
                 continue
             train_v = _synthetic_volumes(16, s_dims, grid, seed=seed)
             val_v = _synthetic_volumes(4, s_dims, grid, seed=seed + 99)
@@ -213,22 +266,36 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
             l1_weight=float(loss_cfg.get("l1_weight", 1.0)),
             mse_weight=0.5,
             slice_2_5d_lpips_weight=float(
-                loss_cfg.get("slice_2_5d_lpips_weight", loss_cfg.get("lpips_2d_weight", 0.2))
+                loss_cfg.get(
+                    "slice_2_5d_lpips_weight", loss_cfg.get("lpips_2d_weight", 0.2)
+                )
             ),
             grad_3d_edge_weight=float(loss_cfg.get("grad_3d_edge_weight", 0.1)),
         ).to(device)
 
-        gan_w = float(loss_cfg.get("patch_gan_3d_weight", loss_cfg.get("patch_gan_2d_weight", 0.0)))
+        gan_w = float(
+            loss_cfg.get(
+                "patch_gan_3d_weight", loss_cfg.get("patch_gan_2d_weight", 0.0)
+            )
+        )
         disc_start = int(loss_cfg.get("disc_start_epoch", 5))
         disc = (
-            SpatialPatchDiscriminator(spatial_dims=s_dims, in_channels=ae.in_channels, base_ch=32).to(device)
+            SpatialPatchDiscriminator(
+                spatial_dims=s_dims, in_channels=ae.in_channels, base_ch=32
+            ).to(device)
             if gan_w > 0.0
             else None
         )
 
         opt_ae = torch.optim.AdamW(ae.parameters(), lr=lr)
-        opt_d = torch.optim.AdamW(disc.parameters(), lr=lr) if disc is not None else None
-        loader = DataLoader(TensorDataset(train_v), batch_size=min(batch_size, len(train_v)), shuffle=True)
+        opt_d = (
+            torch.optim.AdamW(disc.parameters(), lr=lr) if disc is not None else None
+        )
+        loader = DataLoader(
+            TensorDataset(train_v),
+            batch_size=min(batch_size, len(train_v)),
+            shuffle=True,
+        )
 
         for ep in range(1, epochs + 1):
             ae.train()
@@ -242,7 +309,9 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
                 if disc is not None and opt_d is not None and ep >= disc_start:
                     disc.train()
                     opt_d.zero_grad(set_to_none=True)
-                    d_loss = hinge_d_loss(disc(v_dev), disc(out.reconstruction.detach()))
+                    d_loss = hinge_d_loss(
+                        disc(v_dev), disc(out.reconstruction.detach())
+                    )
                     d_loss.backward()
                     opt_d.step()
                     g_loss = g_loss + gan_w * hinge_g_loss(disc(out.reconstruction))
@@ -254,7 +323,9 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
                 ep_loss += float(g_loss.detach().cpu().item())
 
             if ep == 1 or ep == epochs or ep % max(1, epochs // 4) == 0:
-                print(f"[STAGE3A:{branch_name}] Epoch {ep}/{epochs} | loss={ep_loss / max(1, len(loader)):.5f}")
+                print(
+                    f"[STAGE3A:{branch_name}] Epoch {ep}/{epochs} | loss={ep_loss / max(1, len(loader)):.5f}"
+                )
 
         ae.eval()
         with torch.no_grad():
@@ -262,7 +333,9 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
             recon_val = ae(v_val).reconstruction
             val_psnr = psnr(recon_val, v_val)
             eval_mm = max(6.0, 2.0 * 192.0 / grid)
-            ret = detail_retention(recon_val, v_val, feature_mm=eval_mm, fov_mm=192.0, grid=grid)
+            ret = detail_retention(
+                recon_val, v_val, feature_mm=eval_mm, fov_mm=192.0, grid=grid
+            )
 
         saved = _save_weights(ae.state_dict(), REPO_ROOT / str(b_cfg["output_ckpt"]))
         print(
@@ -272,7 +345,12 @@ def run_stage3a(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
     return 0
 
 
-def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool, grid_override: int | None) -> int:
+def run_stage3b(
+    cfg: dict[str, Any],
+    device: torch.device,
+    allow_synthetic: bool,
+    grid_override: int | None,
+) -> int:
     tr_cfg = cfg.get("training", {})
     epochs = int(tr_cfg.get("epochs", 20))
     batch_size = int(tr_cfg.get("batch_size", 4))
@@ -298,10 +376,14 @@ def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
             sd = _load_weights(ae_ckpt, device)
             ae = _infer_spatial_ae_from_state_dict(sd).to(device)
             ae.load_state_dict(sd, strict=True)
-            print(f"[STAGE3B:{branch_name}] Loaded frozen Stage-3A Spatial AE <- {ae_ckpt}")
+            print(
+                f"[STAGE3B:{branch_name}] Loaded frozen Stage-3A Spatial AE <- {ae_ckpt}"
+            )
         except FileNotFoundError:
             if not allow_synthetic:
-                print(f"[STAGE3B:{branch_name}] Skipping (Stage-3A checkpoint missing: {ae_ckpt}).")
+                print(
+                    f"[STAGE3B:{branch_name}] Skipping (Stage-3A checkpoint missing: {ae_ckpt})."
+                )
                 continue
             stages = default_down.bit_length() - 1
             ae = ImagingSpatialAutoencoder(
@@ -316,12 +398,17 @@ def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
         lat_edge = int(b_cfg["latent_shape"][1])
         grid = int(grid_override or (lat_edge * ae.downsample_factor))
         if grid % ae.downsample_factor != 0:
-            grid = max(ae.downsample_factor * 4, (grid // ae.downsample_factor) * ae.downsample_factor)
+            grid = max(
+                ae.downsample_factor * 4,
+                (grid // ae.downsample_factor) * ae.downsample_factor,
+            )
 
         train_v, _ = _discover_tier3_volumes(cohorts, modality, s_dims, grid)
         if train_v.numel() == 0:
             if not allow_synthetic:
-                print(f"[STAGE3B:{branch_name}] Skipping (no Tier-3 volumes for {cohorts}).")
+                print(
+                    f"[STAGE3B:{branch_name}] Skipping (no Tier-3 volumes for {cohorts})."
+                )
                 continue
             train_v = _synthetic_volumes(16, s_dims, grid, seed=seed)
 
@@ -342,11 +429,17 @@ def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
             time_sampling=rf_cfg.get("time_sampling", "logit_normal"),
         ).to(device)
 
-        mean_l, scale_l = flow.calibrate_latent_stats(train_v[: min(16, len(train_v))].to(device))
-        print(f"[STAGE3B:{branch_name}] Calibrated latent shift={mean_l:.4f}, scale={scale_l:.4f}")
+        mean_l, scale_l = flow.calibrate_latent_stats(
+            train_v[: min(16, len(train_v))].to(device)
+        )
+        print(
+            f"[STAGE3B:{branch_name}] Calibrated latent shift={mean_l:.4f}, scale={scale_l:.4f}"
+        )
 
         trainable = [p for p in flow.parameters() if p.requires_grad]
-        opt = torch.optim.AdamW(trainable, lr=lr, weight_decay=float(tr_cfg.get("weight_decay", 0.01)))
+        opt = torch.optim.AdamW(
+            trainable, lr=lr, weight_decay=float(tr_cfg.get("weight_decay", 0.01))
+        )
         loader = DataLoader(
             TensorDataset(train_v, z_train),
             batch_size=min(batch_size, len(train_v)),
@@ -378,14 +471,20 @@ def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
             v_b = flow.sample(z_probe.clone(), u=u_vec, num_steps=8)
             id_mse = float(F.mse_loss(v_a, v_b).cpu().item())
 
-        saved = _save_weights(flow.state_dict(), out_dir / f"rectified_flow_{branch_name}.safetensors")
-        print(f"[STAGE3B:{branch_name}] Fixed-u `age + 0` MSE={id_mse:.2e} | saved -> {saved}")
+        saved = _save_weights(
+            flow.state_dict(), out_dir / f"rectified_flow_{branch_name}.safetensors"
+        )
+        print(
+            f"[STAGE3B:{branch_name}] Fixed-u `age + 0` MSE={id_mse:.2e} | saved -> {saved}"
+        )
 
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--stage", choices=["3a", "3b"], required=True)
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--device", default="auto")

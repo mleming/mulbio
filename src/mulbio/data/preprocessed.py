@@ -1,4 +1,5 @@
 """Unified PyTorch Dataset loaders scanning `data/preprocessed/{im,ehr,gen}/<dataset>/<subject_id>/`."""
+
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
@@ -40,7 +41,9 @@ class SubjectArtifact:
     body_part: str | None = None
 
 
-def _iter_cohort_dirs(mod_dir: Path, expected_name: str) -> Iterator[tuple[str | None, Path]]:
+def _iter_cohort_dirs(
+    mod_dir: Path, expected_name: str
+) -> Iterator[tuple[str | None, Path]]:
     """Yield `(body_part, dataset_dir)` for flat and `im/<body_part>/` nested layouts.
 
     Tier-2 and Tier-3 imaging is partitioned by anatomy
@@ -138,7 +141,9 @@ def _load_single_artifact(
 
         gt_win = np.asarray(gt_arr[start:end, 0, :])
         pos_win = np.asarray(pos_arr[start:end])
-        dosages = torch.as_tensor(gt_win, dtype=torch.float32).clamp(min=0.0).sum(dim=-1)
+        dosages = (
+            torch.as_tensor(gt_win, dtype=torch.float32).clamp(min=0.0).sum(dim=-1)
+        )
         positions = torch.as_tensor(pos_win, dtype=torch.long)
         return {
             "subject_id": rec.subject_id,
@@ -179,7 +184,9 @@ def _load_single_artifact(
         "values": values,
         "timestamps": timestamps,
         "padding_mask": padding_mask,
-        "event_observed": payload.get("event_observed", torch.tensor(0, dtype=torch.long)),
+        "event_observed": payload.get(
+            "event_observed", torch.tensor(0, dtype=torch.long)
+        ),
     }
 
 
@@ -213,7 +220,9 @@ class PreprocessedDirectoryDataset(Dataset[dict[str, Any]]):
         self.genomic_window_size = genomic_window_size
         self.ehr_max_events = ehr_max_events
         self.deterministic_window = deterministic_window
-        self.records = discover_subjects(self.preprocessed_root, modality=modality, datasets=datasets)
+        self.records = discover_subjects(
+            self.preprocessed_root, modality=modality, datasets=datasets
+        )
 
     def __len__(self) -> int:
         """Return total discovered subjects across selected cohorts."""
@@ -261,7 +270,9 @@ class PairedMultimodalDataset(Dataset[dict[str, Any]]):
 
         by_sid: dict[str, dict[ModalityCode, SubjectArtifact]] = {}
         for mod in modalities:
-            for rec in discover_subjects(self.preprocessed_root, modality=mod, datasets=[dataset_name]):
+            for rec in discover_subjects(
+                self.preprocessed_root, modality=mod, datasets=[dataset_name]
+            ):
                 by_sid.setdefault(rec.subject_id, {})[mod] = rec
 
         self.paired_subjects: list[tuple[str, dict[ModalityCode, SubjectArtifact]]] = [

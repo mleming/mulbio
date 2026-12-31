@@ -64,7 +64,9 @@ def ensure_local_space(target_dir: Path, min_free_gb: float) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(target_dir).free / (1024**3)
     if free_gb < min_free_gb:
-        raise RuntimeError(f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required.")
+        raise RuntimeError(
+            f"[DISK GUARDRAIL] {free_gb:.2f} GB free in {target_dir} < {min_free_gb:.1f} GB required."
+        )
 
 
 def maybe_convert_dicom_dirs(raw_dir: Path) -> None:
@@ -76,7 +78,21 @@ def maybe_convert_dicom_dirs(raw_dir: Path) -> None:
     if not dcm_dirs or shutil.which("dcm2niix") is None:
         return
     for ddir in sorted(dcm_dirs):
-        subprocess.run(["dcm2niix", "-z", "y", "-b", "y", "-f", "%p_%s", "-o", str(ddir), str(ddir)], check=False)
+        subprocess.run(
+            [
+                "dcm2niix",
+                "-z",
+                "y",
+                "-b",
+                "y",
+                "-f",
+                "%p_%s",
+                "-o",
+                str(ddir),
+                str(ddir),
+            ],
+            check=False,
+        )
 
 
 def load_optional_mr_delays(raw_dir: Path) -> dict[str, int]:
@@ -85,7 +101,11 @@ def load_optional_mr_delays(raw_dir: Path) -> dict[str, int]:
         try:
             with open(csv_path, "r", encoding="utf-8", errors="ignore") as fh:
                 reader = csv.DictReader(fh)
-                if not reader.fieldnames or "MRI ID" not in reader.fieldnames or "MR Delay" not in reader.fieldnames:
+                if (
+                    not reader.fieldnames
+                    or "MRI ID" not in reader.fieldnames
+                    or "MR Delay" not in reader.fieldnames
+                ):
                     continue
                 for row in reader:
                     mri_id = (row.get("MRI ID") or "").strip()
@@ -137,7 +157,10 @@ def discover_raw_scans(
             if p.suffix.lower() == ".img":
                 if not p.with_suffix(".hdr").is_file():
                     continue
-                if p.with_suffix(".nii").is_file() or p.with_suffix(".nii.gz").is_file():
+                if (
+                    p.with_suffix(".nii").is_file()
+                    or p.with_suffix(".nii.gz").is_file()
+                ):
                     continue
             found.append(p)
 
@@ -146,14 +169,18 @@ def discover_raw_scans(
         joined = "/".join(p.parts)
         sm = SESSION_ID_RE.search(joined)
         subm = SUBJECT_ID_RE.search(joined)
-        sess_key = sm.group(1) if sm else (subm.group(1) if subm else _strip_scan_ext(p.name))
+        sess_key = (
+            sm.group(1) if sm else (subm.group(1) if subm else _strip_scan_ext(p.name))
+        )
         by_session.setdefault(sess_key, []).append(p)
 
     by_subject: dict[str, list[RawScanCandidate]] = {}
     for sess_id, paths in sorted(by_session.items()):
         raw_sub = [p for p in paths if "RAW" in p.parts]
         subj111_sub = [p for p in paths if "SUBJ_111" in p.parts]
-        t88_sub = [p for p in paths if "T88_111" in p.parts and "masked" not in p.name.lower()]
+        t88_sub = [
+            p for p in paths if "T88_111" in p.parts and "masked" not in p.name.lower()
+        ]
         if oasis1_variant == "raw" and raw_sub:
             chosen = raw_sub
         elif oasis1_variant == "subj111" and subj111_sub:
@@ -168,7 +195,9 @@ def discover_raw_scans(
             subm = SUBJECT_ID_RE.search(joined)
             subject_id = subm.group(1) if subm else sess_id.split("_")[0]
             day_match = OASIS3_DAY_RE.search(joined)
-            mr_match = OASIS_MR_VISIT_RE.search(sess_id) or OASIS_MR_VISIT_RE.search(joined)
+            mr_match = OASIS_MR_VISIT_RE.search(sess_id) or OASIS_MR_VISIT_RE.search(
+                joined
+            )
             if sess_id in mr_delays:
                 study_day = mr_delays[sess_id]
             elif day_match:
@@ -179,9 +208,21 @@ def discover_raw_scans(
                 study_day = 0
 
             stem = _strip_scan_ext(p.name)
-            short_stem = stem[len(subject_id) :].lstrip("_") if stem.startswith(subject_id) else stem
-            parent_hint = p.parent.name if p.parent.name not in {"RAW", "anat", "im", sess_id} else ""
-            raw_tag = f"{parent_hint}_{short_stem}" if parent_hint and parent_hint not in short_stem else short_stem
+            short_stem = (
+                stem[len(subject_id) :].lstrip("_")
+                if stem.startswith(subject_id)
+                else stem
+            )
+            parent_hint = (
+                p.parent.name
+                if p.parent.name not in {"RAW", "anat", "im", sess_id}
+                else ""
+            )
+            raw_tag = (
+                f"{parent_hint}_{short_stem}"
+                if parent_hint and parent_hint not in short_stem
+                else short_stem
+            )
             if len(chosen) > 1 and raw_tag == sess_id:
                 raw_tag = f"{raw_tag}_s{idx}"
             by_subject.setdefault(subject_id, []).append(
@@ -197,16 +238,22 @@ def discover_raw_scans(
     return by_subject
 
 
-def canonicalize_to_nifti(src_path: Path, dst_nii_gz: Path) -> tuple[list[int], list[float]]:
+def canonicalize_to_nifti(
+    src_path: Path, dst_nii_gz: Path
+) -> tuple[list[int], list[float]]:
     img_ras = nib.as_closest_canonical(nib.load(str(src_path)))
     arr = np.asarray(img_ras.get_fdata(dtype=np.float32), dtype=np.float32)
     while arr.ndim > 3:
         arr = arr[..., 0]
     if arr.ndim != 3:
-        raise ValueError(f"Expected 3D anatomical volume in {src_path}, got shape {arr.shape}.")
+        raise ValueError(
+            f"Expected 3D anatomical volume in {src_path}, got shape {arr.shape}."
+        )
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
 
-    spacing = [float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]]
+    spacing = [
+        float(z) if float(z) > 0 else 1.0 for z in img_ras.header.get_zooms()[:3]
+    ]
     while len(spacing) < 3:
         spacing.append(1.0)
     affine = np.asarray(img_ras.affine, dtype=np.float32)
@@ -225,9 +272,13 @@ def canonicalize_to_nifti(src_path: Path, dst_nii_gz: Path) -> tuple[list[int], 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Preprocess OASIS 1_raw scans into 2_preprocessed/<sid>/im/brain/.")
+    parser = argparse.ArgumentParser(
+        description="Preprocess OASIS 1_raw scans into 2_preprocessed/<sid>/im/brain/."
+    )
     parser.add_argument("--body-part", default="brain", choices=CANONICAL_BODY_PARTS)
-    parser.add_argument("--oasis1-variant", choices=["raw", "subj111", "t88"], default="raw")
+    parser.add_argument(
+        "--oasis1-variant", choices=["raw", "subj111", "t88"], default="raw"
+    )
     parser.add_argument("--max-subjects", type=int, default=None)
     parser.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
     parser.add_argument("--overwrite", action="store_true")
@@ -235,15 +286,23 @@ def main() -> None:
 
     body_part = normalize_body_part(args.body_part)
     if not RAW_DIR.is_dir():
-        raise FileNotFoundError(f"{RAW_DIR} does not exist. Run datasets/oasis/1_download.py first.")
+        raise FileNotFoundError(
+            f"{RAW_DIR} does not exist. Run datasets/oasis/1_download.py first."
+        )
 
     maybe_convert_dicom_dirs(RAW_DIR)
-    by_subject = discover_raw_scans(RAW_DIR, oasis1_variant=args.oasis1_variant, mr_delays=load_optional_mr_delays(RAW_DIR))
+    by_subject = discover_raw_scans(
+        RAW_DIR,
+        oasis1_variant=args.oasis1_variant,
+        mr_delays=load_optional_mr_delays(RAW_DIR),
+    )
     # Age / sex / CDR from whichever OASIS clinical sheets were staged. Scanned once
     # here rather than per subject, and empty when only MRIs were downloaded.
     demographics = scan_demographics(RAW_DIR)
     if demographics:
-        print(f"[2_preprocess] demographics for {len(demographics)} subject(s) from 1_raw CSVs")
+        print(
+            f"[2_preprocess] demographics for {len(demographics)} subject(s) from 1_raw CSVs"
+        )
     else:
         print(
             "[2_preprocess] no clinical CSVs found in 1_raw: static_covariates will be "
@@ -251,14 +310,22 @@ def main() -> None:
             file=sys.stderr,
         )
     if not by_subject:
-        raise FileNotFoundError(f"No anatomical NIfTI or Analyze (.hdr/.img) scans found in {RAW_DIR}.")
+        raise FileNotFoundError(
+            f"No anatomical NIfTI or Analyze (.hdr/.img) scans found in {RAW_DIR}."
+        )
 
-    subject_ids = sorted(by_subject)[: args.max_subjects] if args.max_subjects else sorted(by_subject)
+    subject_ids = (
+        sorted(by_subject)[: args.max_subjects]
+        if args.max_subjects
+        else sorted(by_subject)
+    )
     PREPROC_DIR.mkdir(parents=True, exist_ok=True)
     written = skipped = 0
 
     for sid in subject_ids:
-        cands = sorted(by_subject[sid], key=lambda c: (c.raw_study_day, c.series_tag, str(c.path)))
+        cands = sorted(
+            by_subject[sid], key=lambda c: (c.raw_study_day, c.series_tag, str(c.path))
+        )
         t0_day = min(c.raw_study_day for c in cands)
         subj_dir = PREPROC_DIR / sid
         im_bp_dir = subj_dir / "im" / body_part
@@ -329,9 +396,13 @@ def main() -> None:
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
         tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
         tmp_tl.replace(tl_path)
-        print(f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {im_bp_dir}")
+        print(
+            f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {im_bp_dir}"
+        )
 
-    print(f"[DONE] OASIS 2_preprocessed ready in {PREPROC_DIR} | subjects={len(subject_ids)} | written={written}, skipped={skipped}")
+    print(
+        f"[DONE] OASIS 2_preprocessed ready in {PREPROC_DIR} | subjects={len(subject_ids)} | written={written}, skipped={skipped}"
+    )
 
 
 if __name__ == "__main__":

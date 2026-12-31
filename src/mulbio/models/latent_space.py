@@ -1,4 +1,5 @@
 """Common Patient Latent Space aligning separate modality JEPAs + Mahalanobis reality check."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -112,7 +113,9 @@ class SharedLatentSpace(nn.Module):
             projected["ehr"] = self.ehr_proj(z_ehr)
 
         if not projected:
-            raise ValueError("At least one modality embedding (genomics, imaging, or ehr) must be provided.")
+            raise ValueError(
+                "At least one modality embedding (genomics, imaging, or ehr) must be provided."
+            )
         return projected
 
     def fuse(
@@ -131,7 +134,9 @@ class SharedLatentSpace(nn.Module):
         Returns:
             Unified patient latent representation `(batch, shared_dim)` on the unit hypersphere.
         """
-        projected = self.project_modalities(z_genomic=z_genomic, z_imaging=z_imaging, z_ehr=z_ehr)
+        projected = self.project_modalities(
+            z_genomic=z_genomic, z_imaging=z_imaging, z_ehr=z_ehr
+        )
         key_to_gate_idx = {"genomics": 0, "imaging": 1, "ehr": 2}
 
         tensors = []
@@ -145,7 +150,9 @@ class SharedLatentSpace(nn.Module):
         fused = (stacked * weights).sum(dim=1)
         return F.normalize(fused, p=2, dim=-1)
 
-    def rollout_trajectory(self, z: torch.Tensor, horizon_months: float = 12.0) -> torch.Tensor:
+    def rollout_trajectory(
+        self, z: torch.Tensor, horizon_months: float = 12.0
+    ) -> torch.Tensor:
         """Roll patient latent state `z` forward in time using the latent world-model transition.
 
         Args:
@@ -155,11 +162,18 @@ class SharedLatentSpace(nn.Module):
         Returns:
             Predicted future patient latent state `(batch, shared_dim)`.
         """
-        dt = torch.full((z.shape[0], 1), fill_value=horizon_months / 12.0, device=z.device, dtype=z.dtype)
+        dt = torch.full(
+            (z.shape[0], 1),
+            fill_value=horizon_months / 12.0,
+            device=z.device,
+            dtype=z.dtype,
+        )
         delta_z = self.world_dynamics(torch.cat([z, dt], dim=-1))
         return F.normalize(z + delta_z, p=2, dim=-1)
 
-    def fit_manifold_distribution(self, latent_bank: torch.Tensor, ridge: float = 1e-3) -> None:
+    def fit_manifold_distribution(
+        self, latent_bank: torch.Tensor, ridge: float = 1e-3
+    ) -> None:
         """Estimate empirical mean and regularized inverse covariance for Mahalanobis checks.
 
         Args:
@@ -167,17 +181,23 @@ class SharedLatentSpace(nn.Module):
             ridge: Tikhonov diagonal regularization ensuring positive-definite precision.
         """
         if latent_bank.shape[0] < 2:
-            raise ValueError("Need at least 2 reference samples to fit manifold covariance.")
+            raise ValueError(
+                "Need at least 2 reference samples to fit manifold covariance."
+            )
         with torch.no_grad():
             mean = latent_bank.mean(dim=0)
             centered = latent_bank - mean.unsqueeze(0)
             cov = (centered.T @ centered) / float(latent_bank.shape[0] - 1)
-            cov = cov + ridge * torch.eye(self.shared_dim, device=latent_bank.device, dtype=latent_bank.dtype)
+            cov = cov + ridge * torch.eye(
+                self.shared_dim, device=latent_bank.device, dtype=latent_bank.dtype
+            )
             precision = torch.linalg.inv(cov)
             self.manifold_mean.copy_(mean)
             self.manifold_precision.copy_(precision)
 
-    def mahalanobis_check(self, z: torch.Tensor, threshold: float = 20.0) -> MahalanobisCheckResult:
+    def mahalanobis_check(
+        self, z: torch.Tensor, threshold: float = 20.0
+    ) -> MahalanobisCheckResult:
         """Evaluate Mahalanobis distance `sqrt((z - mu)^T Sigma^{-1} (z - mu))` for reality checking.
 
         Flags rolled-out trajectories or out-of-distribution inputs that drift outside the
@@ -200,7 +220,9 @@ class SharedLatentSpace(nn.Module):
             threshold=threshold,
         )
 
-    def alignment_loss(self, z_a: torch.Tensor, z_b: torch.Tensor, temperature: float = 0.07) -> torch.Tensor:
+    def alignment_loss(
+        self, z_a: torch.Tensor, z_b: torch.Tensor, temperature: float = 0.07
+    ) -> torch.Tensor:
         """Symmetric contrastive InfoNCE alignment loss for paired cross-modal bridge cohorts.
 
         Args:
@@ -213,4 +235,6 @@ class SharedLatentSpace(nn.Module):
         """
         logits = (z_a @ z_b.T) / temperature
         labels = torch.arange(z_a.shape[0], device=z_a.device)
-        return 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
+        return 0.5 * (
+            F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)
+        )

@@ -42,7 +42,9 @@ DIM = 32
 CPU = torch.device("cpu")
 
 
-def _write_tier3(root: Path, cohorts: dict[str, int], *, with_covariates: bool = True) -> Path:
+def _write_tier3(
+    root: Path, cohorts: dict[str, int], *, with_covariates: bool = True
+) -> Path:
     """A Tier-3 tree in the real layout, with age planted into both payloads.
 
     Seeded, so two trees written with the same arguments are byte-identical: a test
@@ -91,7 +93,10 @@ def _write_trunks(root: Path, *, seed: int = 0) -> dict[str, Path]:
     ehr = EHRJEPA(vocab_size=512, embed_dim=DIM, num_heads=4, depth=2)
     torch.save(im.state_dict(), ckpt / f"jepa_im_{seed}.pt")
     torch.save(ehr.state_dict(), ckpt / f"jepa_ehr_tab_{seed}.pt")
-    return {"im": ckpt / f"jepa_im_{seed}.pt", "ehr_tab": ckpt / f"jepa_ehr_tab_{seed}.pt"}
+    return {
+        "im": ckpt / f"jepa_im_{seed}.pt",
+        "ehr_tab": ckpt / f"jepa_ehr_tab_{seed}.pt",
+    }
 
 
 def _write_stage2(root: Path, modalities: tuple[str, ...] = ("im", "ehr_tab")) -> Path:
@@ -130,7 +135,9 @@ def _write_stage2(root: Path, modalities: tuple[str, ...] = ("im", "ehr_tab")) -
 def _cohort(root: Path, seed: int = 0, **kwargs: Any):
     data = _write_tier3(root, {"adni": 30, "oasis": 24})
     records = index_tier3_subjects(data)
-    encoders, specs = load_trunks(_write_trunks(root, seed=seed), device=CPU, fallback_dim=DIM)
+    encoders, specs = load_trunks(
+        _write_trunks(root, seed=seed), device=CPU, fallback_dim=DIM
+    )
     return load_evaluation_cohort(
         records, encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24, **kwargs
     )
@@ -144,7 +151,9 @@ def test_latents_come_from_the_checkpoint_weights(tmp_path: Path) -> None:
     a = _cohort(tmp_path / "a", seed=1).latents["ehr_tab"]
     b = _cohort(tmp_path / "b", seed=2).latents["ehr_tab"]
     assert a.shape == b.shape
-    assert not torch.allclose(a, b), "two different checkpoints produced identical latents"
+    assert not torch.allclose(
+        a, b
+    ), "two different checkpoints produced identical latents"
     assert float(a.std(dim=0).mean()) > 0.0, "latents are constant across subjects"
 
 
@@ -161,7 +170,9 @@ def test_stage2_checkpoint_round_trips(tmp_path: Path) -> None:
     assert loaded["modalities"] == ("im", "ehr_tab")
     assert loaded["latent_dim"] == DIM
     raw = torch.load(path, map_location="cpu", weights_only=False)
-    reference = ModalityFusionBlock(modalities=("im", "ehr_tab"), latent_dim=DIM, num_heads=4)
+    reference = ModalityFusionBlock(
+        modalities=("im", "ehr_tab"), latent_dim=DIM, num_heads=4
+    )
     reference.load_state_dict(raw["fusion"])
     reference.eval()
     sample = {h: torch.randn(4, DIM) for h in ("im", "ehr_tab")}
@@ -185,7 +196,9 @@ def test_real_covariates_become_targets(tmp_path: Path) -> None:
     cohort = _cohort(tmp_path)
     assert "chrono_age" in cohort.targets
     assert "sex_male" in cohort.targets
-    assert any(k.startswith("dx_") for k in cohort.targets), "diagnosis never became a target"
+    assert any(
+        k.startswith("dx_") for k in cohort.targets
+    ), "diagnosis never became a target"
     ages = cohort.targets["chrono_age"]
     assert float(ages.min()) >= 50.0, "real ages must stay in years, not be rescaled"
 
@@ -195,11 +208,18 @@ def test_a_cohort_without_covariates_reports_gaps(tmp_path: Path) -> None:
     data = _write_tier3(tmp_path, {"adni": 16}, with_covariates=False)
     encoders, specs = load_trunks(_write_trunks(tmp_path), device=CPU, fallback_dim=DIM)
     cohort = load_evaluation_cohort(
-        index_tier3_subjects(data), encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24
+        index_tier3_subjects(data),
+        encoders,
+        specs,
+        device=CPU,
+        im_grid=16,
+        ehr_seq_len=24,
     )
     assert "chrono_age" not in cohort.targets
     assert "chrono_age" in cohort.unavailable
-    assert cohort.n == 16, "subjects should still be encoded; only their labels are missing"
+    assert (
+        cohort.n == 16
+    ), "subjects should still be encoded; only their labels are missing"
 
 
 # -------------------------------------------------------------------------- refusals
@@ -265,7 +285,9 @@ def test_age_probe_tracks_the_signal_actually_in_the_data(tmp_path: Path) -> Non
     """
     cohort = _cohort(tmp_path)
     stage2 = load_stage2(_write_stage2(tmp_path), device=CPU)
-    probes = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])["metrics"]["probes"]
+    probes = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])["metrics"][
+        "probes"
+    ]
     fused = probes[next(iter(probes))]
     assert fused["chrono_age"]["available"]
     assert fused["chrono_age"]["r2"] > fused["sex_male"]["r2"], (
@@ -277,7 +299,9 @@ def test_age_probe_tracks_the_signal_actually_in_the_data(tmp_path: Path) -> Non
 # ------------------------------------------------------------------------- survival
 
 
-def _write_tier3_with_censoring(root: Path, cohort: str, n: int, *, schema: str) -> Path:
+def _write_tier3_with_censoring(
+    root: Path, cohort: str, n: int, *, schema: str
+) -> Path:
     """A cohort whose timelines carry the `censoring` section the ETL writes."""
     torch.manual_seed(99)
     data = root / "datasets"
@@ -296,11 +320,17 @@ def _write_tier3_with_censoring(root: Path, cohort: str, n: int, *, schema: str)
                 else {"deceased": False, "censor_days_from_t0": 420.0 + i}
             )
         else:
-            censoring = {"hospital_mortality": died, "censor_days_from_t0": 30.0 + i * 2}
+            censoring = {
+                "hospital_mortality": died,
+                "censor_days_from_t0": 30.0 + i * 2,
+            }
         (subject / "subject_timeline.json").write_text(
             json.dumps(
                 {
-                    "static_covariates": {"age_years": 60.0 + i, "sex": "M" if i % 2 else "F"},
+                    "static_covariates": {
+                        "age_years": 60.0 + i,
+                        "sex": "M" if i % 2 else "F",
+                    },
                     "censoring": censoring,
                 }
             ),
@@ -312,14 +342,23 @@ def _write_tier3_with_censoring(root: Path, cohort: str, n: int, *, schema: str)
 def _cohort_from(data: Path, root: Path):
     encoders, specs = load_trunks(_write_trunks(root), device=CPU, fallback_dim=DIM)
     return load_evaluation_cohort(
-        index_tier3_subjects(data), encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24
+        index_tier3_subjects(data),
+        encoders,
+        specs,
+        device=CPU,
+        im_grid=16,
+        ehr_seq_len=24,
     )
 
 
 @pytest.mark.parametrize("schema", ("mimic", "eicu"))
-def test_survival_is_read_from_the_censoring_the_etl_writes(tmp_path: Path, schema: str) -> None:
+def test_survival_is_read_from_the_censoring_the_etl_writes(
+    tmp_path: Path, schema: str
+) -> None:
     """`censoring` is already written to Tier 3; survival needs reading it, not new ETL."""
-    data = _write_tier3_with_censoring(tmp_path, "mimic_iv" if schema == "mimic" else "eicu", 24, schema=schema)
+    data = _write_tier3_with_censoring(
+        tmp_path, "mimic_iv" if schema == "mimic" else "eicu", 24, schema=schema
+    )
     cohort = _cohort_from(data, tmp_path)
     survival = cohort.provenance["survival"]
     assert survival["n_with_followup"] == cohort.n
@@ -337,7 +376,9 @@ def test_survival_stays_aligned_with_the_latents(tmp_path: Path) -> None:
     assert int(cohort.survival_mask.sum()) == cohort.n
 
 
-def test_a_cohort_without_mortality_reports_survival_unavailable(tmp_path: Path) -> None:
+def test_a_cohort_without_mortality_reports_survival_unavailable(
+    tmp_path: Path,
+) -> None:
     """ADNI and friends record no deaths; a C-index there would be undefined."""
     cohort = _cohort(tmp_path)
     assert "survival" in cohort.unavailable
@@ -349,7 +390,9 @@ def test_stage4_reports_a_c_index_when_events_exist(tmp_path: Path) -> None:
     data = _write_tier3_with_censoring(tmp_path, "mimic_iv", 120, schema="mimic")
     cohort = _cohort_from(data, tmp_path)
     stage2 = load_stage2(_write_stage2(tmp_path, modalities=("ehr_tab",)), device=CPU)
-    survival = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])["metrics"]["survival"]
+    survival = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])[
+        "metrics"
+    ]["survival"]
     assert survival["available"], survival.get("reason")
     assert 0.0 <= survival["c_index"] <= 1.0
     assert survival["n_events_test"] >= 2
@@ -358,7 +401,9 @@ def test_stage4_reports_a_c_index_when_events_exist(tmp_path: Path) -> None:
 def test_stage4_survival_refuses_an_all_censored_cohort(tmp_path: Path) -> None:
     cohort = _cohort(tmp_path)
     stage2 = load_stage2(_write_stage2(tmp_path), device=CPU)
-    survival = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])["metrics"]["survival"]
+    survival = build_real_stage4(cohort, stage2["fusion"], stage2["adapters"])[
+        "metrics"
+    ]["survival"]
     assert not survival["available"]
     assert "censored" in survival["reason"]
 
@@ -370,7 +415,12 @@ def test_stage1_scores_every_loaded_trunk_on_real_data(tmp_path: Path) -> None:
     data = _write_tier3(tmp_path, {"adni": 20})
     encoders, specs = load_trunks(_write_trunks(tmp_path), device=CPU, fallback_dim=DIM)
     metrics = build_real_stage1(
-        index_tier3_subjects(data), encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24
+        index_tier3_subjects(data),
+        encoders,
+        specs,
+        device=CPU,
+        im_grid=16,
+        ehr_seq_len=24,
     )["metrics"]
     assert metrics["source"] == "tier3_real"
     for mod in ("im", "ehr_tab"):
@@ -386,7 +436,12 @@ def test_stage1_does_not_invent_a_training_curve(tmp_path: Path) -> None:
     data = _write_tier3(tmp_path, {"adni": 12})
     encoders, specs = load_trunks(_write_trunks(tmp_path), device=CPU, fallback_dim=DIM)
     metrics = build_real_stage1(
-        index_tier3_subjects(data), encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24
+        index_tier3_subjects(data),
+        encoders,
+        specs,
+        device=CPU,
+        im_grid=16,
+        ehr_seq_len=24,
     )["metrics"]
     assert "training_curve" in metrics["unavailable"]
     assert "loss_curve" not in metrics
@@ -412,7 +467,9 @@ def test_stage2_without_a_latent_space_says_so(tmp_path: Path) -> None:
     assert "latent_space" in metrics["rollout"]["reason"]
 
 
-def test_stage3_reconstructs_real_volumes_through_a_loaded_decoder(tmp_path: Path) -> None:
+def test_stage3_reconstructs_real_volumes_through_a_loaded_decoder(
+    tmp_path: Path,
+) -> None:
     from mulbio.models.cvae_decoders import ImagingLatentCVAE
 
     data = _write_tier3(tmp_path, {"adni": 16})
@@ -424,7 +481,12 @@ def test_stage3_reconstructs_real_volumes_through_a_loaded_decoder(tmp_path: Pat
     decoder = tmp_path / "ckpt" / "cvae_im.pt"
     torch.save(
         ImagingLatentCVAE(
-            spatial_dims=3, in_channels=1, base_grid=16, jepa_dim=DIM, nuisance_dim=16, base_ch=16
+            spatial_dims=3,
+            in_channels=1,
+            base_grid=16,
+            jepa_dim=DIM,
+            nuisance_dim=16,
+            base_ch=16,
         ).state_dict(),
         decoder,
     )
@@ -470,13 +532,20 @@ def test_batched_encoding_matches_one_subject_at_a_time(tmp_path: Path) -> None:
         # `forward_jepa`) moved a subject's embedding by ~1e-01, so this tolerance
         # sits four orders of magnitude below it. See test_encode_is_batch_invariant.
         torch.testing.assert_close(
-            mat, many.latents[mod], rtol=1e-4, atol=1e-5,
+            mat,
+            many.latents[mod],
+            rtol=1e-4,
+            atol=1e-5,
             msg=f"{mod} latents differ between batch size 1 and 16",
         )
-        assert torch.equal(one.present[mod], many.present[mod]), f"{mod} presence mask differs"
+        assert torch.equal(
+            one.present[mod], many.present[mod]
+        ), f"{mod} presence mask differs"
 
 
-def test_an_unreadable_payload_does_not_take_its_batch_down_with_it(tmp_path: Path) -> None:
+def test_an_unreadable_payload_does_not_take_its_batch_down_with_it(
+    tmp_path: Path,
+) -> None:
     """One corrupt subject must cost one subject, whatever the batch size.
 
     A batched forward fails for the whole chunk, so the loop re-runs a failed
@@ -489,17 +558,26 @@ def test_an_unreadable_payload_does_not_take_its_batch_down_with_it(tmp_path: Pa
     victim.write_bytes(b"not a torch file")
 
     records = index_tier3_subjects(data)
-    encoders, specs = load_trunks(_write_trunks(root, seed=0), device=CPU, fallback_dim=DIM)
+    encoders, specs = load_trunks(
+        _write_trunks(root, seed=0), device=CPU, fallback_dim=DIM
+    )
     kept = {}
     for batch_size in (1, 16):
         cohort = load_evaluation_cohort(
-            records, encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24,
+            records,
+            encoders,
+            specs,
+            device=CPU,
+            im_grid=16,
+            ehr_seq_len=24,
             encode_batch_size=batch_size,
         )
         kept[batch_size] = (cohort.subject_ids, cohort.present["ehr_tab"].clone())
 
     assert kept[1][0] == kept[16][0], "batch size changed which subjects survived"
-    assert torch.equal(kept[1][1], kept[16][1]), "batch size changed which payloads were usable"
-    assert int(kept[16][1].sum()) == len(records) - 1, (
-        "exactly one subject had an unreadable ehr_tab payload, so exactly one should be missing it"
-    )
+    assert torch.equal(
+        kept[1][1], kept[16][1]
+    ), "batch size changed which payloads were usable"
+    assert (
+        int(kept[16][1].sum()) == len(records) - 1
+    ), "exactly one subject had an unreadable ehr_tab payload, so exactly one should be missing it"

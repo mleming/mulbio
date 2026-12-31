@@ -78,7 +78,9 @@ def discover_cohorts(
         if not tier3.is_dir():
             continue
         subjects = [
-            p for p in sorted(tier3.iterdir()) if p.is_dir() and not p.name.startswith(".")
+            p
+            for p in sorted(tier3.iterdir())
+            if p.is_dir() and not p.name.startswith(".")
         ]
         if any((subject / rel).is_dir() for subject in subjects[:max_probe]):
             found.append(cohort_dir.name)
@@ -108,7 +110,9 @@ def resolve_datasets(
     resolved = sorted(common or ())
     if not resolved:
         root = Path(data_root) if data_root is not None else DATA_ROOT
-        detail = "; ".join(f"{m}: {hits or 'no cohort'}" for m, hits in per_modality.items())
+        detail = "; ".join(
+            f"{m}: {hits or 'no cohort'}" for m, hits in per_modality.items()
+        )
         raise DiscoveryError(
             f'data.dataset is "auto" and no tensorized cohort under {root} holds every '
             f"requested modality ({', '.join(mods)}). Found -- {detail}. Training would "

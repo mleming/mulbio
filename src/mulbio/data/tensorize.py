@@ -4,6 +4,7 @@ mulbio/data/tensorize.py
 Unified Tier-2 (`2_preprocessed/`) -> Tier-3 (`3_tensor/`) tensorization engine
 shared across all MulBio cohorts.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -146,7 +147,10 @@ def _sync_subject_timeline_paths(
     default_t2 = get_tier_dir(dataset, "2_preprocessed")
     default_t3 = get_tier_dir(dataset, "3_tensor")
 
-    if tier2_root.resolve() == default_t2.resolve() and tier3_root.resolve() == default_t3.resolve():
+    if (
+        tier2_root.resolve() == default_t2.resolve()
+        and tier3_root.resolve() == default_t3.resolve()
+    ):
         resolved_t0 = fallback_t0_iso or "2000-01-01"
         for mod in sorted(active_modalities):
             resolved_t0 = sync_tier3_timeline(
@@ -177,7 +181,11 @@ def _sync_subject_timeline_paths(
         for s in (t2_tl.get("t0_iso"), t3_tl.get("t0_iso"), fallback_t0_iso)
         if isinstance(s, str) and s
     ]
-    resolved_t0 = min(t0_candidates, key=lambda s: parse_iso_timestamp(s)) if t0_candidates else "2000-01-01"
+    resolved_t0 = (
+        min(t0_candidates, key=lambda s: parse_iso_timestamp(s))
+        if t0_candidates
+        else "2000-01-01"
+    )
     mods = (
         set(t2_tl.get("modalities_present") or t2_tl.get("modalities") or [])
         | set(t3_tl.get("modalities_present") or t3_tl.get("modalities") or [])
@@ -193,8 +201,12 @@ def _sync_subject_timeline_paths(
         "dataset": dataset,
         "subject_id": sid,
         "t0_iso": resolved_t0,
-        "t0_source": str(t2_tl.get("t0_source") or t3_tl.get("t0_source") or "tier2_timeline"),
-        "date_shift_note": str(t2_tl.get("date_shift_note") or t3_tl.get("date_shift_note") or ""),
+        "t0_source": str(
+            t2_tl.get("t0_source") or t3_tl.get("t0_source") or "tier2_timeline"
+        ),
+        "date_shift_note": str(
+            t2_tl.get("date_shift_note") or t3_tl.get("date_shift_note") or ""
+        ),
         "modalities_present": sorted(mods),
         "static_covariates": merged_covs,
         "censoring": merged_cen,
@@ -221,7 +233,9 @@ def rescale_affine_for_grid(
     orig_shape: tuple[int, int, int],
     target_shape: tuple[int, int, int],
 ) -> np.ndarray:
-    scales = np.array([orig_shape[i] / float(target_shape[i]) for i in range(3)], dtype=np.float32)
+    scales = np.array(
+        [orig_shape[i] / float(target_shape[i]) for i in range(3)], dtype=np.float32
+    )
     out_aff = affine.astype(np.float32).copy()
     rot_zoom = out_aff[:3, :3]
     out_aff[:3, 3] = out_aff[:3, 3] + rot_zoom @ (0.5 * (scales - 1.0))
@@ -253,7 +267,9 @@ def _resolve_nifti_event_meta(
     tier2_t0_iso: str | None,
 ) -> tuple[str, dict[str, Any], str]:
     rel_key = nii_path.relative_to(subj_dir).as_posix()
-    bp = normalize_body_part(extract_im_body_part(rel_key, default=DEFAULT_IMAGING_BODY_PART))
+    bp = normalize_body_part(
+        extract_im_body_part(rel_key, default=DEFAULT_IMAGING_BODY_PART)
+    )
 
     sidecar_json = nii_path.with_name(strip_nii_ext(nii_path.name) + ".json")
     sidecar: dict[str, Any] = {}
@@ -277,7 +293,11 @@ def _resolve_nifti_event_meta(
             else raw_d
         )
         t0_eff = tier2_t0_iso or str(sidecar.get("mulbio_t0_iso") or "")
-        days_val = compute_days_from_t0(acq_iso, t0_eff) if t0_eff else float(int(m.group("days")))
+        days_val = (
+            compute_days_from_t0(acq_iso, t0_eff)
+            if t0_eff
+            else float(int(m.group("days")))
+        )
         series = m.group("series")
         subtype = str(sidecar.get("Modality") or _infer_mri_subtype(series))
         return (
@@ -311,7 +331,9 @@ def _resolve_nifti_event_meta(
                 "acq_date_iso": acq_side,
                 "days_from_t0": days_val,
                 "series_description": str(sidecar.get("SeriesDescription") or stem),
-                "modality_subtype": str(sidecar.get("Modality") or _infer_mri_subtype(stem)),
+                "modality_subtype": str(
+                    sidecar.get("Modality") or _infer_mri_subtype(stem)
+                ),
             },
             pt_name,
         )
@@ -322,7 +344,9 @@ def _resolve_nifti_event_meta(
     )
 
 
-def _reorient_axis_aligned_ras(arr: np.ndarray, affine: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _reorient_axis_aligned_ras(
+    arr: np.ndarray, affine: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     rz = affine[:3, :3].astype(np.float64)
     norms = np.linalg.norm(rz, axis=0)
     norms = np.where(norms > 0, norms, 1.0)
@@ -331,7 +355,10 @@ def _reorient_axis_aligned_ras(arr: np.ndarray, affine: np.ndarray) -> tuple[np.
     perm = [-1, -1, -1]
     used_in: set[int] = set()
     for world_ax in np.argsort(-np.max(np.abs(dir_cos), axis=1)):
-        best_in = max((j for j in range(3) if j not in used_in), key=lambda j: abs(dir_cos[world_ax, j]))
+        best_in = max(
+            (j for j in range(3) if j not in used_in),
+            key=lambda j: abs(dir_cos[world_ax, j]),
+        )
         perm[int(world_ax)] = best_in
         used_in.add(best_in)
 
@@ -356,7 +383,9 @@ def _reorient_axis_aligned_ras(arr: np.ndarray, affine: np.ndarray) -> tuple[np.
     return np.ascontiguousarray(out_arr, dtype=np.float32), new_affine
 
 
-def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+def _load_nifti1_pure(
+    nii_path: Path,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
     raw_bytes = (
         gzip.decompress(nii_path.read_bytes())
         if nii_path.name.lower().endswith(".gz")
@@ -364,7 +393,9 @@ def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[flo
     )
     if len(raw_bytes) < 352:
         raise ValueError(f"NIfTI-1 file shorter than 352 bytes: {nii_path}")
-    endian: Literal["<", ">"] = "<" if struct.unpack_from("<i", raw_bytes, 0)[0] == 348 else ">"
+    endian: Literal["<", ">"] = (
+        "<" if struct.unpack_from("<i", raw_bytes, 0)[0] == 348 else ">"
+    )
     if struct.unpack_from(f"{endian}i", raw_bytes, 0)[0] != 348:
         require_nibabel(f"Non-NIfTI-1 volume {nii_path.name}")
 
@@ -373,7 +404,9 @@ def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[flo
     shape_f = tuple(max(1, int(d)) for d in dims[1 : 1 + ndim])
     datatype, _ = struct.unpack_from(f"{endian}hh", raw_bytes, 70)
     pixdim = struct.unpack_from(f"{endian}8f", raw_bytes, 76)
-    vox_offset, scl_slope, scl_inter = struct.unpack_from(f"{endian}fff", raw_bytes, 108)
+    vox_offset, scl_slope, scl_inter = struct.unpack_from(
+        f"{endian}fff", raw_bytes, 108
+    )
     qform_code, sform_code = struct.unpack_from(f"{endian}hh", raw_bytes, 252)
 
     if datatype not in _NIFTI_DTYPE_MAP:
@@ -381,15 +414,23 @@ def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[flo
     dt = np.dtype(_NIFTI_DTYPE_MAP[datatype]).newbyteorder(endian)
     count = int(math.prod(shape_f))
     off = max(352, int(vox_offset))
-    arr = np.frombuffer(raw_bytes, dtype=dt, count=count, offset=off).reshape(shape_f, order="F").astype(np.float32)
+    arr = (
+        np.frombuffer(raw_bytes, dtype=dt, count=count, offset=off)
+        .reshape(shape_f, order="F")
+        .astype(np.float32)
+    )
     if scl_slope != 0.0 and math.isfinite(scl_slope):
-        arr = arr * float(scl_slope) + (float(scl_inter) if math.isfinite(scl_inter) else 0.0)
+        arr = arr * float(scl_slope) + (
+            float(scl_inter) if math.isfinite(scl_inter) else 0.0
+        )
     if arr.ndim == 4:
         arr = arr[..., 0]
     while arr.ndim > 3:
         arr = arr[..., 0]
 
-    spacing = [abs(float(pixdim[i])) if abs(float(pixdim[i])) > 0 else 1.0 for i in range(1, 4)]
+    spacing = [
+        abs(float(pixdim[i])) if abs(float(pixdim[i])) > 0 else 1.0 for i in range(1, 4)
+    ]
     if sform_code > 0:
         sx = struct.unpack_from(f"{endian}4f", raw_bytes, 280)
         sy = struct.unpack_from(f"{endian}4f", raw_bytes, 296)
@@ -401,9 +442,21 @@ def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[flo
         qfac = -1.0 if pixdim[0] < 0 else 1.0
         r_mat = np.array(
             [
-                [qa * qa + qb * qb - qc * qc - qd * qd, 2 * (qb * qc - qa * qd), 2 * (qb * qd + qa * qc)],
-                [2 * (qb * qc + qa * qd), qa * qa + qc * qc - qb * qb - qd * qd, 2 * (qc * qd - qa * qb)],
-                [2 * (qb * qd - qa * qc), 2 * (qc * qd + qa * qb), qa * qa + qd * qd - qc * qc - qb * qb],
+                [
+                    qa * qa + qb * qb - qc * qc - qd * qd,
+                    2 * (qb * qc - qa * qd),
+                    2 * (qb * qd + qa * qc),
+                ],
+                [
+                    2 * (qb * qc + qa * qd),
+                    qa * qa + qc * qc - qb * qb - qd * qd,
+                    2 * (qc * qd - qa * qb),
+                ],
+                [
+                    2 * (qb * qd - qa * qc),
+                    2 * (qc * qd + qa * qb),
+                    qa * qa + qd * qd - qc * qc - qb * qb,
+                ],
             ],
             dtype=np.float32,
         )
@@ -452,14 +505,18 @@ def compile_nifti_to_tensor(
     while arr.ndim > 3:
         arr = arr[..., 0]
     if arr.ndim != 3:
-        raise ValueError(f"Expected 3D Tier-2 NIfTI in {nii_path}, got shape {arr.shape}.")
+        raise ValueError(
+            f"Expected 3D Tier-2 NIfTI in {nii_path}, got shape {arr.shape}."
+        )
 
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
     orig_shape = (int(arr.shape[0]), int(arr.shape[1]), int(arr.shape[2]))
     rescaled_aff = rescale_affine_for_grid(affine, orig_shape, target_shape)
 
     vol = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)
-    vol = F.interpolate(vol, size=target_shape, mode="trilinear", align_corners=False).squeeze(0)
+    vol = F.interpolate(
+        vol, size=target_shape, mode="trilinear", align_corners=False
+    ).squeeze(0)
 
     fg_mask = vol.abs() > 1e-5
     if int(fg_mask.sum().item()) > 64:
@@ -479,19 +536,29 @@ def compile_nifti_to_tensor(
         "orig_shape": torch.tensor(orig_shape, dtype=torch.int32),
         "voxel_spacing_mm": torch.tensor(zooms, dtype=torch.float32),
         "acq_date_iso": str(meta.get("acq_date_iso", "")),
-        "days_from_t0": torch.tensor(float(meta.get("days_from_t0", 0.0)), dtype=torch.float32),
-        "series_description": str(meta.get("series_description", strip_nii_ext(nii_path.name))),
+        "days_from_t0": torch.tensor(
+            float(meta.get("days_from_t0", 0.0)), dtype=torch.float32
+        ),
+        "series_description": str(
+            meta.get("series_description", strip_nii_ext(nii_path.name))
+        ),
         "modality_subtype": str(meta.get("modality_subtype", "T1w")),
     }
 
     if isinstance(static_covs.get("age_years"), (int, float)):
-        payload["age_years"] = torch.tensor(float(static_covs["age_years"]), dtype=torch.float32)
+        payload["age_years"] = torch.tensor(
+            float(static_covs["age_years"]), dtype=torch.float32
+        )
     if isinstance(static_covs.get("asd_label"), (int, float)):
-        payload["asd_label"] = torch.tensor(float(static_covs["asd_label"]), dtype=torch.float32)
+        payload["asd_label"] = torch.tensor(
+            float(static_covs["asd_label"]), dtype=torch.float32
+        )
     if static_covs.get("site_id"):
         payload["site_id"] = str(static_covs["site_id"])
     if meta.get("openneuro_dataset") or static_covs.get("openneuro_dataset"):
-        payload["openneuro_dataset"] = str(meta.get("openneuro_dataset") or static_covs.get("openneuro_dataset"))
+        payload["openneuro_dataset"] = str(
+            meta.get("openneuro_dataset") or static_covs.get("openneuro_dataset")
+        )
 
     return payload
 
@@ -512,7 +579,9 @@ def cxr_jpg_to_tensor_dict(
 
     sidecar_path = jpg_path.with_suffix(".json")
     meta: dict[str, Any] = (
-        json.loads(sidecar_path.read_text(encoding="utf-8")) if sidecar_path.is_file() else {}
+        json.loads(sidecar_path.read_text(encoding="utf-8"))
+        if sidecar_path.is_file()
+        else {}
     )
     acq_iso = str(meta.get("mulbio_acq_date_iso") or "")
     if not acq_iso:
@@ -520,7 +589,9 @@ def cxr_jpg_to_tensor_dict(
         if not m:
             raise ValueError(f"Missing acquisition timestamp for radiograph {jpg_path}")
         raw_d = m.group("date")
-        acq_iso = f"{raw_d[:10]}T{raw_d[11:13]}:{raw_d[13:15]}:00" if "T" in raw_d else raw_d
+        acq_iso = (
+            f"{raw_d[:10]}T{raw_d[11:13]}:{raw_d[13:15]}:00" if "T" in raw_d else raw_d
+        )
 
     t0_iso = tier2_t0_iso or str(meta.get("mulbio_t0_iso") or acq_iso)
     days_val = compute_days_from_t0(acq_iso, t0_iso)
@@ -538,14 +609,18 @@ def cxr_jpg_to_tensor_dict(
         norm = (arr - float(arr.mean())) / (float(arr.std()) + 1e-6)
 
     img_4d = torch.from_numpy(norm.astype(np.float32)).unsqueeze(0).unsqueeze(0)
-    resized_4d = F.interpolate(img_4d, size=target_hw, mode="bilinear", align_corners=False)
+    resized_4d = F.interpolate(
+        img_4d, size=target_hw, mode="bilinear", align_corners=False
+    )
 
     view_str = str(meta.get("view_position", "UNK")).upper()
     payload: dict[str, Any] = {
         "volume": resized_4d.to(dtype=out_dtype).contiguous(),
         "body_part": body_part,
         "orig_shape": torch.tensor(orig_shape, dtype=torch.int32),
-        "view_position_id": torch.tensor(CXR_VIEW_TO_ID.get(view_str, 3), dtype=torch.long),
+        "view_position_id": torch.tensor(
+            CXR_VIEW_TO_ID.get(view_str, 3), dtype=torch.long
+        ),
         "days_from_t0": torch.tensor(days_val, dtype=torch.float32),
         "acq_date_iso": acq_iso,
         "view_position": view_str,
@@ -676,7 +751,9 @@ def note_json_to_tensor_dict(
             if note_age is not None
             else torch.tensor(float("nan"))
         ),
-        "note_category_id": torch.tensor(NOTE_CATEGORY_TO_ID.get(cat_str, 0), dtype=torch.long),
+        "note_category_id": torch.tensor(
+            NOTE_CATEGORY_TO_ID.get(cat_str, 0), dtype=torch.long
+        ),
         "days_from_t0": torch.tensor(days_val, dtype=torch.float32),
         "acq_date_iso": acq_iso,
         "note_category": cat_str,
@@ -759,11 +836,15 @@ def _standardize_tab_matrix(
     out = np.zeros_like(clean, dtype=np.float32)
     if clean.ndim == 1:
         z_cont = (clean[:n_cont] - mean[:n_cont]) / std[:n_cont]
-        out[:n_cont] = np.where(obs_mask[:n_cont], np.clip(z_cont, -z_clip, z_clip), 0.0)
+        out[:n_cont] = np.where(
+            obs_mask[:n_cont], np.clip(z_cont, -z_clip, z_clip), 0.0
+        )
         out[n_cont:] = np.where(obs_mask[n_cont:], clean[n_cont:], 0.0)
     else:
         z_cont = (clean[:, :n_cont] - mean[None, :n_cont]) / std[None, :n_cont]
-        out[:, :n_cont] = np.where(obs_mask[:, :n_cont], np.clip(z_cont, -z_clip, z_clip), 0.0)
+        out[:, :n_cont] = np.where(
+            obs_mask[:, :n_cont], np.clip(z_cont, -z_clip, z_clip), 0.0
+        )
         out[:, n_cont:] = np.where(obs_mask[:, n_cont:], clean[:, n_cont:], 0.0)
     return out
 
@@ -776,7 +857,9 @@ def _format_icu_prefix(acq_iso: str, days_val: float) -> str:
     return f"{date_part}T{hhmm}_d{sign}{abs(day_int):05d}"
 
 
-def load_tab_feature_spec(tier2_root: Path) -> tuple[dict[str, int], torch.Tensor, torch.Tensor]:
+def load_tab_feature_spec(
+    tier2_root: Path,
+) -> tuple[dict[str, int], torch.Tensor, torch.Tensor]:
     spec_path = tier2_root / "ehr_tab_feature_spec.json"
     if not spec_path.is_file():
         raise FileNotFoundError(f"Missing {spec_path}; run `2_preprocess.py` first.")
@@ -794,7 +877,11 @@ def load_tab_feature_spec(tier2_root: Path) -> tuple[dict[str, int], torch.Tenso
         std_val = float(item.get("std", 1.0))
         stds.append(std_val if std_val > 1e-6 else 1.0)
 
-    return feat_to_idx, torch.tensor(means, dtype=torch.float32), torch.tensor(stds, dtype=torch.float32)
+    return (
+        feat_to_idx,
+        torch.tensor(means, dtype=torch.float32),
+        torch.tensor(stds, dtype=torch.float32),
+    )
 
 
 def encounter_csv_to_tensor_dict(
@@ -835,7 +922,9 @@ def encounter_csv_to_tensor_dict(
     acq_iso = parsed_rows[0][0]
     enc_start_day = parsed_rows[0][1]
 
-    bins_accum: dict[int, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+    bins_accum: dict[int, dict[int, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     bin_timestamps: dict[int, list[float]] = defaultdict(list)
     for _, d_val, f_idx, val in parsed_rows:
         b_id = int(max(0.0, (d_val - enc_start_day)) // bin_days)
@@ -882,7 +971,9 @@ def _compile_icu_npz_ehr_tab(
     overwrite: bool,
     dry_run: bool,
 ) -> tuple[int, int]:
-    schema = json.loads((tier2_root / "ehr_tab_schema.json").read_text(encoding="utf-8"))
+    schema = json.loads(
+        (tier2_root / "ehr_tab_schema.json").read_text(encoding="utf-8")
+    )
     static_feat_names = tuple(str(x) for x in schema["static_feature_names"])
     dyn_feat_names = tuple(str(x) for x in schema["dynamic_feature_names"])
     n_static_cont = int(schema["static_continuous_count"])
@@ -937,7 +1028,10 @@ def _compile_icu_npz_ehr_tab(
     written_subjects = written_shards = 0
     for sid in target_sids:
         in_dir = tier2_root / sid / "ehr_tab"
-        if not (in_dir / "visits.npz").is_file() or not (in_dir / "static.npz").is_file():
+        if (
+            not (in_dir / "visits.npz").is_file()
+            or not (in_dir / "static.npz").is_file()
+        ):
             continue
         out_dir = tier3_root / sid / "ehr_tab"
 
@@ -967,8 +1061,12 @@ def _compile_icu_npz_ehr_tab(
         if vi_vals_raw.shape[0] == 0:
             continue
 
-        st_z = _standardize_tab_matrix(st_vals_raw, st_mask, st_mean, st_std, z_clip, n_static_cont)
-        vi_z = _standardize_tab_matrix(vi_vals_raw, vi_mask, dy_mean, dy_std, z_clip, n_dyn_cont)
+        st_z = _standardize_tab_matrix(
+            st_vals_raw, st_mask, st_mean, st_std, z_clip, n_static_cont
+        )
+        vi_z = _standardize_tab_matrix(
+            vi_vals_raw, vi_mask, dy_mean, dy_std, z_clip, n_dyn_cont
+        )
 
         out_dir.mkdir(parents=True, exist_ok=True)
         save_tensor_atomic(
@@ -990,7 +1088,9 @@ def _compile_icu_npz_ehr_tab(
                 prefix = _format_icu_prefix(acq_iso, d_val)
                 save_tensor_atomic(
                     {
-                        "values": torch.from_numpy(vi_z[b_i].copy()).to(dtype=out_dtype),
+                        "values": torch.from_numpy(vi_z[b_i].copy()).to(
+                            dtype=out_dtype
+                        ),
                         "obs_mask": torch.from_numpy(vi_mask[b_i].copy()),
                         "obs_count": torch.from_numpy(vi_cnt[b_i].copy()),
                         "days_from_t0": torch.tensor(d_val, dtype=torch.float32),
@@ -1007,13 +1107,17 @@ def _compile_icu_npz_ehr_tab(
             for s_ord, stay_id in enumerate(dict.fromkeys(vi_stays.tolist())):
                 idx_mask = vi_stays == stay_id
                 stay_days = vi_days[idx_mask]
-                stay_dates = [d for d, m in zip(vi_dates, idx_mask.tolist(), strict=True) if m]
+                stay_dates = [
+                    d for d, m in zip(vi_dates, idx_mask.tolist(), strict=True) if m
+                ]
                 d0 = float(stay_days[0])
                 acq0 = stay_dates[0]
                 prefix = _format_icu_prefix(acq0, d0)
                 save_tensor_atomic(
                     {
-                        "values": torch.from_numpy(vi_z[idx_mask].copy()).to(dtype=out_dtype),
+                        "values": torch.from_numpy(vi_z[idx_mask].copy()).to(
+                            dtype=out_dtype
+                        ),
                         "obs_mask": torch.from_numpy(vi_mask[idx_mask].copy()),
                         "obs_count": torch.from_numpy(vi_cnt[idx_mask].copy()),
                         "days_from_t0": torch.tensor(d0, dtype=torch.float32),
@@ -1035,7 +1139,10 @@ def _compile_icu_npz_ehr_tab(
             tier2_root=tier2_root,
             tier3_root=tier3_root,
             active_modalities={"ehr_tab"},
-            extra_covariates={"num_ehr_bins": int(vi_z.shape[0]), "shard_mode": shard_mode},
+            extra_covariates={
+                "num_ehr_bins": int(vi_z.shape[0]),
+                "shard_mode": shard_mode,
+            },
         )
         written_subjects += 1
 
@@ -1065,7 +1172,11 @@ def _compile_visits_only_npz_ehr_tab(
 
     feat_schema_path = tier2_root / "ehr_tab_features.json"
     feature_names: list[str] = (
-        list(json.loads(feat_schema_path.read_text(encoding="utf-8")).get("feature_names", []))
+        list(
+            json.loads(feat_schema_path.read_text(encoding="utf-8")).get(
+                "feature_names", []
+            )
+        )
         if feat_schema_path.is_file()
         else []
     )
@@ -1091,7 +1202,9 @@ def _compile_visits_only_npz_ehr_tab(
         {
             "mean": torch.from_numpy(mean.copy()),
             "std": torch.from_numpy(std.copy()),
-            "obs_count": torch.from_numpy(stats["dynamic_obs_count"].astype(np.float64)),
+            "obs_count": torch.from_numpy(
+                stats["dynamic_obs_count"].astype(np.float64)
+            ),
             "feature_names": feature_names,
         },
         tier3_root / "ehr_tab_train_stats.pt",
@@ -1115,16 +1228,29 @@ def _compile_visits_only_npz_ehr_tab(
             t0_arr = data["t0_iso"].tolist() if "t0_iso" in data else [""]
 
         tl = _read_timeline_file(tier2_root / sid)
-        t0_iso = str(tl.get("t0_iso") or (t0_arr[0] if t0_arr else "") or (dates_iso[0] if dates_iso else ""))
+        t0_iso = str(
+            tl.get("t0_iso")
+            or (t0_arr[0] if t0_arr else "")
+            or (dates_iso[0] if dates_iso else "")
+        )
         z_vals = _standardize_tab_matrix(vals, mask, mean, std, z_clip, n_feat)
         days = np.array(
-            [0.0 if d.startswith("1900-01-01") or not t0_iso else compute_days_from_t0(d, t0_iso) for d in dates_iso],
+            [
+                (
+                    0.0
+                    if d.startswith("1900-01-01") or not t0_iso
+                    else compute_days_from_t0(d, t0_iso)
+                )
+                for d in dates_iso
+            ],
             dtype=np.float32,
         )
         save_tensor_atomic(
             {
                 "values": torch.from_numpy(z_vals).to(dtype=out_dtype).contiguous(),
-                "obs_mask": torch.from_numpy(mask.astype(np.float32)).to(dtype=out_dtype).contiguous(),
+                "obs_mask": torch.from_numpy(mask.astype(np.float32))
+                .to(dtype=out_dtype)
+                .contiguous(),
                 "days_from_t0": torch.from_numpy(days),
                 "acq_dates_iso": dates_iso,
                 "feature_names": feature_names,
@@ -1151,7 +1277,9 @@ def _resolve_reference_grammar(spec: str) -> Path:
         return cand.resolve()
     if cand.is_dir() and (cand / "gen_haplotype_grammar.json").is_file():
         return (cand / "gen_haplotype_grammar.json").resolve()
-    cohort_grammar = get_tier_dir(spec.strip(), "2_preprocessed") / "gen_haplotype_grammar.json"
+    cohort_grammar = (
+        get_tier_dir(spec.strip(), "2_preprocessed") / "gen_haplotype_grammar.json"
+    )
     if cohort_grammar.is_file():
         return cohort_grammar.resolve()
     raise FileNotFoundError(
@@ -1214,16 +1342,28 @@ def run_cohort_tensorize(
     filter_bp = None if body_part == "all" else normalize_body_part(body_part)
     req_mods = set(modalities) if modalities else set(VALID_MODALITIES)
 
-    all_subj_dirs = sorted(d for d in tier2_root.iterdir() if d.is_dir() and not d.name.startswith("."))
-    prefixes = tuple(f"{p.strip().lower().rstrip('_')}_" for p in (subject_prefixes or ()) if p.strip())
+    all_subj_dirs = sorted(
+        d for d in tier2_root.iterdir() if d.is_dir() and not d.name.startswith(".")
+    )
+    prefixes = tuple(
+        f"{p.strip().lower().rstrip('_')}_"
+        for p in (subject_prefixes or ())
+        if p.strip()
+    )
     if prefixes:
-        all_subj_dirs = [d for d in all_subj_dirs if d.name.lower().startswith(prefixes)]
+        all_subj_dirs = [
+            d for d in all_subj_dirs if d.name.lower().startswith(prefixes)
+        ]
 
-    allowed_exact = {str(s).strip() for s in subjects if str(s).strip()} if subjects else None
+    allowed_exact = (
+        {str(s).strip() for s in subjects if str(s).strip()} if subjects else None
+    )
     allowed_upper = {s.upper() for s in allowed_exact} if allowed_exact else None
     if allowed_exact is not None:
         filtered_dirs = [
-            d for d in all_subj_dirs if (d.name in allowed_exact or d.name.upper() in (allowed_upper or set()))
+            d
+            for d in all_subj_dirs
+            if (d.name in allowed_exact or d.name.upper() in (allowed_upper or set()))
         ]
     else:
         filtered_dirs = all_subj_dirs
@@ -1277,11 +1417,17 @@ def run_cohort_tensorize(
             subj_touched = False
 
             for nii_path in niftis:
-                bp, meta, pt_name = _resolve_nifti_event_meta(nii_path, subj_dir, tl_lookup, t2_t0)
+                bp, meta, pt_name = _resolve_nifti_event_meta(
+                    nii_path, subj_dir, tl_lookup, t2_t0
+                )
                 if filter_bp and bp != filter_bp:
                     continue
                 is_flat_im = nii_path.parent == im_dir
-                out_im_target = (tier3_root / sid / "im") if is_flat_im else (tier3_root / sid / "im" / bp)
+                out_im_target = (
+                    (tier3_root / sid / "im")
+                    if is_flat_im
+                    else (tier3_root / sid / "im" / bp)
+                )
                 out_pt = out_im_target / pt_name
 
                 if out_pt.is_file() and not overwrite:
@@ -1292,7 +1438,9 @@ def run_cohort_tensorize(
                 else:
                     if nib_mod is None:
                         nib_mod = _try_nibabel()
-                    ensure_free_space(tier3_root, extra_bytes=8 * (1024**2), min_free_gb=min_free_gb)
+                    ensure_free_space(
+                        tier3_root, extra_bytes=8 * (1024**2), min_free_gb=min_free_gb
+                    )
                     payload = compile_nifti_to_tensor(
                         nii_path=nii_path,
                         body_part=bp,
@@ -1327,13 +1475,19 @@ def run_cohort_tensorize(
                     counts["im"] += 1
                     subj_touched = True
                 else:
-                    im_payload = cxr_jpg_to_tensor_dict(jpg_path, cxr_size, out_dt, t2_t0, body_part=bp)
+                    im_payload = cxr_jpg_to_tensor_dict(
+                        jpg_path, cxr_size, out_dt, t2_t0, body_part=bp
+                    )
                     save_tensor_atomic(im_payload, out_pt, min_free_gb=min_free_gb)
                     counts["im"] += 1
                     subj_touched = True
 
             if subj_touched and not dry_run:
-                fallback_t0 = str(t3_events[0]["acq_date_iso"]) if (not t2_t0 and t3_events) else t2_t0
+                fallback_t0 = (
+                    str(t3_events[0]["acq_date_iso"])
+                    if (not t2_t0 and t3_events)
+                    else t2_t0
+                )
                 _sync_subject_timeline_paths(
                     dataset=dataset,
                     sid=sid,
@@ -1349,7 +1503,8 @@ def run_cohort_tensorize(
             all_icu_sids = [
                 d.name
                 for d in all_subj_dirs
-                if (d / "ehr_tab" / "visits.npz").is_file() and (d / "ehr_tab" / "static.npz").is_file()
+                if (d / "ehr_tab" / "visits.npz").is_file()
+                and (d / "ehr_tab" / "static.npz").is_file()
             ]
             if all_icu_sids:
                 _, n_shards = _compile_icu_npz_ehr_tab(
@@ -1382,18 +1537,30 @@ def run_cohort_tensorize(
                 wrote_subj = False
                 for c_path in sorted(t2_tab_dir.glob("*.csv")):
                     pt_path = out_tab_dir / f"{c_path.stem}.pt"
-                    if not overwrite and pt_path.is_file() and TEMPORAL_PREFIX_RE.match(pt_path.name):
+                    if (
+                        not overwrite
+                        and pt_path.is_file()
+                        and TEMPORAL_PREFIX_RE.match(pt_path.name)
+                    ):
                         continue
                     if dry_run:
                         counts["ehr_tab"] += 1
                         wrote_subj = True
                     else:
                         tab_payload = encounter_csv_to_tensor_dict(
-                            c_path, feat_to_idx, feat_means, feat_stds,
-                            bin_hours, max_time_bins, eff_tab_dt, t2_t0,
+                            c_path,
+                            feat_to_idx,
+                            feat_means,
+                            feat_stds,
+                            bin_hours,
+                            max_time_bins,
+                            eff_tab_dt,
+                            t2_t0,
                         )
                         if tab_payload is not None:
-                            save_tensor_atomic(tab_payload, pt_path, min_free_gb=min_free_gb)
+                            save_tensor_atomic(
+                                tab_payload, pt_path, min_free_gb=min_free_gb
+                            )
                             counts["ehr_tab"] += 1
                             wrote_subj = True
                 if wrote_subj and not dry_run:
@@ -1406,7 +1573,11 @@ def run_cohort_tensorize(
                         fallback_t0_iso=t2_t0,
                     )
         else:
-            all_visit_sids = [d.name for d in all_subj_dirs if (d / "ehr_tab" / "visits.npz").is_file()]
+            all_visit_sids = [
+                d.name
+                for d in all_subj_dirs
+                if (d / "ehr_tab" / "visits.npz").is_file()
+            ]
             if all_visit_sids:
                 counts["ehr_tab"] += _compile_visits_only_npz_ehr_tab(
                     dataset=dataset,
@@ -1423,7 +1594,11 @@ def run_cohort_tensorize(
                 )
 
     if "ehr_txt" in req_mods:
-        txt_dirs = [d for d in target_dirs if (d / "ehr_txt").is_dir() and any((d / "ehr_txt").glob("*.json"))]
+        txt_dirs = [
+            d
+            for d in target_dirs
+            if (d / "ehr_txt").is_dir() and any((d / "ehr_txt").glob("*.json"))
+        ]
         if txt_dirs:
             encode_fn: Callable[[str], tuple[torch.Tensor, torch.Tensor]] | None = None
             tokenizer_id = ""
@@ -1435,7 +1610,11 @@ def run_cohort_tensorize(
                 tl_data = _read_timeline_file(subj_dir)
                 t2_t0 = str(tl_data["t0_iso"]) if tl_data.get("t0_iso") else None
                 covs = tl_data.get("static_covariates") or {}
-                raw_age = covs.get("anchor_age") if covs.get("anchor_age") is not None else covs.get("age_years")
+                raw_age = (
+                    covs.get("anchor_age")
+                    if covs.get("anchor_age") is not None
+                    else covs.get("age_years")
+                )
                 try:
                     baseline_age = float(raw_age) if raw_age is not None else None
                 except (TypeError, ValueError):
@@ -1445,7 +1624,11 @@ def run_cohort_tensorize(
                 wrote_txt = False
                 for j_path in sorted((subj_dir / "ehr_txt").glob("*.json")):
                     pt_path = out_txt_dir / f"{j_path.stem}.pt"
-                    if not overwrite and pt_path.is_file() and TEMPORAL_PREFIX_RE.match(pt_path.name):
+                    if (
+                        not overwrite
+                        and pt_path.is_file()
+                        and TEMPORAL_PREFIX_RE.match(pt_path.name)
+                    ):
                         continue
                     if dry_run:
                         counts["ehr_txt"] += 1
@@ -1453,10 +1636,16 @@ def run_cohort_tensorize(
                     else:
                         assert encode_fn is not None
                         note_payload = note_json_to_tensor_dict(
-                            j_path, encode_fn, tokenizer_id, t2_t0,
-                            baseline_age_years=baseline_age, age_prefix=age_prefix,
+                            j_path,
+                            encode_fn,
+                            tokenizer_id,
+                            t2_t0,
+                            baseline_age_years=baseline_age,
+                            age_prefix=age_prefix,
                         )
-                        save_tensor_atomic(note_payload, pt_path, min_free_gb=min_free_gb)
+                        save_tensor_atomic(
+                            note_payload, pt_path, min_free_gb=min_free_gb
+                        )
                         counts["ehr_txt"] += 1
                         wrote_txt = True
 
@@ -1471,7 +1660,9 @@ def run_cohort_tensorize(
                     )
 
     if "gen" in req_mods:
-        has_gen = any((d / "gen" / "static_variants.npz").is_file() for d in target_dirs)
+        has_gen = any(
+            (d / "gen" / "static_variants.npz").is_file() for d in target_dirs
+        )
         if has_gen:
             eff_rebuild_grammar = bool(rebuild_grammar)
             if grammar_from:
@@ -1479,14 +1670,20 @@ def run_cohort_tensorize(
                 dst_grammar = tier2_root / "gen_haplotype_grammar.json"
                 if not dry_run and ref_grammar != dst_grammar.resolve():
                     shutil.copy2(ref_grammar, dst_grammar)
-                    print(f"[GRAMMAR:{dataset}] Copied shared haplotype grammar: {ref_grammar} -> {dst_grammar}")
+                    print(
+                        f"[GRAMMAR:{dataset}] Copied shared haplotype grammar: {ref_grammar} -> {dst_grammar}"
+                    )
                 eff_rebuild_grammar = False
 
-            gen_subjects = list(subjects) if subjects else (target_sids if prefixes else None)
+            gen_subjects = (
+                list(subjects) if subjects else (target_sids if prefixes else None)
+            )
             gen_written = run_genomics_tensorize(
                 dataset=dataset,
                 subjects=gen_subjects,
-                max_subjects=0 if (gen_subjects is not None) else int(max_subjects or 0),
+                max_subjects=(
+                    0 if (gen_subjects is not None) else int(max_subjects or 0)
+                ),
                 seed=seed,
                 window_bp=window_bp,
                 min_common_count=min_common_count,
@@ -1502,7 +1699,11 @@ def run_cohort_tensorize(
             counts["gen"] += gen_written
             if not dry_run and tier3_root.is_dir():
                 for s_dir in sorted(tier3_root.iterdir()):
-                    if s_dir.is_dir() and not s_dir.name.startswith(".") and (s_dir / "gen").is_dir():
+                    if (
+                        s_dir.is_dir()
+                        and not s_dir.name.startswith(".")
+                        and (s_dir / "gen").is_dir()
+                    ):
                         _sync_subject_timeline_paths(
                             dataset=dataset,
                             sid=s_dir.name,
@@ -1523,8 +1724,13 @@ def run_cohort_tensorize(
         print(f"[MANIFEST:{dataset}] Updated Tier-3 tensor manifest: {man_path}")
 
     action = "Would write" if dry_run else "Wrote"
-    active_summary = ", ".join(f"{k}={v:,}" for k, v in counts.items() if v > 0) or "0 new shards (up-to-date)"
-    print(f"[DONE:{dataset}] {action} Tier-3 tensors in {tier3_root} | {active_summary}")
+    active_summary = (
+        ", ".join(f"{k}={v:,}" for k, v in counts.items() if v > 0)
+        or "0 new shards (up-to-date)"
+    )
+    print(
+        f"[DONE:{dataset}] {action} Tier-3 tensors in {tier3_root} | {active_summary}"
+    )
     return counts
 
 
@@ -1540,12 +1746,20 @@ def build_tensorize_parser(
     description: str | None = None,
 ) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description=description or f"MulBio unified Step 3 (2_preprocessed -> 3_tensor) for {default_dataset or 'cohort'}."
+        description=description
+        or f"MulBio unified Step 3 (2_preprocessed -> 3_tensor) for {default_dataset or 'cohort'}."
     )
-    p.add_argument("--dataset", type=str, default=default_dataset, required=(default_dataset is None))
+    p.add_argument(
+        "--dataset",
+        type=str,
+        default=default_dataset,
+        required=(default_dataset is None),
+    )
     p.add_argument("--preproc-dir", type=Path, default=None)
     p.add_argument("--out-dir", type=Path, default=None)
-    p.add_argument("--modalities", nargs="+", choices=sorted(VALID_MODALITIES), default=None)
+    p.add_argument(
+        "--modalities", nargs="+", choices=sorted(VALID_MODALITIES), default=None
+    )
     p.add_argument("--subjects", nargs="+", default=None)
     p.add_argument("--datasets", dest="subject_prefixes", nargs="+", default=None)
     p.add_argument("--max-subjects", type=int, default=0)
@@ -1553,9 +1767,13 @@ def build_tensorize_parser(
     p.add_argument("--dtype", choices=list(DTYPE_MAP), default=default_dtype)
     p.add_argument("--tab-dtype", choices=list(DTYPE_MAP), default=default_tab_dtype)
     p.add_argument("--grid-size", type=int, default=default_grid_size)
-    p.add_argument("--target-shape", type=int, nargs=3, default=None, metavar=("D", "H", "W"))
+    p.add_argument(
+        "--target-shape", type=int, nargs=3, default=None, metavar=("D", "H", "W")
+    )
     p.add_argument("--body-part", type=str, default="all")
-    p.add_argument("--cxr-size", type=int, nargs=2, default=(512, 512), metavar=("H", "W"))
+    p.add_argument(
+        "--cxr-size", type=int, nargs=2, default=(512, 512), metavar=("H", "W")
+    )
     p.add_argument("--shard-mode", choices=("bin", "stay"), default=default_shard_mode)
     p.add_argument("--bin-hours", type=float, default=default_bin_hours)
     p.add_argument("--max-time-bins", type=int, default=128)

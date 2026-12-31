@@ -64,10 +64,10 @@ def test_reconstruction_rewards_a_latent_that_carries_the_modalities() -> None:
     from an unrelated one."""
     g = torch.Generator().manual_seed(7)
     n = 256
-    factor = torch.randn(n, D, generator=g)          # shared content across modalities
+    factor = torch.randn(n, D, generator=g)  # shared content across modalities
     lat = {m: factor + 0.5 * torch.randn(n, D, generator=g) for m in MODS}
-    informative = factor                              # a latent that carries it
-    unrelated = torch.randn(n, D, generator=g)        # one that does not
+    informative = factor  # a latent that carries it
+    unrelated = torch.randn(n, D, generator=g)  # one that does not
     tr, te = slice(0, 192), slice(192, n)
 
     def heldout_recon(z: torch.Tensor) -> float:
@@ -94,7 +94,9 @@ def test_targets_are_detached() -> None:
     o = obj()
     lat = {m: z.clone().requires_grad_(True) for m, z in latents().items()}
     o(torch.randn(B, D, requires_grad=True), lat).loss.backward()
-    assert all(z.grad is None for z in lat.values()), "gradient reached the modality latents"
+    assert all(
+        z.grad is None for z in lat.values()
+    ), "gradient reached the modality latents"
 
 
 def test_a_large_scale_modality_does_not_dominate() -> None:
@@ -104,7 +106,9 @@ def test_a_large_scale_modality_does_not_dominate() -> None:
     z = torch.randn(B, D)
     scaled = dict(lat)
     scaled["gen"] = lat["gen"] * 1000.0
-    assert o(z, lat).recon_loss.item() == pytest.approx(o(z, scaled).recon_loss.item(), rel=1e-3)
+    assert o(z, lat).recon_loss.item() == pytest.approx(
+        o(z, scaled).recon_loss.item(), rel=1e-3
+    )
 
 
 # ----------------------------------------------------------------------- masking
@@ -124,8 +128,11 @@ def test_a_masked_row_is_excluded_from_its_modality() -> None:
 
 def test_a_wholly_absent_modality_is_skipped_without_nan() -> None:
     o = obj()
-    out = o(torch.randn(B, D), latents(),
-            masks={**{m: torch.ones(B) for m in MODS}, "gen": torch.zeros(B)})
+    out = o(
+        torch.randn(B, D),
+        latents(),
+        masks={**{m: torch.ones(B) for m in MODS}, "gen": torch.zeros(B)},
+    )
     assert "gen" not in out.per_modality
     assert torch.isfinite(out.loss)
 

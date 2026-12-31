@@ -7,6 +7,7 @@ from day 900 encoded identically. Prepending the age puts it in the one channel
 the trunk actually reads, and survives a pretrained trunk unchanged because
 clinical notes already open with age ("72 y/o M presenting with...").
 """
+
 from __future__ import annotations
 
 import json
@@ -26,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 # --- formatting -------------------------------------------------------------
+
 
 def test_age_is_floored_not_rounded() -> None:
     """Age is years completed, and rounding 89.9 up would collide with the 90+ bucket."""
@@ -56,11 +58,19 @@ def test_age_at_note_advances_with_the_offset() -> None:
 
 # --- the note payload -------------------------------------------------------
 
+
 def _note(tmp_path: Path, text: str = "Acute dyspnea with bilateral crackles.") -> Path:
     p = tmp_path / "note.json"
-    p.write_text(json.dumps({
-        "text": text, "charttime_iso": "2011-04-02T09:00:00", "note_category": "discharge",
-    }), encoding="utf-8")
+    p.write_text(
+        json.dumps(
+            {
+                "text": text,
+                "charttime_iso": "2011-04-02T09:00:00",
+                "note_category": "discharge",
+            }
+        ),
+        encoding="utf-8",
+    )
     return p
 
 
@@ -88,8 +98,12 @@ def test_the_prefix_reaches_the_tokenizer(tmp_path: Path) -> None:
 def test_the_flag_turns_it_off(tmp_path: Path) -> None:
     encode, seen = _capture_encoder()
     out = tensorize.note_json_to_tensor_dict(
-        _note(tmp_path), encode, "stub", "2010-01-01T00:00:00",
-        baseline_age_years=62.0, age_prefix=False,
+        _note(tmp_path),
+        encode,
+        "stub",
+        "2010-01-01T00:00:00",
+        baseline_age_years=62.0,
+        age_prefix=False,
     )
     assert not seen["text"].startswith("[age")
     assert out["age_prefix"] == ""
@@ -106,23 +120,32 @@ def test_mode_is_recorded_separately_from_the_literal_prefix(tmp_path: Path) -> 
         _note(tmp_path), encode, "stub", "2010-01-01T00:00:00", baseline_age_years=None
     )
     assert unknown_age["age_prefix"] == ""
-    assert unknown_age["age_prefix_enabled"] is True, "the flag was on; the age was missing"
+    assert (
+        unknown_age["age_prefix_enabled"] is True
+    ), "the flag was on; the age was missing"
 
 
 # --- the consistency guard --------------------------------------------------
 
+
 def _write(root: Path, sid: str, enabled: bool, prefix: str = "") -> None:
     d = root / sid / "ehr_txt"
     d.mkdir(parents=True, exist_ok=True)
-    torch.save({"input_ids": torch.arange(8), "age_prefix": prefix,
-                "age_prefix_enabled": enabled}, d / "a.pt")
+    torch.save(
+        {
+            "input_ids": torch.arange(8),
+            "age_prefix": prefix,
+            "age_prefix_enabled": enabled,
+        },
+        d / "a.pt",
+    )
 
 
 def test_unknown_ages_do_not_count_as_a_mixture() -> None:
     root = Path(tempfile.mkdtemp())
     for i in range(4):
         _write(root, f"s{i}", True, "[age 62 y] ")
-    _write(root, "s4", True, "")   # age unknown, flag on
+    _write(root, "s4", True, "")  # age unknown, flag on
     assert verify_age_prefix_consistency(root) is True
 
 

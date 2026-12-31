@@ -10,6 +10,7 @@ cliff that looked like a performance one, because the run still completed.
 that supports them and no-ops elsewhere, so entry points get them by calling one
 function rather than by each remembering to.
 """
+
 from __future__ import annotations
 
 import logging
@@ -50,7 +51,9 @@ def describe_device(device: torch.device | str) -> str:
     """Human-readable device description for run logs."""
     device = torch.device(device)
     if device.type == "cuda" and torch.cuda.is_available():
-        index = device.index if device.index is not None else torch.cuda.current_device()
+        index = (
+            device.index if device.index is not None else torch.cuda.current_device()
+        )
         name = torch.cuda.get_device_name(index)
         total_gb = torch.cuda.get_device_properties(index).total_memory / (1024**3)
         visible = torch.cuda.device_count()
@@ -78,7 +81,9 @@ def configure_backend(
     try:
         torch.set_float32_matmul_precision(matmul_precision)
     except (AttributeError, ValueError) as exc:  # older torch, or an unknown mode
-        log.debug("could not set float32 matmul precision to %r: %s", matmul_precision, exc)
+        log.debug(
+            "could not set float32 matmul precision to %r: %s", matmul_precision, exc
+        )
 
 
 def maybe_compile(model: Any, *, enabled: bool, device: torch.device | str) -> Any:
@@ -96,7 +101,10 @@ def maybe_compile(model: Any, *, enabled: bool, device: torch.device | str) -> A
         return model
     compile_fn = getattr(torch, "compile", None)
     if compile_fn is None:
-        log.info("torch.compile is unavailable in torch %s; running uncompiled", torch.__version__)
+        log.info(
+            "torch.compile is unavailable in torch %s; running uncompiled",
+            torch.__version__,
+        )
         return model
     try:
         return compile_fn(model)

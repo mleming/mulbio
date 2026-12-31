@@ -1,4 +1,5 @@
 """Shared Joint-Embedding Predictive Architecture (JEPA) building blocks."""
+
 from __future__ import annotations
 
 import copy
@@ -46,7 +47,9 @@ class JEPAForwardOutput:
     pooled_embedding: torch.Tensor
 
 
-def vicreg_variance_floor(embeddings: torch.Tensor, gamma: float = 1.0, eps: float = 1e-4) -> torch.Tensor:
+def vicreg_variance_floor(
+    embeddings: torch.Tensor, gamma: float = 1.0, eps: float = 1e-4
+) -> torch.Tensor:
     """Compute VICReg-style per-dimension standard deviation hinge penalty to prevent collapse.
 
     Args:
@@ -99,7 +102,9 @@ class LatentPredictor(nn.Module):
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.blocks = nn.TransformerEncoder(encoder_layer, num_layers=depth, enable_nested_tensor=False)
+        self.blocks = nn.TransformerEncoder(
+            encoder_layer, num_layers=depth, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(predictor_dim)
         self.out_proj = nn.Linear(predictor_dim, embed_dim)
 
@@ -124,7 +129,9 @@ class LatentPredictor(nn.Module):
 
         pos_bank = self.pos_embed.expand(bsz, -1, -1)
         ctx_pos = torch.gather(
-            pos_bank, 1, context_indices.unsqueeze(-1).expand(-1, -1, pos_bank.shape[-1])
+            pos_bank,
+            1,
+            context_indices.unsqueeze(-1).expand(-1, -1, pos_bank.shape[-1]),
         )
         tgt_pos = torch.gather(
             pos_bank, 1, target_indices.unsqueeze(-1).expand(-1, -1, pos_bank.shape[-1])
@@ -139,7 +146,9 @@ class LatentPredictor(nn.Module):
         return self.out_proj(pred_tgt)
 
 
-def update_ema_encoder(online_encoder: nn.Module, target_encoder: nn.Module, momentum: float = 0.996) -> None:
+def update_ema_encoder(
+    online_encoder: nn.Module, target_encoder: nn.Module, momentum: float = 0.996
+) -> None:
     """Update stop-gradient `target_encoder` weights as an exponential moving average of `online_encoder`.
 
     Args:

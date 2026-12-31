@@ -15,6 +15,7 @@ Untrained components are refused by default. Decoding random weights produces a 
 looks exactly like a model output and is not one, so `--allow-untrained` is required to
 proceed and every output records which components were real.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -39,7 +40,12 @@ from mulbio.pipeline import (
     sample_prior_latent,
 )
 
-TARGET_FLAGS = {"image": "im", "ehr_tab": "ehr_tab", "ehr_txt": "ehr_txt", "genome": "gen"}
+TARGET_FLAGS = {
+    "image": "im",
+    "ehr_tab": "ehr_tab",
+    "ehr_txt": "ehr_txt",
+    "genome": "gen",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,35 +62,70 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     src = p.add_argument_group("input (omit all for unconditional generation)")
-    src.add_argument("--genomics", type=Path, help="VCF/.npz/.pt/.tsv of variant positions and dosages.")
+    src.add_argument(
+        "--genomics",
+        type=Path,
+        help="VCF/.npz/.pt/.tsv of variant positions and dosages.",
+    )
     src.add_argument("--input", type=Path, help="Input NIfTI/.npy/.pt volume.")
-    src.add_argument("--ehr-tab-input", type=Path, help="Tabular trajectory (.pt/.csv/.tsv).")
-    src.add_argument("--sample", type=str, default=None, help="Sample ID within a multi-sample VCF.")
+    src.add_argument(
+        "--ehr-tab-input", type=Path, help="Tabular trajectory (.pt/.csv/.tsv)."
+    )
+    src.add_argument(
+        "--sample", type=str, default=None, help="Sample ID within a multi-sample VCF."
+    )
 
     tgt = p.add_argument_group("output modality (choose one)")
     tgt.add_argument("--image", action="store_true", help="Decode a 3D volume.")
-    tgt.add_argument("--ehr-tab", action="store_true", help="Decode structured labs/vitals as JSON.")
-    tgt.add_argument("--ehr-txt", action="store_true", help="Decode a clinical-note embedding.")
-    tgt.add_argument("--genome", action="store_true", help="Decode a genomic window set.")
-    tgt.add_argument("--latent", action="store_true", help="Write the shared latent only, no decoder.")
+    tgt.add_argument(
+        "--ehr-tab", action="store_true", help="Decode structured labs/vitals as JSON."
+    )
+    tgt.add_argument(
+        "--ehr-txt", action="store_true", help="Decode a clinical-note embedding."
+    )
+    tgt.add_argument(
+        "--genome", action="store_true", help="Decode a genomic window set."
+    )
+    tgt.add_argument(
+        "--latent",
+        action="store_true",
+        help="Write the shared latent only, no decoder.",
+    )
 
     p.add_argument("-o", "--output", type=Path, required=True, help="Output path.")
-    p.add_argument("--age", type=float, default=None, help="Age of the input, in years.")
+    p.add_argument(
+        "--age", type=float, default=None, help="Age of the input, in years."
+    )
     p.add_argument("--out-age", type=float, default=None, help="Target age, in years.")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--temperature", type=float, default=1.0)
 
     w = p.add_argument_group("weights")
-    w.add_argument("--weights", type=Path, default=None, help="Local directory of <model-id>.safetensors.")
-    w.add_argument("--cache-dir", type=Path, default=None, help="Hugging Face cache directory.")
+    w.add_argument(
+        "--weights",
+        type=Path,
+        default=None,
+        help="Local directory of <model-id>.safetensors.",
+    )
+    w.add_argument(
+        "--cache-dir", type=Path, default=None, help="Hugging Face cache directory."
+    )
     w.add_argument("--offline", action="store_true", help="Never reach the network.")
-    w.add_argument("--allow-untrained", action="store_true",
-                   help="Proceed with randomly initialised components; output is labelled as such.")
-    w.add_argument("--device", default="auto",
-                   help="auto picks CUDA, then Apple MPS, then CPU.")
+    w.add_argument(
+        "--allow-untrained",
+        action="store_true",
+        help="Proceed with randomly initialised components; output is labelled as such.",
+    )
+    w.add_argument(
+        "--device", default="auto", help="auto picks CUDA, then Apple MPS, then CPU."
+    )
     w.add_argument("--latent-dim", type=int, default=256)
-    w.add_argument("--grid", type=int, default=64, help="Cubic grid for imaging output.")
-    p.add_argument("--json-meta", action="store_true", help="Also write <output>.meta.json.")
+    w.add_argument(
+        "--grid", type=int, default=64, help="Cubic grid for imaging output."
+    )
+    p.add_argument(
+        "--json-meta", action="store_true", help="Also write <output>.meta.json."
+    )
     return p
 
 
@@ -110,7 +151,11 @@ def _resolve_target(args: argparse.Namespace) -> str:
 
 
 def _resolve_source(args: argparse.Namespace) -> tuple[str | None, Path | None]:
-    given = [("gen", args.genomics), ("im", args.input), ("ehr_tab", args.ehr_tab_input)]
+    given = [
+        ("gen", args.genomics),
+        ("im", args.input),
+        ("ehr_tab", args.ehr_tab_input),
+    ]
     present = [(m, p) for m, p in given if p is not None]
     if len(present) > 1:
         raise SystemExit(f"error: one input at a time, got {[m for m, _ in present]}")
@@ -122,13 +167,19 @@ def _resolve_source(args: argparse.Namespace) -> tuple[str | None, Path | None]:
     return modality, path
 
 
-def _write_volume(tensor: torch.Tensor, out: Path, affine: torch.Tensor | None, description: str) -> None:
+def _write_volume(
+    tensor: torch.Tensor, out: Path, affine: torch.Tensor | None, description: str
+) -> None:
     arr = tensor.squeeze().detach().cpu().numpy()
     if out.name.lower().endswith(NIFTI_SUFFIXES):
         import numpy as np
 
         nib = require_nibabel(f"Writing {out.name}")
-        aff = np.eye(4, dtype="float32") if affine is None else affine.detach().cpu().numpy()
+        aff = (
+            np.eye(4, dtype="float32")
+            if affine is None
+            else affine.detach().cpu().numpy()
+        )
         img = nib.Nifti1Image(arr.astype("float32"), aff)
         # Stamp provenance into the header so it survives being copied out of context.
         img.header["descrip"] = description[:80].encode("utf-8")
@@ -145,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     source_mod, source_path = _resolve_source(args)
 
     # Fail fast: loading weights and decoding only to die at write time wastes the work.
-    nifti_paths = [args.output] + ([source_path] if source_mod == "im" and source_path else [])
+    nifti_paths = [args.output] + (
+        [source_path] if source_mod == "im" and source_path else []
+    )
     if any(str(p).lower().endswith(NIFTI_SUFFIXES) for p in nifti_paths):
         try:
             require_nibabel("NIfTI input/output")
@@ -181,12 +234,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     if status.untrained:
-        print(f"WARNING: untrained components in use: {', '.join(sorted(status.untrained))}", file=sys.stderr)
+        print(
+            f"WARNING: untrained components in use: {', '.join(sorted(status.untrained))}",
+            file=sys.stderr,
+        )
         print("WARNING: output is NOT a meaningful prediction.", file=sys.stderr)
 
     affine = None
     if source_mod is None:
-        z = sample_prior_latent(models.shared, args.latent_dim, args.seed, models.device)
+        z = sample_prior_latent(
+            models.shared, args.latent_dim, args.seed, models.device
+        )
         provenance_source = f"prior sample (seed {args.seed})"
     else:
         from mulbio import inputs as io_mod
@@ -211,23 +269,38 @@ def main(argv: list[str] | None = None) -> int:
     if target == "latent":
         torch.save({"z": z.cpu(), "provenance": status.as_dict()}, args.output)
     elif target == "im":
-        out = decode_modality(models, "im", z, seed=args.seed, temperature=args.temperature)
+        out = decode_modality(
+            models, "im", z, seed=args.seed, temperature=args.temperature
+        )
         _write_volume(out, args.output, affine, descrip)
     elif target in ("ehr_tab", "gen"):
-        out = decode_modality(models, target, z, seed=args.seed, temperature=args.temperature)
+        out = decode_modality(
+            models, target, z, seed=args.seed, temperature=args.temperature
+        )
         payload_out: dict[str, Any] = {
-            k: v.squeeze(0).tolist() for k, v in out.items() if isinstance(v, torch.Tensor)
+            k: v.squeeze(0).tolist()
+            for k, v in out.items()
+            if isinstance(v, torch.Tensor)
         }
-        payload_out["_provenance"] = _provenance(args, target, provenance_source, status)
-        args.output.write_text(json.dumps(payload_out, indent=2) + "\n", encoding="utf-8")
+        payload_out["_provenance"] = _provenance(
+            args, target, provenance_source, status
+        )
+        args.output.write_text(
+            json.dumps(payload_out, indent=2) + "\n", encoding="utf-8"
+        )
     else:  # ehr_txt
-        out = decode_modality(models, "ehr_txt", z, seed=args.seed, temperature=args.temperature)
-        torch.save({"embedding": out.cpu(), "provenance": status.as_dict()}, args.output)
+        out = decode_modality(
+            models, "ehr_txt", z, seed=args.seed, temperature=args.temperature
+        )
+        torch.save(
+            {"embedding": out.cpu(), "provenance": status.as_dict()}, args.output
+        )
 
     if args.json_meta or target == "im":
         meta_path = Path(str(args.output) + ".meta.json")
         meta_path.write_text(
-            json.dumps(_provenance(args, target, provenance_source, status), indent=2) + "\n",
+            json.dumps(_provenance(args, target, provenance_source, status), indent=2)
+            + "\n",
             encoding="utf-8",
         )
 
@@ -236,7 +309,9 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _provenance(args: argparse.Namespace, target: str, source: str, status: Any) -> dict[str, Any]:
+def _provenance(
+    args: argparse.Namespace, target: str, source: str, status: Any
+) -> dict[str, Any]:
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "target_modality": target,
@@ -247,9 +322,13 @@ def _provenance(args: argparse.Namespace, target: str, source: str, status: Any)
         "age_out_years": args.out_age,
         "is_real_prediction": bool(status.fully_pretrained),
         "weights": status.as_dict(),
-        "warning": None if status.fully_pretrained else (
-            "One or more components were randomly initialised. This output is not a "
-            "meaningful prediction and must not be interpreted as patient data."
+        "warning": (
+            None
+            if status.fully_pretrained
+            else (
+                "One or more components were randomly initialised. This output is not a "
+                "meaningful prediction and must not be interpreted as patient data."
+            )
         ),
     }
 

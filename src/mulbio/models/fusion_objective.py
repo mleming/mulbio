@@ -94,7 +94,9 @@ class FusionObjective(nn.Module):
     ) -> None:
         super().__init__()
         if not modalities:
-            raise ValueError("FusionObjective needs at least one modality to reconstruct.")
+            raise ValueError(
+                "FusionObjective needs at least one modality to reconstruct."
+            )
         self.modalities = tuple(modalities)
         self.latent_dim = int(latent_dim)
         self.recon_weight = float(recon_weight)
@@ -128,14 +130,19 @@ class FusionObjective(nn.Module):
         if not 0.0 <= dropout < 1.0:
             raise ValueError(f"dropout must be in [0, 1), got {dropout!r}")
         keep = {
-            m: (torch.rand(batch_size, device=device, generator=generator) >= dropout).float()
+            m: (
+                torch.rand(batch_size, device=device, generator=generator) >= dropout
+            ).float()
             for m in self.modalities
         }
         stacked = torch.stack([keep[m] for m in self.modalities], dim=1)  # (B, M)
         empty = stacked.sum(dim=1) == 0
         if bool(empty.any()):
             rescue = torch.randint(
-                len(self.modalities), (int(empty.sum()),), device=device, generator=generator
+                len(self.modalities),
+                (int(empty.sum()),),
+                device=device,
+                generator=generator,
             )
             for j, m in enumerate(self.modalities):
                 keep[m][empty] = torch.where(

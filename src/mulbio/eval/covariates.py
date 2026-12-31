@@ -15,6 +15,7 @@ and it covers only adni and mimic_iv. Cross-cohort probes need all of them, so
 this module normalizes to canonical names and reports what it could not find
 rather than silently returning NaN.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -23,10 +24,29 @@ from typing import Any
 
 import torch
 
-AGE_KEYS: tuple[str, ...] = ("age_years", "anchor_age", "age", "age_at_session", "AGE_BL")
+AGE_KEYS: tuple[str, ...] = (
+    "age_years",
+    "anchor_age",
+    "age",
+    "age_at_session",
+    "AGE_BL",
+)
 SEX_KEYS: tuple[str, ...] = ("sex_male", "sex", "gender", "PTGENDER")
-SITE_KEYS: tuple[str, ...] = ("site_id", "site", "study_name", "scanner", "manufacturer")
-DX_KEYS: tuple[str, ...] = ("diagnosis", "dx_group", "dx", "DX", "cdr_global", "asd_label")
+SITE_KEYS: tuple[str, ...] = (
+    "site_id",
+    "site",
+    "study_name",
+    "scanner",
+    "manufacturer",
+)
+DX_KEYS: tuple[str, ...] = (
+    "diagnosis",
+    "dx_group",
+    "dx",
+    "DX",
+    "cdr_global",
+    "asd_label",
+)
 
 # Cohorts whose age field is administratively capped; values at or above the cap
 # are not real ages and will flatten any brain-age regression that includes them.
@@ -163,7 +183,11 @@ def build_covariate_table(
         dxs.append(parse_diagnosis(cov))
 
     return CovariateTable(
-        age_years=ages, age_mask=age_mask,
-        sex_male=sexes, sex_mask=sex_mask,
-        site=sites, diagnosis=dxs, cohort=cohort_list,
+        age_years=ages,
+        age_mask=age_mask,
+        sex_male=sexes,
+        sex_mask=sex_mask,
+        site=sites,
+        diagnosis=dxs,
+        cohort=cohort_list,
     )

@@ -42,8 +42,12 @@ class ReconstructionReport:
     retention: dict[float, float] = field(default_factory=dict)
     compression: float | None = None
 
-    def meets(self, min_psnr_db: float = 35.0, min_retention: float = 0.90,
-              at_mm: float | None = None) -> bool:
+    def meets(
+        self,
+        min_psnr_db: float = 35.0,
+        min_retention: float = 0.90,
+        at_mm: float | None = None,
+    ) -> bool:
         """The stage-A gate: enough PSNR AND enough detail at the scale that matters."""
         if self.psnr_db < min_psnr_db:
             return False
@@ -102,7 +106,9 @@ def detail_retention(
     """
     mm_per_voxel = fov_mm / grid
     sigma = max(0.5, feature_mm / (2.0 * mm_per_voxel))
-    band = lambda v: gaussian_blur(v, sigma * 0.5) - gaussian_blur(v, sigma * 2.0)  # noqa: E731
+    band = lambda v: gaussian_blur(v, sigma * 0.5) - gaussian_blur(
+        v, sigma * 2.0
+    )  # noqa: E731
     t_band, r_band = band(target), band(recon)
     denom = t_band.std().item()
     if denom <= 1e-12:

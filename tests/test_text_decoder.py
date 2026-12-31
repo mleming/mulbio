@@ -73,7 +73,9 @@ def _trained_decoder(steps: int = 400) -> tuple[LatentTextDecoder, torch.Tensor]
 # ------------------------------------------------------------------ detokenization
 
 
-@pytest.mark.parametrize("text", ["Patient is a 74 y/o male with CHF.", "Na 138, K 4.1, Cr 1.2.", ""])
+@pytest.mark.parametrize(
+    "text", ["Patient is a 74 y/o male with CHF.", "Na 138, K 4.1, Cr 1.2.", ""]
+)
 def test_byte_tokens_round_trip(text: str) -> None:
     assert detokenize(_encode(text), "utf8-byte-v1") == text
 
@@ -94,7 +96,9 @@ def test_an_unknown_tokenizer_is_refused_rather_than_guessed() -> None:
 
 def test_forward_returns_one_position_more_than_there_are_tokens() -> None:
     """`logits[:, :-1]` trains, `logits[:, -1]` generates; both need that extra slot."""
-    decoder = LatentTextDecoder(latent_dim=16, vocab_size=260, embed_dim=32, num_heads=4, depth=2)
+    decoder = LatentTextDecoder(
+        latent_dim=16, vocab_size=260, embed_dim=32, num_heads=4, depth=2
+    )
     tokens = torch.randint(4, 200, (2, 11))
     assert decoder(torch.randn(2, 16), tokens).shape == (2, 12, 260)
 
@@ -142,6 +146,7 @@ def test_generation_is_not_character_doubled() -> None:
     assert len(note) >= 2, f"nothing was generated: {note!r}"
     assert note[:2] != NOTES[0][0] * 2, f"output is character-doubled: {note!r}"
 
+
 def test_each_latent_writes_its_own_note() -> None:
     """The mapping is learned: each output matches its own note better than the others.
 
@@ -164,10 +169,11 @@ def test_each_latent_writes_its_own_note() -> None:
     for i, age in enumerate((70.0, 74.0, 81.0)):
         produced = decode(latents[i], age).strip()
         scores = [shared_prefix(produced, note) for note in NOTES]
-        assert scores[i] == max(scores), (
-            f"latent {i} produced {produced!r}, which matches another note at least as well"
-        )
+        assert scores[i] == max(
+            scores
+        ), f"latent {i} produced {produced!r}, which matches another note at least as well"
         assert scores[i] >= 8, f"latent {i} learned almost nothing: {produced!r}"
+
 
 def test_generate_is_deterministic_at_zero_temperature() -> None:
     decoder, latents = _trained_decoder(steps=120)
@@ -177,7 +183,9 @@ def test_generate_is_deterministic_at_zero_temperature() -> None:
 
 
 def test_a_sequence_longer_than_max_len_is_refused() -> None:
-    decoder = LatentTextDecoder(latent_dim=16, vocab_size=260, embed_dim=32, num_heads=4, depth=2, max_len=8)
+    decoder = LatentTextDecoder(
+        latent_dim=16, vocab_size=260, embed_dim=32, num_heads=4, depth=2, max_len=8
+    )
     with pytest.raises(ValueError, match="max_len"):
         decoder(torch.randn(1, 16), torch.randint(4, 200, (1, 20)))
 
@@ -188,10 +196,14 @@ def test_a_sequence_longer_than_max_len_is_refused() -> None:
 def test_a_decoder_round_trips_through_a_checkpoint(tmp_path: Path) -> None:
     decoder, latents = _trained_decoder(steps=200)
     path = save_text_decoder(
-        decoder, tmp_path / "note_decoder.pt", "utf8-byte-v1",
+        decoder,
+        tmp_path / "note_decoder.pt",
+        "utf8-byte-v1",
         make_provenance("tier3_real", cohorts={"mimic_iv": 3}, n_subjects=3),
     )
-    before = make_note_decoder(decoder, "utf8-byte-v1", temperature=0.0)(latents[0], 70.0)
+    before = make_note_decoder(decoder, "utf8-byte-v1", temperature=0.0)(
+        latents[0], 70.0
+    )
     after = load_note_decoder(path, device=CPU, temperature=0.0)(latents[0], 70.0)
     assert before == after
 
@@ -211,7 +223,10 @@ def test_the_tokenizer_id_travels_with_the_weights(tmp_path: Path) -> None:
     """A decoder is only meaningful against the id space it was trained on."""
     decoder, _ = _trained_decoder(steps=20)
     path = save_text_decoder(decoder, tmp_path / "d.pt", "utf8-byte-v1", None)
-    assert torch.load(path, map_location="cpu", weights_only=False)["tokenizer_id"] == "utf8-byte-v1"
+    assert (
+        torch.load(path, map_location="cpu", weights_only=False)["tokenizer_id"]
+        == "utf8-byte-v1"
+    )
 
 
 # ------------------------------------------------------------------- the pipeline

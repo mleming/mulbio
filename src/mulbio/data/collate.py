@@ -13,6 +13,7 @@ Design:
 - Static subject-level tensors (e.g., `gen` variants) are collated separately
   under `batch["static"][modality]` with `batch_idx` pointers.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -30,7 +31,9 @@ MODALITY_TO_ID: dict[str, int] = {
 ID_TO_MODALITY: dict[int, str] = {v: k for k, v in MODALITY_TO_ID.items()}
 
 
-def _collate_tensor_sequence(tensors: Sequence[torch.Tensor], pad_value: float = 0.0) -> tuple[torch.Tensor, torch.Tensor | None]:
+def _collate_tensor_sequence(
+    tensors: Sequence[torch.Tensor], pad_value: float = 0.0
+) -> tuple[torch.Tensor, torch.Tensor | None]:
     """
     Stack equal-shaped tensors directly (e.g., `[1, 128, 128, 128]` MRI volumes),
     or right-pad 1D/2D variable-length token/tabular sequences and return
@@ -57,7 +60,11 @@ def _collate_tensor_sequence(tensors: Sequence[torch.Tensor], pad_value: float =
     max_len = max(lengths)
     batch_n = len(tensors)
 
-    out_shape = (batch_n, max_len) if ndims == 1 else (batch_n, max_len, int(tensors[0].shape[1]))
+    out_shape = (
+        (batch_n, max_len)
+        if ndims == 1
+        else (batch_n, max_len, int(tensors[0].shape[1]))
+    )
     padded = tensors[0].new_full(out_shape, fill_value=pad_value)
     seq_mask = torch.zeros((batch_n, max_len), dtype=torch.bool)
 
@@ -87,7 +94,11 @@ def collate_payload_list(payloads: Sequence[Any]) -> dict[str, Any]:
     if isinstance(first, Mapping):
         collated: dict[str, Any] = {}
         # Intersect keys across payloads so optional debug fields don't break batching
-        common_keys = [k for k in first.keys() if all(isinstance(p, Mapping) and k in p for p in payloads)]
+        common_keys = [
+            k
+            for k in first.keys()
+            if all(isinstance(p, Mapping) and k in p for p in payloads)
+        ]
         for key in common_keys:
             vals = [p[key] for p in payloads]
             if all(isinstance(v, torch.Tensor) for v in vals):
@@ -96,7 +107,9 @@ def collate_payload_list(payloads: Sequence[Any]) -> dict[str, Any]:
                 collated[key] = stacked
                 if seq_mask is not None:
                     collated[f"{key}_mask"] = seq_mask
-            elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+            elif all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals
+            ):
                 collated[key] = torch.tensor(vals, dtype=torch.float32)
             else:
                 collated[key] = vals
@@ -164,7 +177,11 @@ def collate_longitudinal_subjects(samples: Sequence[dict[str, Any]]) -> dict[str
         for t_idx, ev in enumerate(evs):
             mod = str(ev["modality"])
             raw_day = ev["days_from_t0"]
-            day_val = float(raw_day.item()) if isinstance(raw_day, torch.Tensor) else float(raw_day)
+            day_val = (
+                float(raw_day.item())
+                if isinstance(raw_day, torch.Tensor)
+                else float(raw_day)
+            )
 
             visit_mask[b_idx, t_idx] = True
             days_grid[b_idx, t_idx] = day_val
@@ -172,7 +189,9 @@ def collate_longitudinal_subjects(samples: Sequence[dict[str, Any]]) -> dict[str
             prev_day = day_val
             modality_ids[b_idx, t_idx] = MODALITY_TO_ID.get(mod, 0)
 
-            mod_buckets.setdefault(mod, []).append((b_idx, t_idx, day_val, ev["payload"]))
+            mod_buckets.setdefault(mod, []).append(
+                (b_idx, t_idx, day_val, ev["payload"])
+            )
 
     # Pairwise Δt matrix: delta_days_matrix[b, i, j] = t_j - t_i (zeroed out on padded slots)
     pair_mask = visit_mask.unsqueeze(2) & visit_mask.unsqueeze(1)
@@ -221,6 +240,7 @@ def collate_longitudinal_subjects(samples: Sequence[dict[str, Any]]) -> dict[str
         "censoring": [s.get("censoring", {}) for s in samples],
     }
 
+
 def scatter_modality_latents(
     encoded_modalities: Mapping[str, torch.Tensor],
     packed_modalities: Mapping[str, Mapping[str, Any]],
@@ -261,10 +281,14 @@ def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, A
         t_mod = str(s["target_modality"])
 
         ctx_buckets.setdefault(c_mod, []).append((b_idx, s["context"]))
-        mask_t1.setdefault(c_mod, torch.zeros((batch_size,), dtype=torch.float32))[b_idx] = 1.0
+        mask_t1.setdefault(c_mod, torch.zeros((batch_size,), dtype=torch.float32))[
+            b_idx
+        ] = 1.0
 
         tgt_buckets.setdefault(t_mod, []).append((b_idx, s["target"]))
-        mask_t2.setdefault(t_mod, torch.zeros((batch_size,), dtype=torch.float32))[b_idx] = 1.0
+        mask_t2.setdefault(t_mod, torch.zeros((batch_size,), dtype=torch.float32))[
+            b_idx
+        ] = 1.0
 
         for s_mod, s_payload in (s.get("static") or {}).items():
             static_buckets.setdefault(str(s_mod), []).append((b_idx, s_payload))
@@ -292,6 +316,7 @@ def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, A
         "mask_t2": mask_t2,
         "static": _pack(static_buckets),
     }
+
 
 def collate_visit_views(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Collate `VisitViewDataset` items into paired `view1_by_modality` / `view2_by_modality` packs."""

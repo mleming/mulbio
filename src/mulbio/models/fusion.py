@@ -73,7 +73,9 @@ class ModalityFusionBlock(nn.Module):
         """
         present_mods = [m for m in self.modalities if m in latents]
         if not present_mods:
-            raise ValueError("At least one modality latent must be provided to ModalityFusionBlock.")
+            raise ValueError(
+                "At least one modality latent must be provided to ModalityFusionBlock."
+            )
 
         ref = latents[present_mods[0]]
         bsz, dim = ref.shape
@@ -91,7 +93,9 @@ class ModalityFusionBlock(nn.Module):
                 avail_m = torch.ones((bsz, 1), device=device, dtype=torch.bool)
 
             if self.use_precision_weighting and log_vars is not None and m in log_vars:
-                prec = torch.exp(-log_vars[m].to(device=device, dtype=dtype).clamp(-8.0, 8.0))
+                prec = torch.exp(
+                    -log_vars[m].to(device=device, dtype=dtype).clamp(-8.0, 8.0)
+                )
                 z = z * (prec / prec.mean(dim=-1, keepdim=True).clamp_min(1e-6))
 
             tok = self.norm_in(z + self.mod_emb[m].to(device=device, dtype=dtype))
@@ -111,13 +115,17 @@ class ModalityFusionBlock(nn.Module):
             key_padding_mask[all_missing] = False
 
         q = self.query.expand(bsz, -1, -1).to(device=device, dtype=dtype)
-        pooled, _ = self.attn(q, kv, kv, key_padding_mask=key_padding_mask, need_weights=False)
+        pooled, _ = self.attn(
+            q, kv, kv, key_padding_mask=key_padding_mask, need_weights=False
+        )
         pooled = pooled.squeeze(1)
 
         # Mean over available latents, used ONLY to repair rows where MHA emitted NaN
         # on edge masks. It is not the residual base: see below.
-        w = torch.stack(fallback_weights, dim=1).unsqueeze(-1)  # (B, M, 1, 1) -> broadcast with (B, M, D)
-        w_sum = w.sum(dim=1).clamp_min(1.0)                     # (B, 1, 1)
+        w = torch.stack(fallback_weights, dim=1).unsqueeze(
+            -1
+        )  # (B, M, 1, 1) -> broadcast with (B, M, D)
+        w_sum = w.sum(dim=1).clamp_min(1.0)  # (B, 1, 1)
         mean_fallback = (kv * w.squeeze(-1)).sum(dim=1) / w_sum.squeeze(-1)
         pooled = torch.where(torch.isfinite(pooled), pooled, mean_fallback)
 

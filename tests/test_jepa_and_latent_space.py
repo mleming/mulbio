@@ -1,4 +1,5 @@
 """Unit tests for the three modality JEPAs, common latent space Z, and survival head."""
+
 from __future__ import annotations
 
 import torch
@@ -34,7 +35,9 @@ def test_modality_jepas_forward_and_ema() -> None:
 
 
 def test_shared_latent_space_missing_modalities_and_survival() -> None:
-    shared = SharedLatentSpace(genomic_dim=64, imaging_dim=64, ehr_dim=64, shared_dim=64)
+    shared = SharedLatentSpace(
+        genomic_dim=64, imaging_dim=64, ehr_dim=64, shared_dim=64
+    )
     z_g = torch.randn(4, 64)
     z_e = torch.randn(4, 64)
 

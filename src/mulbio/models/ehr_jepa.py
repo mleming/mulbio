@@ -1,4 +1,5 @@
 """Longitudinal EHR JEPA model supporting multi-view visit invariance and temporal forecasting."""
+
 from __future__ import annotations
 
 import torch
@@ -55,7 +56,9 @@ class _TemporalEHREncoder(nn.Module):
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.encoder = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=depth, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(embed_dim)
 
     def forward(
@@ -76,11 +79,7 @@ class _TemporalEHREncoder(nn.Module):
             padding_mask = _ensure_at_least_one_valid(padding_mask)
         scaled_time = torch.log1p(timestamps.clamp(min=0.0)).unsqueeze(-1)
         base = self.code_embed(code_ids) if token_embeds is None else token_embeds
-        x = (
-            base
-            + self.value_proj(values.unsqueeze(-1))
-            + self.time_mlp(scaled_time)
-        )
+        x = base + self.value_proj(values.unsqueeze(-1)) + self.time_mlp(scaled_time)
         out = self.encoder(x, src_key_padding_mask=padding_mask)
         return self.norm(out)
 
@@ -109,7 +108,9 @@ class EHRJEPA(nn.Module):
             vocab_size=vocab_size, embed_dim=embed_dim, num_heads=num_heads, depth=depth
         )
         self.target_encoder = clone_as_ema_target(self.context_encoder)
-        self.predictor = LatentPredictor(embed_dim=embed_dim, predictor_dim=embed_dim // 2)
+        self.predictor = LatentPredictor(
+            embed_dim=embed_dim, predictor_dim=embed_dim // 2
+        )
         self.good_view_head = GoodViewHead(embed_dim=embed_dim)
 
     def _embed_text(
@@ -173,9 +174,17 @@ class EHRJEPA(nn.Module):
                 continue
 
             if gen is not None:
-                frac = float(torch.empty(()).uniform_(trim_scale[0], trim_scale[1], generator=gen).item())
+                frac = float(
+                    torch.empty(())
+                    .uniform_(trim_scale[0], trim_scale[1], generator=gen)
+                    .item()
+                )
             else:
-                frac = float(torch.empty((), device=device).uniform_(trim_scale[0], trim_scale[1]).item())
+                frac = float(
+                    torch.empty((), device=device)
+                    .uniform_(trim_scale[0], trim_scale[1])
+                    .item()
+                )
 
             span_len = max(1, min(n_valid, int(round(n_valid * frac))))
             max_start = n_valid - span_len
@@ -229,10 +238,20 @@ class EHRJEPA(nn.Module):
     ) -> JEPAForwardOutput:
         """Train on two co-occurring EHR/note views with contiguous span trimming and light masking."""
         z1 = self._encode_trimmed_view(
-            code_ids_1, values_1, timestamps_1, trim_scale=trim_scale, mask_ratio=mask_ratio, view_slot=0
+            code_ids_1,
+            values_1,
+            timestamps_1,
+            trim_scale=trim_scale,
+            mask_ratio=mask_ratio,
+            view_slot=0,
         )
         z2 = self._encode_trimmed_view(
-            code_ids_2, values_2, timestamps_2, trim_scale=trim_scale, mask_ratio=mask_ratio, view_slot=1
+            code_ids_2,
+            values_2,
+            timestamps_2,
+            trim_scale=trim_scale,
+            mask_ratio=mask_ratio,
+            view_slot=1,
         )
         loss, proj1, proj2 = self.good_view_head(z1, z2)
         pooled = 0.5 * (z1 + z2)
@@ -272,7 +291,9 @@ class EHRJEPA(nn.Module):
         max_tgt = int(tgt_lens.max().item())
 
         pos_ctx = torch.arange(max_ctx, device=device).unsqueeze(0)
-        ctx_pad = _ensure_at_least_one_valid(full_pad[:, :max_ctx] | (pos_ctx >= split_pos.unsqueeze(1)))
+        ctx_pad = _ensure_at_least_one_valid(
+            full_pad[:, :max_ctx] | (pos_ctx >= split_pos.unsqueeze(1))
+        )
         ctx_idx = pos_ctx.expand(bsz, -1)
 
         tgt_offsets = torch.arange(max_tgt, device=device).unsqueeze(0)
@@ -302,9 +323,13 @@ class EHRJEPA(nn.Module):
         pred_targets = self.predictor(ctx_tokens, ctx_idx, tgt_idx)
 
         ctx_valid = (~ctx_pad).float().unsqueeze(-1)
-        pooled = (ctx_tokens * ctx_valid).sum(dim=1) / ctx_valid.sum(dim=1).clamp(min=1.0)
+        pooled = (ctx_tokens * ctx_valid).sum(dim=1) / ctx_valid.sum(dim=1).clamp(
+            min=1.0
+        )
 
-        elem_err = F.smooth_l1_loss(pred_targets, gt_targets, reduction="none").mean(dim=-1, keepdim=True)
+        elem_err = F.smooth_l1_loss(pred_targets, gt_targets, reduction="none").mean(
+            dim=-1, keepdim=True
+        )
         recon_loss = (elem_err * tgt_valid).sum() / tgt_valid.sum().clamp(min=1.0)
         loss = recon_loss + 0.05 * vicreg_variance_floor(pooled)
 

@@ -8,6 +8,7 @@ Supports MulBio medical imaging formats:
   - 2D Images: `.jpg`, `.jpeg`, `.png`, `.tif`
   - NumPy: `.npy`, `.npz`
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,7 +32,9 @@ from mulbio.inputs import require_nibabel
 IMAGE_2D_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 
 
-def _normalize_01(arr: np.ndarray, lo_pct: float = 0.0, hi_pct: float = 100.0) -> np.ndarray:
+def _normalize_01(
+    arr: np.ndarray, lo_pct: float = 0.0, hi_pct: float = 100.0
+) -> np.ndarray:
     arr = np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     if lo_pct > 0.0 or hi_pct < 100.0:
         fg = arr[arr != 0] if np.any(arr != 0) else arr.ravel()
@@ -52,10 +55,20 @@ def _standardize_volume_shape(arr: np.ndarray) -> tuple[np.ndarray, bool]:
     if arr.ndim == 2:
         return arr[:, :, np.newaxis], False
 
-    if arr.ndim == 3 and arr.shape[-1] in (3, 4) and arr.shape[0] > 8 and arr.shape[1] > 8:
+    if (
+        arr.ndim == 3
+        and arr.shape[-1] in (3, 4)
+        and arr.shape[0] > 8
+        and arr.shape[1] > 8
+    ):
         return arr[:, :, np.newaxis, :3], True
 
-    if arr.ndim == 3 and arr.shape[0] in (3, 4) and arr.shape[1] > 16 and arr.shape[2] > 16:
+    if (
+        arr.ndim == 3
+        and arr.shape[0] in (3, 4)
+        and arr.shape[1] > 16
+        and arr.shape[2] > 16
+    ):
         moved = np.moveaxis(arr[:3], 0, -1)
         return moved[:, :, np.newaxis, :], True
 
@@ -82,11 +95,15 @@ def _resample_volume_linear(
     """Trilinearly resize `[H, W, D]` or `[H, W, D, 3]` onto `target_spatial` via PyTorch."""
     if is_rgb:
         t_in = torch.from_numpy(np.moveaxis(vol, -1, 0)).unsqueeze(0).float()
-        t_out = F.interpolate(t_in, size=target_spatial, mode="trilinear", align_corners=False)
+        t_out = F.interpolate(
+            t_in, size=target_spatial, mode="trilinear", align_corners=False
+        )
         return np.moveaxis(t_out.squeeze(0).numpy(), 0, -1).astype(np.float32)
 
     t_in = torch.from_numpy(vol).unsqueeze(0).unsqueeze(0).float()
-    t_out = F.interpolate(t_in, size=target_spatial, mode="trilinear", align_corners=False)
+    t_out = F.interpolate(
+        t_in, size=target_spatial, mode="trilinear", align_corners=False
+    )
     return t_out.squeeze(0).squeeze(0).numpy().astype(np.float32)
 
 
@@ -100,7 +117,8 @@ def discover_subject_imaging_file(directory: Path) -> Path | None:
                 for p in root.rglob(pattern)
                 if p.is_file()
                 and not p.name.startswith((".", ".tmp_"))
-                and p.name not in {"static_gen.pt", "gen_grammar_compiled.pt", "ehr_tab_scaler.pt"}
+                and p.name
+                not in {"static_gen.pt", "gen_grammar_compiled.pt", "ehr_tab_scaler.pt"}
                 and "gen" not in p.relative_to(directory).parts
                 and "ehr_tab" not in p.relative_to(directory).parts
                 and "ehr_txt" not in p.relative_to(directory).parts
@@ -154,7 +172,9 @@ def _load_dicom_path(path: Path) -> tuple[np.ndarray, str]:
             continue
 
     if not series_buckets:
-        raise ValueError(f"No readable medical image or DICOM slices found under directory: {path}")
+        raise ValueError(
+            f"No readable medical image or DICOM slices found under directory: {path}"
+        )
 
     best_slices = max(series_buckets.values(), key=len)
     best_slices.sort(key=lambda item: item[0])
@@ -188,7 +208,11 @@ def load_any_medical_image(path_str: str) -> tuple[np.ndarray, bool, str]:
         raw = np.asarray(img.dataobj, dtype=np.float32)
         zooms = tuple(round(float(z), 2) for z in img.header.get_zooms()[:3])
         vol, is_rgb = _standardize_volume_shape(raw)
-        return _normalize_01(vol), is_rgb, f"NIfTI RAS+ shape={vol.shape[:3]} spacing={zooms}mm"
+        return (
+            _normalize_01(vol),
+            is_rgb,
+            f"NIfTI RAS+ shape={vol.shape[:3]} spacing={zooms}mm",
+        )
 
     if lower.endswith((".pt", ".pth")):
         obj = torch.load(p, map_location="cpu", weights_only=False)
@@ -200,9 +224,15 @@ def load_any_medical_image(path_str: str) -> tuple[np.ndarray, bool, str]:
                     tensor = obj[key]
                     break
             if tensor is None:
-                tensors = [v for v in obj.values() if isinstance(v, torch.Tensor) and v.ndim >= 2]
+                tensors = [
+                    v
+                    for v in obj.values()
+                    if isinstance(v, torch.Tensor) and v.ndim >= 2
+                ]
                 if not tensors:
-                    raise ValueError(f"No 2D/3D image tensor found in .pt keys: {list(obj.keys())}")
+                    raise ValueError(
+                        f"No 2D/3D image tensor found in .pt keys: {list(obj.keys())}"
+                    )
                 tensor = max(tensors, key=lambda t: t.numel())
             if "modality_subtype" in obj:
                 meta_parts.append(str(obj["modality_subtype"]))
@@ -242,7 +272,11 @@ def load_any_medical_image(path_str: str) -> tuple[np.ndarray, bool, str]:
             raw = mpimg.imread(str(p)).astype(np.float32)
 
         vol, is_rgb = _standardize_volume_shape(raw)
-        return _normalize_01(vol), is_rgb, f"2D Image {vol.shape[0]}x{vol.shape[1]} ({'RGB' if is_rgb else 'Gray'})"
+        return (
+            _normalize_01(vol),
+            is_rgb,
+            f"2D Image {vol.shape[0]}x{vol.shape[1]} ({'RGB' if is_rgb else 'Gray'})",
+        )
 
     if lower.endswith(".npy"):
         vol, is_rgb = _standardize_volume_shape(np.load(p))
@@ -288,7 +322,10 @@ def combine_inputs(
         rgb_flag = True
     else:
         if any_rgb:
-            promoted = [v if v.ndim == 4 else np.repeat(v[..., np.newaxis], 3, axis=-1) for v in vols]
+            promoted = [
+                v if v.ndim == 4 else np.repeat(v[..., np.newaxis], 3, axis=-1)
+                for v in vols
+            ]
             x_vol = np.mean(np.stack(promoted, axis=0), axis=0)
             rgb_flag = True
         else:
@@ -300,7 +337,9 @@ def combine_inputs(
         random.shuffle(order)
         x_vol = x_vol[:, :, order, :] if rgb_flag else x_vol[:, :, order]
 
-    summary = metas[0] if len(metas) == 1 else f"{len(metas)} combined inputs ({metas[0]})"
+    summary = (
+        metas[0] if len(metas) == 1 else f"{len(metas)} combined inputs ({metas[0]})"
+    )
     return x_vol, rgb_flag, summary
 
 
@@ -481,8 +520,12 @@ def render_ansi_frame(state: SliceState, term_cols: int, term_rows: int) -> str:
         else:
             prev_pair_256: tuple[int, int] | None = None
             for c_i in range(disp_w):
-                fg_code = _rgb_to_ansi256(int(t_row[c_i, 0]), int(t_row[c_i, 1]), int(t_row[c_i, 2]))
-                bg_code = _rgb_to_ansi256(int(b_row[c_i, 0]), int(b_row[c_i, 1]), int(b_row[c_i, 2]))
+                fg_code = _rgb_to_ansi256(
+                    int(t_row[c_i, 0]), int(t_row[c_i, 1]), int(t_row[c_i, 2])
+                )
+                bg_code = _rgb_to_ansi256(
+                    int(b_row[c_i, 0]), int(b_row[c_i, 1]), int(b_row[c_i, 2])
+                )
                 cur_256 = (fg_code, bg_code)
                 if cur_256 == prev_pair_256:
                     row_chunks.append("▀")
@@ -618,7 +661,9 @@ def run_matplotlib_viewer(state: SliceState) -> None:
         im_artist.set_extent((-0.5, w - 0.5, h - 0.5, -0.5))
         c_name, _, _ = CONTRAST_PRESETS[state.contrast_idx]
         ax.set_title(f"{state.title}\n{state.meta}", fontsize=10)
-        ax.set_ylabel(f"{AXIS_NAMES[state.dim]} - Slice {state.cur_index + 1}/{state.num_slices}")
+        ax.set_ylabel(
+            f"{AXIS_NAMES[state.dim]} - Slice {state.cur_index + 1}/{state.num_slices}"
+        )
         ax.set_xlabel(
             f"Contrast: {c_name} | mean={s_mean:.3f} std={s_std:.3f} | Up/Dn slice, Left axis, Right rot, c contrast, i invert"
         )
@@ -660,18 +705,39 @@ def build_parser(prog: str = "mulbio-view im") -> argparse.ArgumentParser:
         prog=prog,
         description="In-shell & Matplotlib viewer for .nii/.nii.gz, .pt, DICOM, .jpg/.png, and .npy medical images.",
     )
-    parser.add_argument("image", nargs="+", type=str, help="One or more image/volume files or DICOM/subject directories.")
-    parser.add_argument("--rg", action="store_true", help="Place up to 3 grayscale volumes into R/G/B channels.")
-    parser.add_argument("--rand", action="store_true", help="Shuffle slice order along axis 2.")
+    parser.add_argument(
+        "image",
+        nargs="+",
+        type=str,
+        help="One or more image/volume files or DICOM/subject directories.",
+    )
+    parser.add_argument(
+        "--rg",
+        action="store_true",
+        help="Place up to 3 grayscale volumes into R/G/B channels.",
+    )
+    parser.add_argument(
+        "--rand", action="store_true", help="Shuffle slice order along axis 2."
+    )
     parser.add_argument("--title", default="", type=str, help="Custom display title.")
-    parser.add_argument("--gui", action="store_true", help="Open Matplotlib desktop GUI window instead of terminal.")
-    parser.add_argument("--summary", action="store_true", help="Print non-interactive volume summary to stdout and exit.")
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Open Matplotlib desktop GUI window instead of terminal.",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print non-interactive volume summary to stdout and exit.",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None, prog: str = "mulbio-view im") -> int:
     args = build_parser(prog=prog).parse_args(list(argv) if argv is not None else None)
-    x_vol, is_rgb, meta = combine_inputs(args.image, rg_overlay=args.rg, shuffle_slices=args.rand)
+    x_vol, is_rgb, meta = combine_inputs(
+        args.image, rg_overlay=args.rg, shuffle_slices=args.rand
+    )
     title = args.title or os.path.basename(os.path.normpath(args.image[0]))
     state = SliceState(X=x_vol, is_rgb=is_rgb, title=title, meta=meta)
 
@@ -679,10 +745,17 @@ def main(argv: Sequence[str] | None = None, prog: str = "mulbio-view im") -> int
         print_stdout_summary(state)
         return 0
 
-    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform == "darwin")
+    has_display = bool(
+        os.environ.get("DISPLAY")
+        or os.environ.get("WAYLAND_DISPLAY")
+        or sys.platform == "darwin"
+    )
     if args.gui:
         if not has_display:
-            print("[WARN] No DISPLAY detected; falling back to in-shell terminal viewer.", file=sys.stderr)
+            print(
+                "[WARN] No DISPLAY detected; falling back to in-shell terminal viewer.",
+                file=sys.stderr,
+            )
             run_terminal_viewer(state)
         else:
             run_matplotlib_viewer(state)

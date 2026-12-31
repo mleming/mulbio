@@ -1,4 +1,5 @@
 """Hierarchical Set-Token Genomic JEPA over 50 kb Variant-BPE and NTv3 window sets."""
+
 from __future__ import annotations
 
 import math
@@ -49,7 +50,9 @@ class _FallbackGoodViewHead(nn.Module):
             nn.Linear(hidden, embed_dim),
         )
 
-    def forward(self, z1: torch.Tensor, z2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(
+        self, z1: torch.Tensor, z2: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         p1 = self.projector(z1).float()
         p2 = self.projector(z2).float()
         sim = F.mse_loss(p1, p2)
@@ -73,7 +76,9 @@ class _LocusCoordEmbedder(nn.Module):
 
     _freqs: torch.Tensor
 
-    def __init__(self, embed_dim: int, num_bands: int = 16, max_chroms: int = 32) -> None:
+    def __init__(
+        self, embed_dim: int, num_bands: int = 16, max_chroms: int = 32
+    ) -> None:
         super().__init__()
         self.num_bands = num_bands
         self.max_chroms = max_chroms
@@ -101,7 +106,9 @@ class _LocusCoordEmbedder(nn.Module):
         if window_coords.ndim == 3 and window_coords.shape[-1] >= 2:
             chrom_ids = window_coords[..., 0].long().clamp(0, self.max_chroms - 1)
             if window_coords.shape[-1] >= 3:
-                pos_mid = 0.5 * (window_coords[..., 1].float() + window_coords[..., 2].float())
+                pos_mid = 0.5 * (
+                    window_coords[..., 1].float() + window_coords[..., 2].float()
+                )
             else:
                 pos_mid = window_coords[..., 1].float()
             feats = self._fourier(pos_mid).to(target_dtype)
@@ -130,8 +137,12 @@ class TypedSetTokenEmbedder(nn.Module):
         self.embed_dim = embed_dim
 
         self.token_embed = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
-        self.set_type_embed = nn.Embedding(NUM_SET_TOKEN_TYPES, embed_dim, padding_idx=SET_TYPE_PAD)
-        self.zygosity_embed = nn.Embedding(NUM_ZYGOSITY_STATES, embed_dim, padding_idx=ZYG_PAD_OR_REF)
+        self.set_type_embed = nn.Embedding(
+            NUM_SET_TOKEN_TYPES, embed_dim, padding_idx=SET_TYPE_PAD
+        )
+        self.zygosity_embed = nn.Embedding(
+            NUM_ZYGOSITY_STATES, embed_dim, padding_idx=ZYG_PAD_OR_REF
+        )
 
         self.rare_set_token = nn.Parameter(torch.randn(1, 1, 1, embed_dim) * 0.02)
         self.ref_set_token = nn.Parameter(torch.randn(1, 1, embed_dim) * 0.02)
@@ -173,7 +184,11 @@ class TypedSetTokenEmbedder(nn.Module):
         rare_or_shattered = active & (~has_valid_id)
 
         # Zero out IDs on rare/padded slots before lookup to prevent out-of-range indexing
-        safe_ids = torch.where(has_valid_id, token_ids.long(), torch.zeros_like(token_ids, dtype=torch.long))
+        safe_ids = torch.where(
+            has_valid_id,
+            token_ids.long(),
+            torch.zeros_like(token_ids, dtype=torch.long),
+        )
         safe_ids = safe_ids.clamp(min=0, max=max(1, self.vocab_size - 1))
         e_id = self.token_embed(safe_ids)
 
@@ -186,20 +201,43 @@ class TypedSetTokenEmbedder(nn.Module):
         e_core = torch.where(
             rare_or_shattered.unsqueeze(-1),
             self.rare_set_token.to(e_id.dtype) + e_ntv3,
-            e_id + torch.where(has_ntv3.unsqueeze(-1), gate * e_ntv3, torch.zeros_like(e_ntv3)),
+            e_id
+            + torch.where(
+                has_ntv3.unsqueeze(-1), gate * e_ntv3, torch.zeros_like(e_ntv3)
+            ),
         )
 
         # Assign learned set-token type codes (1=macro ID, 2=hybrid ID+NTv3, 3=rare/shattered NTv3)
         type_ids = torch.zeros_like(safe_ids)
-        type_ids = torch.where(has_valid_id & (~has_ntv3), torch.full_like(type_ids, SET_TYPE_MACRO_ID), type_ids)
-        type_ids = torch.where(has_valid_id & has_ntv3, torch.full_like(type_ids, SET_TYPE_HYBRID_ID_NTV3), type_ids)
-        type_ids = torch.where(rare_or_shattered, torch.full_like(type_ids, SET_TYPE_RARE_NTV3), type_ids)
+        type_ids = torch.where(
+            has_valid_id & (~has_ntv3),
+            torch.full_like(type_ids, SET_TYPE_MACRO_ID),
+            type_ids,
+        )
+        type_ids = torch.where(
+            has_valid_id & has_ntv3,
+            torch.full_like(type_ids, SET_TYPE_HYBRID_ID_NTV3),
+            type_ids,
+        )
+        type_ids = torch.where(
+            rare_or_shattered, torch.full_like(type_ids, SET_TYPE_RARE_NTV3), type_ids
+        )
 
         # Assign zygosity set-state codes (1=het, 2=hom-alt) + continuous dosage modulation
-        dos = torch.where(active, dosages.float().clamp(min=0.0), torch.zeros_like(dosages, dtype=torch.float32))
+        dos = torch.where(
+            active,
+            dosages.float().clamp(min=0.0),
+            torch.zeros_like(dosages, dtype=torch.float32),
+        )
         zyg_ids = torch.zeros_like(safe_ids)
-        zyg_ids = torch.where(active & (dos > 0.25) & (dos < 1.5), torch.full_like(zyg_ids, ZYG_HET), zyg_ids)
-        zyg_ids = torch.where(active & (dos >= 1.5), torch.full_like(zyg_ids, ZYG_HOM_ALT), zyg_ids)
+        zyg_ids = torch.where(
+            active & (dos > 0.25) & (dos < 1.5),
+            torch.full_like(zyg_ids, ZYG_HET),
+            zyg_ids,
+        )
+        zyg_ids = torch.where(
+            active & (dos >= 1.5), torch.full_like(zyg_ids, ZYG_HOM_ALT), zyg_ids
+        )
 
         elem = (
             e_core
@@ -213,8 +251,14 @@ class TypedSetTokenEmbedder(nn.Module):
         empty_win = ~active.any(dim=-1)  # [B, W]
         safe_mask = active.clone()
         if bool(empty_win.any()):
-            ref_type = torch.full((), SET_TYPE_REF_EMPTY, dtype=torch.long, device=elem.device)
-            ref_vec = (self.ref_set_token.to(elem.dtype) + self.set_type_embed(ref_type)).squeeze(0).squeeze(0)
+            ref_type = torch.full(
+                (), SET_TYPE_REF_EMPTY, dtype=torch.long, device=elem.device
+            )
+            ref_vec = (
+                (self.ref_set_token.to(elem.dtype) + self.set_type_embed(ref_type))
+                .squeeze(0)
+                .squeeze(0)
+            )
             elem_slot0 = torch.where(empty_win.unsqueeze(-1), ref_vec, elem[:, :, 0, :])
             elem = elem.clone()
             elem[:, :, 0, :] = elem_slot0
@@ -226,14 +270,18 @@ class TypedSetTokenEmbedder(nn.Module):
 class WindowSetPooler(nn.Module):
     """Permutation-invariant intra-window Set Attention + Multi-Query PMA set pooling."""
 
-    def __init__(self, embed_dim: int, num_heads: int = 4, num_set_queries: int = 4) -> None:
+    def __init__(
+        self, embed_dim: int, num_heads: int = 4, num_set_queries: int = 4
+    ) -> None:
         super().__init__()
         self.embed_dim = embed_dim
         self.num_set_queries = num_set_queries
 
         # Permutation-equivariant intra-set interaction block (no positional bias inside unordered sets)
         self.sab_norm1 = nn.LayerNorm(embed_dim)
-        self.sab_attn = nn.MultiheadAttention(embed_dim, num_heads, dropout=0.1, batch_first=True)
+        self.sab_attn = nn.MultiheadAttention(
+            embed_dim, num_heads, dropout=0.1, batch_first=True
+        )
         self.sab_norm2 = nn.LayerNorm(embed_dim)
         self.sab_ffn = nn.Sequential(
             nn.Linear(embed_dim, embed_dim * 2),
@@ -242,31 +290,43 @@ class WindowSetPooler(nn.Module):
         )
 
         # Learned multi-aspect set-query tokens (Pooling by Multihead Attention)
-        self.window_set_queries = nn.Parameter(torch.randn(1, num_set_queries, embed_dim) * 0.02)
+        self.window_set_queries = nn.Parameter(
+            torch.randn(1, num_set_queries, embed_dim) * 0.02
+        )
         self.pma_norm_q = nn.LayerNorm(embed_dim)
         self.pma_norm_kv = nn.LayerNorm(embed_dim)
-        self.pma_attn = nn.MultiheadAttention(embed_dim, num_heads, dropout=0.1, batch_first=True)
+        self.pma_attn = nn.MultiheadAttention(
+            embed_dim, num_heads, dropout=0.1, batch_first=True
+        )
         self.query_fuse = nn.Sequential(
             nn.LayerNorm(num_set_queries * embed_dim),
             nn.Linear(num_set_queries * embed_dim, embed_dim),
         )
 
-    def forward(self, elem_tokens: torch.Tensor, safe_token_mask: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, elem_tokens: torch.Tensor, safe_token_mask: torch.Tensor
+    ) -> torch.Tensor:
         """Pool `[B, W, M, D]` unordered set tokens into `[B, W, D]` window representations."""
         bsz, num_win, max_tok, dim = elem_tokens.shape
         flat_x = elem_tokens.reshape(bsz * num_win, max_tok, dim)
         flat_pad = ~safe_token_mask.reshape(bsz * num_win, max_tok)
 
         h = self.sab_norm1(flat_x)
-        sab_out, _ = self.sab_attn(h, h, h, key_padding_mask=flat_pad, need_weights=False)
+        sab_out, _ = self.sab_attn(
+            h, h, h, key_padding_mask=flat_pad, need_weights=False
+        )
         flat_x = flat_x + sab_out
         flat_x = flat_x + self.sab_ffn(self.sab_norm2(flat_x))
 
         kv = self.pma_norm_kv(flat_x)
         q = self.pma_norm_q(self.window_set_queries).expand(bsz * num_win, -1, -1)
-        pooled_q, _ = self.pma_attn(q, kv, kv, key_padding_mask=flat_pad, need_weights=False)
+        pooled_q, _ = self.pma_attn(
+            q, kv, kv, key_padding_mask=flat_pad, need_weights=False
+        )
 
-        fused = self.query_fuse(pooled_q.reshape(bsz * num_win, self.num_set_queries * dim))
+        fused = self.query_fuse(
+            pooled_q.reshape(bsz * num_win, self.num_set_queries * dim)
+        )
         return fused.reshape(bsz, num_win, dim)
 
 
@@ -292,11 +352,15 @@ class _GenomicSetEncoder(nn.Module):
             vocab_size=vocab_size, ntv3_dim=ntv3_dim, embed_dim=embed_dim
         )
         self.window_pooler = WindowSetPooler(
-            embed_dim=embed_dim, num_heads=num_heads, num_set_queries=num_window_set_queries
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            num_set_queries=num_window_set_queries,
         )
 
         # Learned genome-wide set-summary register tokens prepended across active windows
-        self.global_set_tokens = nn.Parameter(torch.randn(1, num_global_set_tokens, embed_dim) * 0.02)
+        self.global_set_tokens = nn.Parameter(
+            torch.randn(1, num_global_set_tokens, embed_dim) * 0.02
+        )
 
         layer = nn.TransformerEncoderLayer(
             d_model=embed_dim,
@@ -310,7 +374,9 @@ class _GenomicSetEncoder(nn.Module):
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.trunk = nn.TransformerEncoder(layer, num_layers=depth, enable_nested_tensor=False)
+        self.trunk = nn.TransformerEncoder(
+            layer, num_layers=depth, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(embed_dim)
         self.global_pool_proj = nn.Sequential(
             nn.LayerNorm(num_global_set_tokens * embed_dim),
@@ -350,13 +416,19 @@ class _GenomicSetEncoder(nn.Module):
         g_tok = self.global_set_tokens.expand(bsz, -1, -1).to(win_latents.dtype)
         seq = torch.cat([g_tok, win_latents], dim=1)
 
-        g_pad = torch.zeros((bsz, self.num_global_set_tokens), dtype=torch.bool, device=win_latents.device)
+        g_pad = torch.zeros(
+            (bsz, self.num_global_set_tokens),
+            dtype=torch.bool,
+            device=win_latents.device,
+        )
         seq_pad = torch.cat([g_pad, ~win_valid_mask.bool()], dim=1)
 
         out = self.norm(self.trunk(seq, src_key_padding_mask=seq_pad))
         global_out = out[:, : self.num_global_set_tokens, :]
         window_out = out[:, self.num_global_set_tokens :, :]
-        pooled = self.global_pool_proj(global_out.reshape(bsz, self.num_global_set_tokens * self.embed_dim))
+        pooled = self.global_pool_proj(
+            global_out.reshape(bsz, self.num_global_set_tokens * self.embed_dim)
+        )
         return pooled, global_out, window_out
 
     def forward(
@@ -378,7 +450,9 @@ class _GenomicSetEncoder(nn.Module):
             is_ntv3_only=is_ntv3_only,
             token_mask=token_mask,
         )
-        pooled, global_out, window_out = self.encode_from_window_latents(win_latents, window_valid_mask)
+        pooled, global_out, window_out = self.encode_from_window_latents(
+            win_latents, window_valid_mask
+        )
         return pooled, global_out, window_out, coord_emb
 
 
@@ -404,7 +478,9 @@ class _GenomicSetPredictor(nn.Module):
         # enable_nested_tensor=False: the nested-tensor fast path is incompatible with
         # norm_first=True, so PyTorch disables it anyway and warns. Saying so explicitly
         # keeps the behaviour identical and the output clean.
-        self.blocks = nn.TransformerEncoder(layer, num_layers=max(1, depth), enable_nested_tensor=False)
+        self.blocks = nn.TransformerEncoder(
+            layer, num_layers=max(1, depth), enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(pred_dim)
         self.out_proj = nn.Linear(pred_dim, embed_dim)
 
@@ -419,7 +495,9 @@ class _GenomicSetPredictor(nn.Module):
         n_tgt = tgt_coord_emb.shape[1]
 
         ctx_seq = self.in_proj(torch.cat([ctx_global_tokens, ctx_window_tokens], dim=1))
-        tgt_queries = self.mask_window_token.to(ctx_seq.dtype) + self.coord_proj(tgt_coord_emb)
+        tgt_queries = self.mask_window_token.to(ctx_seq.dtype) + self.coord_proj(
+            tgt_coord_emb
+        )
         full_seq = torch.cat([ctx_seq, tgt_queries], dim=1)
 
         g_pad = torch.zeros((bsz, n_global), dtype=torch.bool, device=ctx_seq.device)
@@ -506,7 +584,10 @@ class GenomicJEPA(nn.Module):
 
         pos_pad = F.pad(positions, (0, pad_len), value=0)
         dos_pad = F.pad(dosages.float(), (0, pad_len), value=0.0)
-        valid_slots = torch.arange(num_win * eff_block, device=positions.device).unsqueeze(0) < seq_len
+        valid_slots = (
+            torch.arange(num_win * eff_block, device=positions.device).unsqueeze(0)
+            < seq_len
+        )
 
         pos_w = pos_pad.view(bsz, num_win, eff_block)
         dos_w = dos_pad.view(bsz, num_win, eff_block)
@@ -545,7 +626,9 @@ class GenomicJEPA(nn.Module):
             scores = torch.rand((bsz, num_win), device=device)
         else:
             g = torch.Generator(device="cpu").manual_seed(4099 + bsz * 37 + num_win)
-            scores = torch.rand((bsz, num_win), generator=g, dtype=torch.float32).to(device)
+            scores = torch.rand((bsz, num_win), generator=g, dtype=torch.float32).to(
+                device
+            )
 
         scores = scores.masked_fill(~valid_b, -1.0)
         order = torch.argsort(scores, dim=1, descending=True)
@@ -582,14 +665,26 @@ class GenomicJEPA(nn.Module):
         device = win_latents.device
 
         if self.training:
-            frac = float(torch.empty((), device=device).uniform_(trim_scale[0], trim_scale[1]).item())
+            frac = float(
+                torch.empty((), device=device)
+                .uniform_(trim_scale[0], trim_scale[1])
+                .item()
+            )
             span = max(2, min(num_win, int(round(num_win * frac))))
-            start = int(torch.randint(0, max(1, num_win - span + 1), (1,), device=device).item())
+            start = int(
+                torch.randint(0, max(1, num_win - span + 1), (1,), device=device).item()
+            )
         else:
             g = torch.Generator(device="cpu").manual_seed(7919 + view_slot * 613 + bsz)
-            frac = float(torch.empty(()).uniform_(trim_scale[0], trim_scale[1], generator=g).item())
+            frac = float(
+                torch.empty(())
+                .uniform_(trim_scale[0], trim_scale[1], generator=g)
+                .item()
+            )
             span = max(2, min(num_win, int(round(num_win * frac))))
-            start = int(torch.randint(0, max(1, num_win - span + 1), (1,), generator=g).item())
+            start = int(
+                torch.randint(0, max(1, num_win - span + 1), (1,), generator=g).item()
+            )
 
         sub_latents = win_latents[:, start : start + span, :]
         sub_valid = window_valid_mask[:, start : start + span].bool()
@@ -654,23 +749,39 @@ class GenomicJEPA(nn.Module):
     ) -> JEPAForwardOutput:
         """Pure multi-view set-decomposition invariance objective with chromosomal span trimming."""
         w1, _ = self.context_encoder.pool_windows(
-            window_coords, window_valid_mask,
-            view1_token_ids, view1_dosages, view1_ntv3_deltas, view1_is_ntv3_only, view1_token_mask,
+            window_coords,
+            window_valid_mask,
+            view1_token_ids,
+            view1_dosages,
+            view1_ntv3_deltas,
+            view1_is_ntv3_only,
+            view1_token_mask,
         )
         w2, _ = self.context_encoder.pool_windows(
-            window_coords, window_valid_mask,
-            view2_token_ids, view2_dosages, view2_ntv3_deltas, view2_is_ntv3_only, view2_token_mask,
+            window_coords,
+            window_valid_mask,
+            view2_token_ids,
+            view2_dosages,
+            view2_ntv3_deltas,
+            view2_is_ntv3_only,
+            view2_token_mask,
         )
 
-        sub1, val1 = self._trim_window_span(w1, window_valid_mask, trim_scale=trim_scale, view_slot=0)
-        sub2, val2 = self._trim_window_span(w2, window_valid_mask, trim_scale=trim_scale, view_slot=1)
+        sub1, val1 = self._trim_window_span(
+            w1, window_valid_mask, trim_scale=trim_scale, view_slot=0
+        )
+        sub2, val2 = self._trim_window_span(
+            w2, window_valid_mask, trim_scale=trim_scale, view_slot=1
+        )
 
         z1, _, _ = self.context_encoder.encode_from_window_latents(sub1, val1)
         z2, _, _ = self.context_encoder.encode_from_window_latents(sub2, val2)
 
         loss_gv, proj1, proj2 = self.good_view_head(z1, z2)
         valid_f = window_valid_mask.bool().float().unsqueeze(-1)
-        decomp_err = F.smooth_l1_loss(w1, w2, reduction="none").mean(dim=-1, keepdim=True)
+        decomp_err = F.smooth_l1_loss(w1, w2, reduction="none").mean(
+            dim=-1, keepdim=True
+        )
         loss_decomp = (decomp_err * valid_f).sum() / valid_f.sum().clamp(min=1.0)
 
         return JEPAForwardOutput(
@@ -733,8 +844,8 @@ class GenomicJEPA(nn.Module):
         ctx_win_in = torch.gather(
             student_win_raw, 1, ctx_idx.unsqueeze(-1).expand(-1, -1, self.embed_dim)
         )
-        student_pooled, student_global, student_ctx_out = self.context_encoder.encode_from_window_latents(
-            ctx_win_in, ctx_valid
+        student_pooled, student_global, student_ctx_out = (
+            self.context_encoder.encode_from_window_latents(ctx_win_in, ctx_valid)
         )
 
         tgt_coords = torch.gather(
@@ -748,12 +859,16 @@ class GenomicJEPA(nn.Module):
         )
 
         tgt_mask_f = tgt_valid.float().unsqueeze(-1)
-        masked_err = F.smooth_l1_loss(pred_masked, gt_masked, reduction="none").mean(dim=-1, keepdim=True)
+        masked_err = F.smooth_l1_loss(pred_masked, gt_masked, reduction="none").mean(
+            dim=-1, keepdim=True
+        )
         loss_masked = (masked_err * tgt_mask_f).sum() / tgt_mask_f.sum().clamp(min=1.0)
 
         # Local locus decomposition loss: shattered student set pooler matches EMA macro-haplotype teacher
         ctx_mask_f = ctx_valid.float().unsqueeze(-1)
-        decomp_err = F.smooth_l1_loss(student_ctx_out, gt_visible, reduction="none").mean(dim=-1, keepdim=True)
+        decomp_err = F.smooth_l1_loss(
+            student_ctx_out, gt_visible, reduction="none"
+        ).mean(dim=-1, keepdim=True)
         loss_decomp = (decomp_err * ctx_mask_f).sum() / ctx_mask_f.sum().clamp(min=1.0)
 
         # 3. Symmetric online good-view invariance + queue-whitened anti-collapse across trimmed macro view
@@ -767,9 +882,13 @@ class GenomicJEPA(nn.Module):
                 is_ntv3_only=teacher_is_ntv3_only,
                 token_mask=teacher_token_mask,
             )
-            trim_latents, trim_valid = self._trim_window_span(teacher_win_online, window_valid_mask)
-            teacher_online_pooled, _, _ = self.context_encoder.encode_from_window_latents(
-                trim_latents, trim_valid
+            trim_latents, trim_valid = self._trim_window_span(
+                teacher_win_online, window_valid_mask
+            )
+            teacher_online_pooled, _, _ = (
+                self.context_encoder.encode_from_window_latents(
+                    trim_latents, trim_valid
+                )
             )
             loss_gv, _, _ = self.good_view_head(student_pooled, teacher_online_pooled)
             pooled = 0.5 * (student_pooled + teacher_online_pooled)
