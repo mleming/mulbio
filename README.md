@@ -292,19 +292,19 @@ default); the result does not depend on it.
 
 ## Training stages
 
-[`scripts/submit_job.py`](scripts/submit_job.py) is an arrow-key `curses` launcher and live `PGID`
+`mulbio-submit` ([`scripts/submit_job.py`](scripts/submit_job.py)) is an arrow-key `curses` launcher and live `PGID`
 tracker for detached `nohup` jobs, showing rough disk and runtime estimates per menu entry:
 
 ```bash
-chmod +x scripts/submit_job.py && ./scripts/submit_job.py
+mulbio-submit
 ```
 
 | Stage | What it does | Typical cost | Direct command |
 | ----- | ----- | ----- | ----- |
 | **ETL** | Download, preprocess and tensorize a cohort | Varies by cohort | `python3 datasets/<cohort>/{1_download,2_preprocess,3_tensorize}.py` |
 | **1 — JEPA trunks** | Pretrain one or more modality encoders | Cohort-dependent | `python3 trainer.py configs/oasis_im.json` |
-| **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock` and the continuous-time predictor, under [`FusionObjective`](src/mulbio/models/fusion_objective.py) | 200 MB–1 GB, 5–30 min GPU | `python3 scripts/submit_job.py --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.safetensors` |
-| **3 — Decoders** | Train frozen-JEPA-conditioned CVAE decoders per modality | 500 MB–2 GB, 15–60 min GPU | `python3 scripts/submit_job.py --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
+| **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock` and the continuous-time predictor, under [`FusionObjective`](src/mulbio/models/fusion_objective.py) | 200 MB–1 GB, 5–30 min GPU | `mulbio-submit --stage2-only --head-ckpts im=checkpoints/toy_smoke_im/jepa_im.safetensors` |
+| **3 — Decoders** | Train frozen-JEPA-conditioned CVAE decoders per modality | 500 MB–2 GB, 15–60 min GPU | `mulbio-submit --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
 | **4 — Evaluation** | Load the real held-out test sets and the trained checkpoints, run the batteries, write `results/<model-id>/` | ~1 min CPU | `python3 scripts/run_stage4_eval.py --head-ckpts im=<ckpt> --fusion-ckpt <ckpt> --out results` |
 | **5 — Pages** | Render `results/<model-id>/` into the site. Loads no model and needs no torch | seconds | `python3 scripts/build_pages_assets.py --results results/<model-id> --model-id <id>` |
 

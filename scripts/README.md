@@ -4,14 +4,14 @@ Interactive terminal launchers, data viewers, and offline enrichment utilities f
 
 ---
 
-## 1. `submit_job.py` — Detached `nohup` Job Launcher & Live Tracker
+## 1. `mulbio-submit` (`scripts/submit_job.py`) — Detached `nohup` Job Launcher & Live Tracker
 
 Arrow-key TUI for launching detached background preprocessing, tensorization, and JEPA training jobs while tracking which previously submitted jobs are still running.
 
 ### Basic Usage
 
 ```bash
-# Run from anywhere once scripts/ is on your PATH (or `python3 scripts/submit_job.py`)
+# Run from anywhere once scripts/ is on your PATH (or `python3 scripts/mulbio-submit` (`scripts/submit_job.py`))
 submit_job.py
 ```
 

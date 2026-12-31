@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-submit_job.py (or scripts/submit_job.py)
+mulbio-submit (also invocable via scripts/submit_job.py)
 
 Single-file interactive arrow-key terminal launcher & live status tracker for
 detached (`nohup`-style) MulBio data preprocessing, tensorization, JEPA
@@ -19,7 +19,11 @@ Features:
 from __future__ import annotations
 
 import argparse
+import ast
 import curses
+import getpass
+import netrc
+import stat
 import json
 import os
 import re
@@ -73,6 +77,7 @@ STAGE_ESTIMATES: dict[str, str] = {
 DATASET_ESTIMATES: dict[str, str] = {
     "1000_genomes": "raw ~25–150 GB | T2/T3 ~5–20 GB | ~30–120 min",
     "abide": "raw ~4–12 GB | T2/T3 ~5–15 GB | ~15–45 min",
+    "cptac": "raw ~10-250 GB (GDC+TCIA) | T2/T3 ~5-40 GB | ~20-90 min",
     "adni": "raw ~50–300 GB | T2/T3 ~20–100 GB | ~45–180 min",
     "eicu": "raw ~2–10 GB | T2/T3 ~1–5 GB | ~10–30 min",
     "hgdp": "raw ~5–390 GB (chr22 to full WGS) | T2/T3 ~2–10 GB | ~15–90 min",
@@ -804,6 +809,53 @@ def select_menu(
             return options[int(raw) - 1].value
 
 
+DEFAULT_SECRETS_ENV = Path.home() / ".config" / "mulbio" / "secrets.env"
+
+
+@dataclass(frozen=True)
+class DownloadAuthSpec:
+    provider_label: str
+    hostname: str | None
+    user_env_keys: tuple[str, ...]
+    secret_env_key: str
+    secret_label: str = "Password"
+
+
+DATASET_DOWNLOAD_AUTH: dict[str, DownloadAuthSpec] = {
+    "mimic_iv": DownloadAuthSpec(
+        provider_label="PhysioNet",
+        hostname="physionet.org",
+        user_env_keys=("PHYSIONET_USERNAME", "PHYSIONET_USER"),
+        secret_env_key="PHYSIONET_PASSWORD",
+    ),
+    "eicu": DownloadAuthSpec(
+        provider_label="PhysioNet",
+        hostname="physionet.org",
+        user_env_keys=("PHYSIONET_USERNAME", "PHYSIONET_USER"),
+        secret_env_key="PHYSIONET_PASSWORD",
+    ),
+    "hirid": DownloadAuthSpec(
+        provider_label="PhysioNet",
+        hostname="physionet.org",
+        user_env_keys=("PHYSIONET_USERNAME", "PHYSIONET_USER"),
+        secret_env_key="PHYSIONET_PASSWORD",
+    ),
+    "oasis": DownloadAuthSpec(
+        provider_label="NITRC / XNAT (OASIS-3)",
+        hostname="www.nitrc.org",
+        user_env_keys=("NITRC_USERNAME", "NITRC_USER"),
+        secret_env_key="NITRC_PASSWORD",
+    ),
+    "cptac": DownloadAuthSpec(
+        provider_label="NCI GDC Controlled Access",
+        hostname=None,
+        user_env_keys=(),
+        secret_env_key="GDC_TOKEN",
+        secret_label="NCI GDC Token",
+    ),
+}
+
+
 def prompt_text(prompt_label: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     try:
@@ -814,8 +866,205 @@ def prompt_text(prompt_label: str, default: str = "") -> str:
     return ans if ans else default
 
 
+def prompt_secret(prompt_label: str) -> str:
+    try:
+        return getpass.getpass(f"{prompt_label} (input hidden): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(0)
+
+
+def _is_stub_download_script(script_path: Path) -> bool:
+    if not script_path.is_file() or script_path.stat().st_size == 0:
+        return True
+    try:
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return False
+    body = [
+        n
+        for n in tree.body
+        if not (
+            isinstance(n, ast.Expr)
+            and isinstance(getattr(n, "value", None), ast.Constant)
+            and isinstance(n.value.value, str)
+        )
+        and not isinstance(n, ast.Pass)
+        and not (isinstance(n, ast.ImportFrom) and n.module == "__future__")
+    ]
+    return len(body) == 0
+
+
+def _script_declared_flags(script_path: Path) -> set[str]:
+    if not script_path.is_file():
+        return set()
+    try:
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return set()
+    flags: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+        ):
+            for arg in node.args:
+                if (
+                    isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and arg.value.startswith("--")
+                ):
+                    flags.add(arg.value)
+    return flags
+
+
+def _read_private_secrets_env(path: Path = DEFAULT_SECRETS_ENV) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            return {}
+        out: dict[str, str] = {}
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :].strip()
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+        return out
+    except OSError:
+        return {}
+
+
+def _save_to_secrets_env(updates: dict[str, str], path: Path = DEFAULT_SECRETS_ENV) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = _read_private_secrets_env(path)
+    existing.update(updates)
+    tmp_p = path.parent / f".tmp_{os.getpid()}_{path.name}"
+    fd = os.open(str(tmp_p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("# MulBio dataset credentials (chmod 600)\n")
+        for k, v in sorted(existing.items()):
+            fh.write(f"{k}={v}\n")
+    os.chmod(tmp_p, 0o600)
+    tmp_p.replace(path)
+
+
+def _detect_configured_auth(spec: DownloadAuthSpec) -> str | None:
+    if spec.hostname:
+        netrc_p = Path.home() / ".netrc"
+        if netrc_p.is_file():
+            try:
+                mode = stat.S_IMODE(netrc_p.stat().st_mode)
+                if (mode & 0o077) == 0:
+                    auth = netrc.netrc(str(netrc_p)).authenticators(spec.hostname)
+                    if auth and auth[0] and auth[2]:
+                        return f"~/.netrc ({auth[0]}@{spec.hostname})"
+            except (OSError, netrc.NetrcParseError):
+                pass
+
+    merged = {**_read_private_secrets_env(), **os.environ}
+    has_secret = bool(merged.get(spec.secret_env_key, "").strip())
+    if not spec.user_env_keys:
+        return f"secrets.env / env ({spec.secret_env_key})" if has_secret else None
+    user_val = next(
+        (merged.get(k, "").strip() for k in spec.user_env_keys if merged.get(k, "").strip()),
+        "",
+    )
+    if user_val and has_secret:
+        return f"~/.config/mulbio/secrets.env ({user_val})"
+    return None
+
+
+def collect_download_credentials(dataset_name: str, dl_flags: Sequence[str]) -> dict[str, str] | None:
+    spec = DATASET_DOWNLOAD_AUTH.get(dataset_name)
+    if spec is None:
+        return {}
+
+    tokens = [tok for part in dl_flags for tok in shlex.split(part)]
+    if dataset_name == "eicu" and "--demo" in tokens:
+        return {}
+    if dataset_name == "cptac" and (
+        "--include-controlled" not in tokens or "--gdc-token-file" in tokens
+    ):
+        return {}
+    if dataset_name == "oasis" and not any(
+        t in tokens for t in ("--oasis3-auto-limit", "--sessions", "--sessions-file")
+    ):
+        return {}
+
+    existing_source = _detect_configured_auth(spec)
+    if existing_source is not None:
+        choice = select_menu(
+            title=f"{dataset_name} ({spec.provider_label} Credentials)",
+            subtitle=f"Detected existing credentials in {existing_source}.",
+            options=[
+                MenuOption(
+                    f"Use existing credentials from {existing_source} (Recommended)",
+                    "use_existing",
+                    "No re-entry needed.",
+                ),
+                MenuOption(
+                    f"Enter different {spec.provider_label} credentials for this job...",
+                    "enter_new",
+                    "Passed privately via child process environment (never logged or in ps).",
+                ),
+                MenuOption("<- Cancel", "__cancel__"),
+            ],
+        )
+        if choice in (None, "__cancel__", "__refresh__"):
+            return None
+        if choice == "use_existing":
+            return {}
+
+    print(f"\n--- {spec.provider_label} Authentication for `{dataset_name}/1_download.py` ---")
+    print("Credentials are captured now before detaching and passed privately in memory (not CLI argv or logs).")
+    env_updates: dict[str, str] = {}
+    if spec.user_env_keys:
+        default_u = next(
+            (os.environ.get(k, "") for k in spec.user_env_keys if os.environ.get(k)),
+            "",
+        )
+        username = ""
+        while not username:
+            username = prompt_text(f"{spec.provider_label} username", default=default_u)
+        for uk in spec.user_env_keys:
+            env_updates[uk] = username
+
+    secret_val = ""
+    while not secret_val:
+        secret_val = prompt_secret(f"{spec.provider_label} {spec.secret_label}")
+    env_updates[spec.secret_env_key] = secret_val
+
+    persist = select_menu(
+        title=f"Save {spec.provider_label} Credentials for Future Runs?",
+        subtitle=f"Target: {DEFAULT_SECRETS_ENV} (permissions locked to chmod 600)",
+        options=[
+            MenuOption(
+                "Use for this detached job only (in-memory env, nothing written to disk)",
+                "ephemeral",
+            ),
+            MenuOption(
+                f"Save to {DEFAULT_SECRETS_ENV} (chmod 600) so future runs need no prompt",
+                "save",
+            ),
+        ],
+    )
+    if persist == "save":
+        _save_to_secrets_env(env_updates)
+        print(f"Saved credentials to {DEFAULT_SECRETS_ENV} (mode 0600).")
+    return env_updates
+
+
 def launch_detached_job(
-    job_slug: str, target_key: str, inner_command: str
+    job_slug: str,
+    target_key: str,
+    inner_command: str,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[int, Path, Path]:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now_utc = datetime.now(timezone.utc)
@@ -837,10 +1086,15 @@ def launch_detached_job(
         f"exit $rc\n"
     )
 
+    child_env = os.environ.copy()
+    if extra_env:
+        child_env.update(extra_env)
+
     with open(log_path, "w", encoding="utf-8") as log_fh:
         proc = subprocess.Popen(
             ["nohup", "bash", "-c", wrapped_bash],
             cwd=str(REPO_ROOT),
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
@@ -879,7 +1133,7 @@ def manage_submitted_jobs_menu() -> None:
         banners: list[str] = []
         if untracked:
             banners.append(
-                f"Note: {len(untracked)} external CLI process(es) running outside submit_job "
+                f"Note: {len(untracked)} external CLI process(es) running outside mulbio-submit "
                 f"(e.g. PID {untracked[0].pid}: {untracked[0].cmd[:55]})"
             )
 
@@ -997,15 +1251,93 @@ def _inspect_single_job(job: TrackedJobStatus) -> None:
             time.sleep(0.8)
 
 
-def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
+def _prompt_cohort_download_preset(ds_name: str) -> list[str] | None:
+    if ds_name == "eicu":
+        mode = select_menu(
+            title="eICU Download Edition",
+            subtitle="Full eICU-CRD v2.0 requires PhysioNet credentials; Demo v2.0.1 is open-access.",
+            options=[
+                MenuOption("Full eICU-CRD v2.0 (PhysioNet login required)", "full"),
+                MenuOption("Open Demo v2.0.1 (--demo, no login required)", "demo"),
+                MenuOption("<- Back", "__back__"),
+            ],
+        )
+        if mode in (None, "__back__", "__refresh__"):
+            return None
+        return ["--demo"] if mode == "demo" else []
+
+    if ds_name == "oasis":
+        mode = select_menu(
+            title="OASIS Download Target (oasis/1_download.py requires an explicit release flag)",
+            subtitle="OASIS-1 and OASIS-2 are open downloads; OASIS-3 pulls from NITRC-IR XNAT with login.",
+            options=[
+                MenuOption("OASIS-1 Cross-Sectional Disc 1 (--oasis1-disc 1, open)", "o1"),
+                MenuOption("OASIS-2 Longitudinal Part 1 (--oasis2-part 1, open)", "o2"),
+                MenuOption("OASIS-3 XNAT Auto-Discovery (--oasis3-auto-limit, NITRC login)", "o3"),
+                MenuOption("Custom flags (enter manually at next prompt)", "custom"),
+                MenuOption("<- Back", "__back__"),
+            ],
+        )
+        if mode in (None, "__back__", "__refresh__"):
+            return None
+        if mode == "o1":
+            return ["--oasis1-disc 1"]
+        if mode == "o2":
+            return ["--oasis2-part 1"]
+        if mode == "o3":
+            lim = prompt_text("OASIS-3 session limit (--oasis3-auto-limit)", default="50")
+            return [f"--oasis3-auto-limit {shlex.quote(lim)}"]
+        return []
+
+    if ds_name == "cptac":
+        mode = select_menu(
+            title="CPTAC Access Tier",
+            subtitle="Open L1 pulls clinical, somatic MAFs, pathology PDFs & TCIA 3D scans; L2 adds controlled VCFs.",
+            options=[
+                MenuOption("Open-Access L1 Only (GDC + TCIA, no token required)", "open"),
+                MenuOption("Include Controlled GDC VCFs (--include-controlled, requires GDC token)", "ctrl"),
+                MenuOption("<- Back", "__back__"),
+            ],
+        )
+        if mode in (None, "__back__", "__refresh__"):
+            return None
+        return ["--include-controlled"] if mode == "ctrl" else []
+
+    return []
+
+
+def build_dataset_workflow(
+    ds: DatasetInfo,
+) -> tuple[str, str, str, dict[str, str]] | None:
     est = DATASET_ESTIMATES.get(ds.name, "disk/time varies by cohort size")
+    dl_script = ds.path / "1_download.py"
+    has_runnable_dl = "1_download.py" in ds.scripts and not _is_stub_download_script(dl_script)
+
     stage_opts: list[MenuOption] = []
+    if has_runnable_dl and "2_preprocess.py" in ds.scripts and "3_tensorize.py" in ds.scripts:
+        stage_opts.append(
+            MenuOption(
+                label="1_download  -->  2_preprocess  -->  3_tensorize  (Full end-to-end ETL)",
+                value="chain_1_2_3",
+                detail=f"Downloads raw archives (prompts for login first if needed), then Tier-2 & Tier-3 | Est: {est}",
+            )
+        )
+    if has_runnable_dl:
+        auth_spec = DATASET_DOWNLOAD_AUTH.get(ds.name)
+        auth_note = f" ({auth_spec.provider_label} login supported)" if auth_spec else " (open access)"
+        stage_opts.append(
+            MenuOption(
+                label=f"1_download.py only    (Download raw cohort archives -> 1_raw){auth_note}",
+                value="1_download.py",
+                detail=f"Runs dataset download script into 1_raw/ | Est: {est}",
+            )
+        )
     if "2_preprocess.py" in ds.scripts and "3_tensorize.py" in ds.scripts:
         stage_opts.append(
             MenuOption(
-                label="2_preprocess  ──►  3_tensorize  (Chained: runs Step 3 only if Step 2 succeeds)",
+                label="2_preprocess  -->  3_tensorize  (Chained: runs Step 3 only if Step 2 succeeds)",
                 value="chain_2_3",
-                detail=f"Full raw -> Tier-2 -> Tier-3 pipeline | Est: {est}",
+                detail=f"Raw -> Tier-2 -> Tier-3 pipeline | Est: {est}",
             )
         )
     if "2_preprocess.py" in ds.scripts:
@@ -1024,108 +1356,189 @@ def build_dataset_workflow(ds: DatasetInfo) -> tuple[str, str, str] | None:
                 detail=f"Currently {ds.tier3_subjects:,} subject folder(s) in 3_tensor/ | Est: {est}",
             )
         )
-    if "1_download.py" in ds.scripts:
-        stage_opts.append(
-            MenuOption(
-                label="1_download.py only    (Download raw cohort archives -> 1_raw)",
-                value="1_download.py",
-                detail=f"Runs dataset download script into 1_raw/ | Est: {est}",
-            )
+    stage_opts.append(MenuOption("<- Back", "__back__"))
+
+    banners: list[str] = []
+    if "1_download.py" in ds.scripts and not has_runnable_dl:
+        banners.append(
+            f"Note: {ds.name}/1_download.py is a manual-portal stub (place raw archives in 1_raw/ manually; see datasets/README.md)."
         )
-    stage_opts.append(MenuOption("← Back", "__back__"))
 
     stage = select_menu(
-        title=f"Dataset: {ds.name} — Select Pipeline Stage",
+        title=f"Dataset: {ds.name} (Select Pipeline Stage)",
         subtitle=(
             f"Path: {ds.path.relative_to(REPO_ROOT)} | raw={'yes' if ds.has_raw else 'empty'} | "
             f"tier2={ds.tier2_subjects:,} | tier3={ds.tier3_subjects:,}"
         ),
         options=stage_opts,
+        banner_lines=banners,
     )
     if stage in (None, "__back__", "__refresh__"):
         return None
 
-    subj_presets = [
-        MenuOption(
-            "All subjects (--max-subjects 0)", "0", "Process entire available cohort."
-        ),
-        MenuOption(
-            "Smoke test: 5 subjects (--max-subjects 5)",
-            "5",
-            "Quick end-to-end verification.",
-        ),
-        MenuOption(
-            "Small batch: 50 subjects (--max-subjects 50)", "50", "Fast dev subset."
-        ),
-        MenuOption(
-            "Medium batch: 200 subjects (--max-subjects 200)", "200", "Pilot cohort."
-        ),
-        MenuOption(
-            "Large batch: 2,000 subjects (--max-subjects 2000)",
-            "2000",
-            "Mid-scale run.",
-        ),
-        MenuOption(
-            "Custom / Omit --max-subjects flag...",
-            "__custom__",
-            "Enter a custom integer or skip flag.",
-        ),
-    ]
-    subj_choice = select_menu(
-        title=f"{ds.name} ({stage}) — Subject Limit",
-        subtitle="Choose how many subjects to process in this submission.",
-        options=subj_presets,
-    )
-    if subj_choice in (None, "__refresh__"):
-        return None
+    runs_dl = stage in ("1_download.py", "chain_1_2_3")
+    runs_later = stage != "1_download.py"
+    dl_supported = _script_declared_flags(dl_script) if runs_dl else set()
 
-    flag_parts: list[str] = []
-    if subj_choice == "__custom__":
-        custom_n = prompt_text(
-            "Enter --max-subjects integer (leave blank to omit flag)", default=""
+    dl_flags: list[str] = []
+    proc_flags: list[str] = []
+
+    if runs_dl:
+        preset = _prompt_cohort_download_preset(ds.name)
+        if preset is None:
+            return None
+        dl_flags.extend(preset)
+
+    if runs_later or ("--max-subjects" in dl_supported):
+        subj_presets = [
+            MenuOption(
+                "All subjects (--max-subjects 0)", "0", "Process entire available cohort."
+            ),
+            MenuOption(
+                "Smoke test: 5 subjects (--max-subjects 5)",
+                "5",
+                "Quick end-to-end verification.",
+            ),
+            MenuOption(
+                "Small batch: 50 subjects (--max-subjects 50)", "50", "Fast dev subset."
+            ),
+            MenuOption(
+                "Medium batch: 200 subjects (--max-subjects 200)", "200", "Pilot cohort."
+            ),
+            MenuOption(
+                "Large batch: 2,000 subjects (--max-subjects 2000)",
+                "2000",
+                "Mid-scale run.",
+            ),
+            MenuOption(
+                "Custom / Omit --max-subjects flag...",
+                "__custom__",
+                "Enter a custom integer or skip flag.",
+            ),
+        ]
+        subj_choice = select_menu(
+            title=f"{ds.name} ({stage}) - Subject Limit",
+            subtitle="Choose how many subjects to process in this submission.",
+            options=subj_presets,
         )
-        if custom_n:
-            flag_parts.append(f"--max-subjects {shlex.quote(custom_n)}")
-    elif stage != "1_download.py":
-        flag_parts.append(f"--max-subjects {subj_choice}")
+        if subj_choice in (None, "__refresh__"):
+            return None
 
-    ow_choice = select_menu(
-        title=f"{ds.name} ({stage}) — Existing Output Behavior",
-        options=[
-            MenuOption(
-                "Resume / Skip already completed subjects (Recommended)",
-                "resume",
-                "Omits --overwrite.",
-            ),
-            MenuOption(
-                "Overwrite existing outputs (--overwrite)",
-                "overwrite",
-                "Rebuilds all selected subjects.",
-            ),
-        ],
+        chosen_max: str | None = None
+        if subj_choice == "__custom__":
+            custom_n = prompt_text(
+                "Enter --max-subjects integer (leave blank to omit flag)", default=""
+            )
+            if custom_n:
+                chosen_max = shlex.quote(custom_n)
+        else:
+            chosen_max = subj_choice
+
+        if chosen_max is not None:
+            if runs_later:
+                proc_flags.append(f"--max-subjects {chosen_max}")
+            if runs_dl and "--max-subjects" in dl_supported and chosen_max != "0":
+                dl_flags.append(f"--max-subjects {chosen_max}")
+
+    dl_ow_flag = (
+        "--overwrite"
+        if "--overwrite" in dl_supported
+        else ("--force" if "--force" in dl_supported else None)
     )
-    if ow_choice in (None, "__refresh__"):
-        return None
-    if ow_choice == "overwrite":
-        flag_parts.append("--overwrite")
+    if runs_later or dl_ow_flag is not None:
+        ow_choice = select_menu(
+            title=f"{ds.name} ({stage}) - Existing Output Behavior",
+            options=[
+                MenuOption(
+                    "Resume / Skip already completed files (Recommended)",
+                    "resume",
+                    "Keeps verified cached downloads & completed subjects.",
+                ),
+                MenuOption(
+                    f"Re-fetch / Overwrite existing outputs ({dl_ow_flag or '--overwrite'})",
+                    "overwrite",
+                    "Forces rebuild of selected targets.",
+                ),
+            ],
+        )
+        if ow_choice in (None, "__refresh__"):
+            return None
+        if ow_choice == "overwrite":
+            if runs_later:
+                proc_flags.append("--overwrite")
+            if runs_dl and dl_ow_flag is not None:
+                dl_flags.append(dl_ow_flag)
 
-    extra_cli = prompt_text(
-        "Optional extra CLI flags (press Enter for none, e.g. --snps-only or --min-free-gb 30)",
-        default="",
-    )
-    if extra_cli:
-        flag_parts.append(extra_cli)
+    if stage == "1_download.py":
+        extra_dl = prompt_text(
+            "Optional extra 1_download.py CLI flags (press Enter for none, e.g. --min-free-gb 30)",
+            default="",
+        )
+        if extra_dl:
+            dl_flags.append(extra_dl)
+    elif stage == "chain_1_2_3":
+        extra_dl = prompt_text(
+            "Optional extra 1_download.py CLI flags (press Enter for none)",
+            default="",
+        )
+        if extra_dl:
+            dl_flags.append(extra_dl)
+        extra_proc = prompt_text(
+            "Optional extra 2_preprocess / 3_tensorize CLI flags (press Enter for none)",
+            default="",
+        )
+        if extra_proc:
+            proc_flags.append(extra_proc)
+    else:
+        extra_proc = prompt_text(
+            "Optional extra CLI flags (press Enter for none, e.g. --snps-only or --min-free-gb 30)",
+            default="",
+        )
+        if extra_proc:
+            proc_flags.append(extra_proc)
 
-    joined_flags = " ".join(flag_parts)
+    extra_env: dict[str, str] = {}
+    if runs_dl:
+        captured = collect_download_credentials(ds.name, dl_flags)
+        if captured is None:
+            return None
+        extra_env = captured
+
     target_key = f"ds:{ds.name}"
+    joined_dl = " ".join(dl_flags)
+    joined_proc = " ".join(proc_flags)
+
+    if stage == "chain_1_2_3":
+        cmd_1 = build_script_invocation(ds.name, "1_download.py", joined_dl)
+        cmd_2 = build_script_invocation(ds.name, "2_preprocess.py", joined_proc)
+        cmd_3 = build_script_invocation(ds.name, "3_tensorize.py", joined_proc)
+        return (
+            f"{ds.name}_1_download_2_preprocess_3_tensorize",
+            target_key,
+            f"{cmd_1} && {cmd_2} && {cmd_3}",
+            extra_env,
+        )
     if stage == "chain_2_3":
-        cmd_2 = build_script_invocation(ds.name, "2_preprocess.py", joined_flags)
-        cmd_3 = build_script_invocation(ds.name, "3_tensorize.py", joined_flags)
-        return f"{ds.name}_2_preprocess_3_tensorize", target_key, f"{cmd_2} && {cmd_3}"
+        cmd_2 = build_script_invocation(ds.name, "2_preprocess.py", joined_proc)
+        cmd_3 = build_script_invocation(ds.name, "3_tensorize.py", joined_proc)
+        return (
+            f"{ds.name}_2_preprocess_3_tensorize",
+            target_key,
+            f"{cmd_2} && {cmd_3}",
+            extra_env,
+        )
+    if stage == "1_download.py":
+        return (
+            f"{ds.name}_1_download",
+            target_key,
+            build_script_invocation(ds.name, "1_download.py", joined_dl),
+            extra_env,
+        )
     return (
         f"{ds.name}_{stage[:-3]}",
         target_key,
-        build_script_invocation(ds.name, stage, joined_flags),
+        build_script_invocation(ds.name, stage, joined_proc),
+        extra_env,
     )
 
 
@@ -1419,7 +1832,7 @@ def _stage_provenance(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run_stage2_only(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="submit_job.py --stage2-only")
+    parser = argparse.ArgumentParser(prog="mulbio-submit --stage2-only")
     parser.add_argument(
         "--head-ckpts",
         nargs="+",
@@ -2265,7 +2678,7 @@ def _prepare_ehr_decoder_target(
 
 def run_stage3_only(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="submit_job.py --stage3-only",
+        prog="mulbio-submit --stage3-only",
         description="Symmetrical Stage 3 Generative Decoders: reconstructs EVERY active front-end modality from fused latents.",
     )
     parser.add_argument(
@@ -2900,11 +3313,20 @@ def run_stage3_only(argv: list[str]) -> int:
     return 0
 
 
-def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "--stage2-only":
-        return run_stage2_only(sys.argv[2:])
-    if len(sys.argv) >= 2 and sys.argv[1] == "--stage3-only":
-        return run_stage3_only(sys.argv[2:])
+def main(argv: Sequence[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] in ("-h", "--help"):
+        print(
+            "usage: mulbio-submit [--stage2-only ... | --stage3-only ...]\n\n"
+            "Interactive detached (`nohup`) job launcher & live PGID tracker for MulBio\n"
+            "dataset downloads (with pre-detach credential entry), preprocessing,\n"
+            "tensorization, and Stages 1-3 training."
+        )
+        return 0
+    if args_list and args_list[0] == "--stage2-only":
+        return run_stage2_only(args_list[1:])
+    if args_list and args_list[0] == "--stage3-only":
+        return run_stage3_only(args_list[1:])
 
     while True:
         datasets = discover_datasets()
@@ -3019,6 +3441,7 @@ def main() -> int:
             continue
 
         job_spec: tuple[str, str, str] | None = None
+        extra_env: dict[str, str] = {}
         if choice == "__trainer__":
             job_spec = build_trainer_workflow(configs)
         elif choice == "__fusion__":
@@ -3029,7 +3452,10 @@ def main() -> int:
             ds_name = choice.split(":", 1)[1]
             matched = next((d for d in datasets if d.name == ds_name), None)
             if matched is not None:
-                job_spec = build_dataset_workflow(matched)
+                ds_spec = build_dataset_workflow(matched)
+                if ds_spec is not None:
+                    job_spec = (ds_spec[0], ds_spec[1], ds_spec[2])
+                    extra_env = ds_spec[3]
 
         if job_spec is None:
             continue
@@ -3043,6 +3469,10 @@ def main() -> int:
             if existing_same
             else []
         )
+        if extra_env:
+            warn_lines.append(
+                "🔒 Captured credentials ready in memory (passed via child process env; excluded from logs & argv)."
+            )
 
         confirm = select_menu(
             title="Confirm Detached nohup Submission",
@@ -3066,7 +3496,7 @@ def main() -> int:
             continue
 
         pid, log_path, latest_link = launch_detached_job(
-            job_slug, target_key, final_cmd
+            job_slug, target_key, final_cmd, extra_env=extra_env
         )
         rel_log = log_path.relative_to(REPO_ROOT)
         rel_latest = latest_link.relative_to(REPO_ROOT)
@@ -3081,7 +3511,7 @@ def main() -> int:
         print("-" * 76)
         print(f"  Watch live  : tail -f {rel_latest}")
         print(
-            "  Check status: ./submit_job.py   (select 'Status & Manage Submitted Jobs')"
+            "  Check status: mulbio-submit   (select 'Status & Manage Submitted Jobs')"
         )
         print(f"  Stop job    : kill -- -{pid}")
         print("=" * 76 + "\n")
