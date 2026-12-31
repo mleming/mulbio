@@ -16,7 +16,7 @@ import torch
 
 #: Reserve 0 for padding, 1..511 for canonical cross-cohort concepts, 512..vocab_size-1 for cohort-specific hashes.
 CANONICAL_ID_LIMIT = 512
-DEFAULT_EHR_TAB_VOCAB_SIZE = 8192
+DEFAULT_EHR_TAB_VOCAB_SIZE = 16384
 
 CANONICAL_EHR_CONCEPTS: tuple[str, ...] = (
     # Demographics & anthropometrics (1..15)
@@ -50,6 +50,7 @@ CANONICAL_EHR_CONCEPTS: tuple[str, ...] = (
     "lab_bicarbonate",
     "lab_bun",
     "lab_creatinine",
+    "lab_egfr",
     "lab_calcium",
     "lab_ionized_calcium",
     "lab_magnesium",

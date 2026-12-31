@@ -226,7 +226,7 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
             depth=depth,
         )
     if modality in {"ehr", "ehr_tab", "ehr_txt"}:
-        default_vocab = 32768 if modality == "ehr_txt" else 4096
+        default_vocab = 32768 if modality == "ehr_txt" else 16384
         # Opt-in: absent `model.text_encoder` keeps the from-scratch trunk, so existing
         # ehr_txt checkpoints load unchanged and `transformers` stays out of the path.
         text_name = model_cfg.get("text_encoder")
@@ -862,7 +862,7 @@ def forward_modality_batch(
 
         if modality in {"ehr", "ehr_tab", "ehr_txt"}:
             vocab_size = int(
-                model_cfg.get("vocab_size", 32768 if chosen == "ehr_txt" else 4096)
+                model_cfg.get("vocab_size", 32768 if chosen == "ehr_txt" else 16384)
             )
             max_events = int(data_cfg.get("ehr_max_events", 256))
             raw_trim = data_cfg.get("trim_scale", [0.50, 1.0])
@@ -1004,7 +1004,7 @@ def forward_modality_batch(
 
     # EHR modalities: ehr_txt, ehr_tab, or legacy ehr
     vocab_size = int(
-        model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 4096)
+        model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 16384)
     )
     max_events = int(data_cfg.get("ehr_max_events", 256))
 

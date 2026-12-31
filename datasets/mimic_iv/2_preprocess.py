@@ -882,6 +882,389 @@ def spill_diagnoses_icd_for_cohort(
     return spilled
 
 
+# ---------------------------------------------------------------------------
+# Extended MIMIC-IV v3.1 tabular tokenizers (OMR, meds, procedures, micro,
+# admin/routing, ICU inputs/outputs/procedures, and diagnoses_icd)
+# ---------------------------------------------------------------------------
+
+def _norm_token_slug(text: str, max_len: int = 40) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug[:max_len]
+
+
+def _try_float(val: str | None, default: float = 1.0) -> float:
+    if val is None:
+        return default
+    s = val.strip()
+    if not s:
+        return default
+    try:
+        v = float(s)
+        return v if v == v else default
+    except ValueError:
+        return default
+
+
+def spill_omr_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    spiller: Any,
+    feature_stats: dict[str, Any] | None = None,
+) -> int:
+    """Stream `hosp/omr.csv.gz` (outpatient BMI, height, weight, BP, eGFR) into canonical tokens."""
+    omr_path = tables.get("omr")
+    if omr_path is None or not omr_path.is_file():
+        return 0
+
+    spilled = 0
+    for row in open_csv_dicts(omr_path):
+        sid = (row.get("subject_id") or "").strip()
+        if sid not in cohort_sids:
+            continue
+        ts_iso = normalize_mimic_ts(row.get("chartdate"))
+        if not ts_iso:
+            continue
+        rname = (row.get("result_name") or "").strip().lower()
+        rval = (row.get("result_value") or "").strip()
+        if not rname or not rval:
+            continue
+
+        enc_id = f"outpt-{ts_iso[:10]}"
+        if "blood pressure" in rname and "/" in rval:
+            parts = rval.split("/", 1)
+            sbp = _try_float(parts[0], -1.0)
+            dbp = _try_float(parts[1], -1.0)
+            if 30.0 <= sbp <= 350.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "vital_sbp_noninvasive", sbp, "mmHg", "")
+                spilled += 1
+            if 15.0 <= dbp <= 250.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "vital_dbp_noninvasive", dbp, "mmHg", "")
+                spilled += 1
+            continue
+
+        val = _try_float(rval, float("nan"))
+        if val != val:
+            continue
+        if "bmi" in rname:
+            if 8.0 <= val <= 120.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "bmi_kg_m2", val, "kg/m2", "")
+                spilled += 1
+        elif "height" in rname:
+            cm = val * 2.54 if "inch" in rname or val < 100.0 else val
+            if 40.0 <= cm <= 250.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "admission_height_cm", cm, "cm", "")
+                spilled += 1
+        elif "weight" in rname:
+            kg = val * 0.45359237 if "lbs" in rname or "pound" in rname else val
+            if 10.0 <= kg <= 400.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "admission_weight_kg", kg, "kg", "")
+                spilled += 1
+        elif "egfr" in rname:
+            if 1.0 <= val <= 250.0:
+                spiller.write_tab(sid, enc_id, ts_iso, "lab_egfr", val, "mL/min", "")
+                spilled += 1
+
+    print(f"[TAB] Finished omr.csv.gz: spilled={spilled:,} outpatient anthropometric/vital events.")
+    return spilled
+
+
+def spill_medications_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    spiller: Any,
+    *,
+    log_every_rows: int = 5_000_000,
+) -> int:
+    """Stream `hosp/emar.csv.gz` and `hosp/prescriptions.csv.gz` into `med:<slug>` / `rx:<slug>` tokens."""
+    spilled = 0
+
+    emar_path = tables.get("emar")
+    if emar_path is not None and emar_path.is_file():
+        for row_i, row in enumerate(open_csv_dicts(emar_path), 1):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("charttime"))
+            if not ts_iso:
+                continue
+            med = _norm_token_slug(row.get("medication") or "")
+            if not med:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"outpt-{ts_iso[:10]}"
+            spiller.write_tab(sid, hadm_id, ts_iso, f"med:{med}", 1.0, "", "")
+            spilled += 1
+            if log_every_rows and row_i % log_every_rows == 0:
+                print(f"  [PROGRESS:emar] scanned={row_i:,} rows | spilled={spilled:,} med events")
+        print(f"[TAB] Finished emar.csv.gz: cumulative med events spilled={spilled:,}.")
+
+    rx_path = tables.get("prescriptions")
+    if rx_path is not None and rx_path.is_file():
+        rx_spilled = 0
+        for row_i, row in enumerate(open_csv_dicts(rx_path), 1):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("starttime"))
+            if not ts_iso:
+                continue
+            drug = _norm_token_slug(row.get("drug") or "")
+            if not drug:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"outpt-{ts_iso[:10]}"
+            dose = _try_float(row.get("dose_val_rx"), 1.0)
+            uom = (row.get("dose_unit_rx") or "").strip()
+            spiller.write_tab(sid, hadm_id, ts_iso, f"rx:{drug}", dose, uom, "")
+            rx_spilled += 1
+            if log_every_rows and row_i % log_every_rows == 0:
+                print(f"  [PROGRESS:prescriptions] scanned={row_i:,} rows | spilled={rx_spilled:,} rx events")
+        spilled += rx_spilled
+        print(f"[TAB] Finished prescriptions.csv.gz: spilled={rx_spilled:,} rx events.")
+
+    return spilled
+
+
+def spill_procedures_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    hadm_dischtime: dict[str, str],
+    spiller: Any,
+) -> int:
+    """Stream `hosp/procedures_icd.csv.gz` and `hosp/hcpcsevents.csv.gz` into `proc_icd*` and `hcpcs:*` tokens."""
+    spilled = 0
+
+    proc_path = tables.get("procedures_icd")
+    if proc_path is not None and proc_path.is_file():
+        for row in open_csv_dicts(proc_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip()
+            ts_iso = normalize_mimic_ts(row.get("chartdate")) or normalize_mimic_ts(hadm_dischtime.get(hadm_id))
+            if not ts_iso:
+                continue
+            code = re.sub(r"[^A-Za-z0-9]", "", (row.get("icd_code") or "").strip().upper())
+            ver = (row.get("icd_version") or "10").strip()
+            if not code:
+                continue
+            prefix = code[:4] if ver == "10" else code[:3]
+            spiller.write_tab(sid, hadm_id or f"outpt-{ts_iso[:10]}", ts_iso, f"proc_icd{ver}:{prefix}", 1.0, "", "")
+            spilled += 1
+        print(f"[TAB] Finished procedures_icd.csv.gz: spilled={spilled:,} procedure events.")
+
+    hcpcs_path = tables.get("hcpcsevents")
+    if hcpcs_path is not None and hcpcs_path.is_file():
+        h_spilled = 0
+        for row in open_csv_dicts(hcpcs_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip()
+            ts_iso = normalize_mimic_ts(row.get("chartdate")) or normalize_mimic_ts(hadm_dischtime.get(hadm_id))
+            if not ts_iso:
+                continue
+            code = re.sub(r"[^A-Za-z0-9]", "", (row.get("hcpcs_cd") or "").strip().upper())
+            if not code:
+                continue
+            spiller.write_tab(sid, hadm_id or f"outpt-{ts_iso[:10]}", ts_iso, f"hcpcs:{code}", 1.0, "", "")
+            h_spilled += 1
+        spilled += h_spilled
+        print(f"[TAB] Finished hcpcsevents.csv.gz: spilled={h_spilled:,} HCPCS events.")
+
+    return spilled
+
+
+def spill_microbiology_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    spiller: Any,
+) -> int:
+    """Stream `hosp/microbiologyevents.csv.gz` into `micro_org:*` and `micro_ab:*` tokens."""
+    micro_path = tables.get("microbiologyevents")
+    if micro_path is None or not micro_path.is_file():
+        return 0
+
+    spilled = 0
+    for row in open_csv_dicts(micro_path):
+        sid = (row.get("subject_id") or "").strip()
+        if sid not in cohort_sids:
+            continue
+        ts_iso = normalize_mimic_ts(row.get("charttime")) or normalize_mimic_ts(row.get("chartdate"))
+        if not ts_iso:
+            continue
+        hadm_id = (row.get("hadm_id") or "").strip() or f"outpt-{ts_iso[:10]}"
+        org = _norm_token_slug(row.get("org_name") or "")
+        if org:
+            spiller.write_tab(sid, hadm_id, ts_iso, f"micro_org:{org}", 1.0, "", "")
+            spilled += 1
+        ab = _norm_token_slug(row.get("ab_name") or "")
+        interp = (row.get("interpretation") or "").strip().upper()
+        if ab and interp in {"S", "I", "R"}:
+            val = 1.0 if interp == "R" else (0.5 if interp == "I" else 0.0)
+            spiller.write_tab(sid, hadm_id, ts_iso, f"micro_ab:{ab}", val, "", interp)
+            spilled += 1
+
+    print(f"[TAB] Finished microbiologyevents.csv.gz: spilled={spilled:,} microbiology events.")
+    return spilled
+
+
+def spill_admin_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    hadm_dischtime: dict[str, str],
+    spiller: Any,
+) -> int:
+    """Stream `hosp/drgcodes.csv.gz`, `hosp/services.csv.gz`, and `hosp/transfers.csv.gz`."""
+    spilled = 0
+
+    drg_path = tables.get("drgcodes")
+    if drg_path is not None and drg_path.is_file():
+        for row in open_csv_dicts(drg_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip()
+            ts_iso = normalize_mimic_ts(hadm_dischtime.get(hadm_id))
+            if not ts_iso:
+                continue
+            drg = re.sub(r"[^A-Za-z0-9]", "", (row.get("drg_code") or "").strip().upper())
+            if not drg:
+                continue
+            spiller.write_tab(sid, hadm_id, ts_iso, f"drg:{drg}", 1.0, "", "")
+            spilled += 1
+
+    svc_path = tables.get("services")
+    if svc_path is not None and svc_path.is_file():
+        for row in open_csv_dicts(svc_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("transfertime"))
+            if not ts_iso:
+                continue
+            svc = _norm_token_slug(row.get("curr_service") or "")
+            if not svc:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"outpt-{ts_iso[:10]}"
+            spiller.write_tab(sid, hadm_id, ts_iso, f"svc:{svc}", 1.0, "", "")
+            spilled += 1
+
+    tr_path = tables.get("transfers")
+    if tr_path is not None and tr_path.is_file():
+        for row in open_csv_dicts(tr_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("intime"))
+            if not ts_iso:
+                continue
+            cu = _norm_token_slug(row.get("careunit") or "")
+            if not cu:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"outpt-{ts_iso[:10]}"
+            spiller.write_tab(sid, hadm_id, ts_iso, f"careunit:{cu}", 1.0, "", "")
+            spilled += 1
+
+    print(f"[TAB] Finished admin/routing tables (drgcodes, services, transfers): spilled={spilled:,} events.")
+    return spilled
+
+
+def spill_icu_inputs_outputs_procs_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    spiller: Any,
+    *,
+    log_every_rows: int = 5_000_000,
+) -> int:
+    """Stream `icu/inputevents.csv.gz`, `icu/outputevents.csv.gz`, and `icu/procedureevents.csv.gz`."""
+    spilled = 0
+
+    in_path = tables.get("inputevents")
+    if in_path is not None and in_path.is_file():
+        in_spilled = 0
+        for row_i, row in enumerate(open_csv_dicts(in_path), 1):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("starttime"))
+            if not ts_iso:
+                continue
+            itemid = (row.get("itemid") or "").strip()
+            if not itemid:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"icu-{ts_iso[:10]}"
+            val = _try_float(row.get("rate") or row.get("amount"), 1.0)
+            uom = (row.get("rateuom") or row.get("amountuom") or "").strip()
+            spiller.write_tab(sid, hadm_id, ts_iso, f"icu_in:{itemid}", val, uom, "")
+            in_spilled += 1
+            if log_every_rows and row_i % log_every_rows == 0:
+                print(f"  [PROGRESS:inputevents] scanned={row_i:,} rows | spilled={in_spilled:,} events")
+        spilled += in_spilled
+        print(f"[TAB] Finished inputevents.csv.gz: spilled={in_spilled:,} infusion events.")
+
+    out_path = tables.get("outputevents")
+    if out_path is not None and out_path.is_file():
+        out_spilled = 0
+        for row in open_csv_dicts(out_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("charttime"))
+            if not ts_iso:
+                continue
+            itemid = (row.get("itemid") or "").strip()
+            if not itemid:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"icu-{ts_iso[:10]}"
+            val = _try_float(row.get("value"), 1.0)
+            uom = (row.get("valueuom") or "").strip()
+            spiller.write_tab(sid, hadm_id, ts_iso, f"icu_out:{itemid}", val, uom, "")
+            out_spilled += 1
+        spilled += out_spilled
+        print(f"[TAB] Finished outputevents.csv.gz: spilled={out_spilled:,} output events.")
+
+    iproc_path = tables.get("procedureevents")
+    if iproc_path is not None and iproc_path.is_file():
+        ip_spilled = 0
+        for row in open_csv_dicts(iproc_path):
+            sid = (row.get("subject_id") or "").strip()
+            if sid not in cohort_sids:
+                continue
+            ts_iso = normalize_mimic_ts(row.get("starttime"))
+            if not ts_iso:
+                continue
+            itemid = (row.get("itemid") or "").strip()
+            if not itemid:
+                continue
+            hadm_id = (row.get("hadm_id") or "").strip() or f"icu-{ts_iso[:10]}"
+            val = _try_float(row.get("value"), 1.0)
+            uom = (row.get("valueuom") or "").strip()
+            spiller.write_tab(sid, hadm_id, ts_iso, f"icu_proc:{itemid}", val, uom, "")
+            ip_spilled += 1
+        spilled += ip_spilled
+        print(f"[TAB] Finished procedureevents.csv.gz: spilled={ip_spilled:,} ICU procedure events.")
+
+    return spilled
+
+
+def spill_extended_mimic_tables_for_cohort(
+    tables: dict[str, Path],
+    cohort_sids: set[str],
+    hadm_dischtime: dict[str, str],
+    spiller: Any,
+) -> int:
+    """Run all non-ECG extended MIMIC-IV v3.1 tabular spillers into the shared Tier-2 spiller."""
+    total = 0
+    if "spill_diagnoses_icd_for_cohort" in globals():
+        total += spill_diagnoses_icd_for_cohort(tables, cohort_sids, hadm_dischtime, spiller)
+    total += spill_omr_for_cohort(tables, cohort_sids, spiller)
+    total += spill_medications_for_cohort(tables, cohort_sids, spiller)
+    total += spill_procedures_for_cohort(tables, cohort_sids, hadm_dischtime, spiller)
+    total += spill_microbiology_for_cohort(tables, cohort_sids, spiller)
+    total += spill_admin_for_cohort(tables, cohort_sids, hadm_dischtime, spiller)
+    total += spill_icu_inputs_outputs_procs_for_cohort(tables, cohort_sids, spiller)
+    return total
+
+
 def load_chexpert_for_cohort(
     tables: dict[str, Path],
     cohort: dict[str, SubjectMeta],
