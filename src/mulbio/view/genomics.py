@@ -7,7 +7,9 @@ import curses
 import gzip
 import hashlib
 import json
+import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -64,6 +66,7 @@ class BaseVariantItem:
     allele_hash: int = 0
     allele_label: str = ""  # e.g. "T>C" when available from VCF or catalog
     ntv3_norm: float = 0.0  # L2 norm of precomputed NTv3 delta vector
+    cadd_phred: float | None = None  # Raw CADD PHRED score when available
 
 
 @dataclass
@@ -118,6 +121,7 @@ class CompiledGrammarBundle:
     base_ntv3_norms: dict[int, float] = field(default_factory=dict)
     # Optional allele_hash -> base_token_id (populated when JSON grammar is available)
     hash_to_base_tok: dict[int, int] = field(default_factory=dict)
+    base_tok_to_hash: dict[int, int] = field(default_factory=dict)
     source_path: str = "none"
 
 
@@ -129,6 +133,8 @@ class SubjectGenomeBundle:
     windows: list[WindowRecord]
     grammar: CompiledGrammarBundle
     catalog_path: Path | None = None
+    ntv3_deltas_path: Path | None = None
+    cadd_tsv_paths: list[Path] = field(default_factory=list)
     vcf_path: Path | None = None
     vcf_samples: list[str] = field(default_factory=list)
     active_sample_idx: int = 0
@@ -205,6 +211,146 @@ def parse_region_spec(region: str | None) -> tuple[int | None, int | None, int |
         return c_id, int(lo_s), int(hi_s)
     center = int(span_part)
     return c_id, max(0, center - 25_000), center + 25_000
+
+
+def _default_cadd_cache_root() -> Path:
+    override = os.environ.get("MULBIO_CADD_CACHE_DIR") or os.environ.get("MULBIO_CACHE_DIR")
+    if override:
+        base = Path(override).expanduser().resolve()
+        return base if base.name == "cadd" else (base / "cadd")
+    return Path.home() / ".cache" / "mulbio" / "cadd"
+
+
+def discover_ntv3_deltas_path(target_path: Path) -> Path | None:
+    """Walk parent directories of `target_path` to locate `2_preprocessed/ntv3_deltas.pt`."""
+    start = target_path if target_path.is_dir() else target_path.parent
+    ancestors = [start] + list(start.parents)[:5]
+    for anc in ancestors:
+        if not anc.is_dir():
+            continue
+        for cand_root in (
+            anc,
+            anc / "2_preprocessed",
+            anc.parent / "2_preprocessed",
+        ):
+            cand = cand_root / "ntv3_deltas.pt"
+            if cand.is_file():
+                return cand
+    return None
+
+
+def load_cadd_phred_from_deltas(deltas_pt_path: Path | None) -> dict[int, float]:
+    """Recover unstandardized raw CADD PHRED scores `{allele_hash: phred}` from `ntv3_deltas.pt` + `.json`."""
+    if deltas_pt_path is None or not deltas_pt_path.is_file():
+        return {}
+    sidecar_p = deltas_pt_path.with_suffix(".json")
+    phred_idx: int | None = None
+    present_idx: int | None = None
+    median = 0.0
+    scale = 1.0
+
+    if sidecar_p.is_file():
+        try:
+            meta = json.loads(sidecar_p.read_text(encoding="utf-8"))
+            fnames = [str(x) for x in (meta.get("feature_names") or [])]
+            for cand_name in ("cadd.phred", "cadd_indel.phred"):
+                if cand_name in fnames:
+                    phred_idx = fnames.index(cand_name)
+                    prefix = cand_name.split(".", 1)[0]
+                    pres_name = f"{prefix}.present"
+                    if pres_name in fnames:
+                        present_idx = fnames.index(pres_name)
+                    st = (meta.get("scaling") or {}).get(cand_name) or {}
+                    median = float(st.get("median", 0.0))
+                    scale = float(st.get("scale", 1.0))
+                    break
+        except Exception:
+            return {}
+
+    if phred_idx is None:
+        return {}
+
+    try:
+        import torch
+
+        table = torch.load(deltas_pt_path, map_location="cpu", weights_only=True)
+    except Exception:
+        return {}
+    if not isinstance(table, dict):
+        return {}
+
+    out: dict[int, float] = {}
+    for vh, vec in table.items():
+        if not isinstance(vec, torch.Tensor) or vec.numel() <= phred_idx:
+            continue
+        flat = vec.float().flatten()
+        if (
+            present_idx is not None
+            and present_idx < flat.numel()
+            and float(flat[present_idx].item()) < 0.5
+        ):
+            continue
+        raw_phred = float(flat[phred_idx].item()) * scale + median
+        if raw_phred >= 0.0:
+            out[int(vh)] = round(raw_phred, 2)
+    return out
+
+
+def discover_cadd_subset_tsvs(
+    explicit_cadd: Path | None = None,
+    deltas_pt_path: Path | None = None,
+) -> list[Path]:
+    """Return local CADD TSV files suitable for fast streaming lookup (`cached_lookup_SNVs.tsv.gz` or `--cadd`)."""
+    if explicit_cadd is not None and explicit_cadd.is_file():
+        return [explicit_cadd]
+
+    preferred_build = ""
+    if deltas_pt_path is not None and deltas_pt_path.with_suffix(".json").is_file():
+        try:
+            meta = json.loads(deltas_pt_path.with_suffix(".json").read_text(encoding="utf-8"))
+            preferred_build = str(meta.get("genome_build") or "").strip().upper()
+        except Exception:
+            preferred_build = ""
+
+    cache_root = _default_cadd_cache_root()
+    if not cache_root.is_dir():
+        return []
+
+    found: list[tuple[int, Path]] = []
+    for sub in sorted(cache_root.iterdir()):
+        if not sub.is_dir():
+            continue
+        subset_p = sub / "cached_lookup_SNVs.tsv.gz"
+        if subset_p.is_file():
+            prio = 0 if (preferred_build and preferred_build in sub.name.upper()) else 1
+            found.append((prio, subset_p))
+    found.sort(key=lambda item: (item[0], str(item[1])))
+    return [p for _, p in found]
+
+
+def format_cadd_phred(phred: float | None) -> str:
+    if phred is None:
+        return "—"
+    return f"{phred:.1f}"
+
+
+def matches_cadd_filter(phred: float | None, query_low: str) -> tuple[bool, bool]:
+    """Return `(is_cadd_threshold_query, matched)` for queries like `cadd>=20`, `phred>15`, `cadd<=10`."""
+    m = re.fullmatch(r"(?:cadd|phred)\s*(>=|<=|>|<|=)\s*(\d+(?:\.\d+)?)", query_low)
+    if not m:
+        return False, False
+    if phred is None:
+        return True, False
+    op, thr = m.group(1), float(m.group(2))
+    if op == ">=":
+        return True, phred >= thr
+    if op == ">":
+        return True, phred > thr
+    if op == "<=":
+        return True, phred <= thr
+    if op == "<":
+        return True, phred < thr
+    return True, abs(phred - thr) < 0.05
 
 
 def discover_companion_artifacts(
@@ -308,7 +454,9 @@ def load_grammar_bundle(
                         (ta, tb, t_new, m_pos)
                     )
             for vh_str, info in raw_g.get("base_tokens", {}).items():
-                bundle.hash_to_base_tok[int(vh_str)] = int(info["token_id"])
+                vh_int, tid_int = int(vh_str), int(info["token_id"])
+                bundle.hash_to_base_tok[vh_int] = tid_int
+                bundle.base_tok_to_hash[tid_int] = vh_int
         except Exception:
             pass
 
@@ -353,6 +501,7 @@ def load_tier3_pt(
                     linear_pos=int(lin_p),
                     dosage=float(dos),
                     base_token_id=int(tok_id),
+                    allele_hash=grammar.base_tok_to_hash.get(int(tok_id), 0),
                     ntv3_norm=grammar.base_ntv3_norms.get(int(tok_id), 0.0),
                 )
             )
@@ -642,6 +791,7 @@ def resolve_input_bundle(
     sample_name: str | None,
     region: str | None,
     max_vcf_sites: int,
+    cadd_arg: Path | None = None,
 ) -> SubjectGenomeBundle:
     p = Path(path_str).resolve()
     if not p.exists():
@@ -706,6 +856,9 @@ def resolve_input_bundle(
             filtered.append(w)
         bundle.windows = filtered
 
+    deltas_pt = discover_ntv3_deltas_path(p)
+    bundle.ntv3_deltas_path = deltas_pt
+    bundle.cadd_tsv_paths = discover_cadd_subset_tsvs(cadd_arg, deltas_pt)
     return bundle
 
 
@@ -733,7 +886,8 @@ def compile_window_view_introspect(
 
     for item in win.common_items:
         if item.base_token_id <= 0:
-            lbl = f" {item.allele_label}" if item.allele_label else ""
+            c_tag = f" CADD={item.cadd_phred:.1f}" if item.cadd_phred is not None else ""
+            lbl = (f" {item.allele_label}" if item.allele_label else "") + c_tag
             unindexed_common.append(
                 CompiledViewToken(
                     kind="UNINDEXED",
@@ -748,7 +902,8 @@ def compile_window_view_introspect(
             continue
 
         if eff_p_ntv3 > 0.0 and rng.random() < eff_p_ntv3:
-            lbl = f" {item.allele_label}" if item.allele_label else ""
+            c_tag = f" CADD={item.cadd_phred:.1f}" if item.cadd_phred is not None else ""
+            lbl = (f" {item.allele_label}" if item.allele_label else "") + c_tag
             oneoff_tokens.append(
                 CompiledViewToken(
                     kind="NTv3-DEMOTED",
@@ -761,7 +916,8 @@ def compile_window_view_introspect(
                 )
             )
         else:
-            lbl = f" ({item.allele_label})" if item.allele_label else ""
+            c_tag = f" CADD={item.cadd_phred:.1f}" if item.cadd_phred is not None else ""
+            lbl = (f" ({item.allele_label}{c_tag})" if item.allele_label else (f" ({c_tag.strip()})" if c_tag else ""))
             active_id[item.base_token_id] = (
                 item.pos,
                 item.dosage,
@@ -771,7 +927,8 @@ def compile_window_view_introspect(
             )
 
     for r_item in win.rare_items:
-        lbl = f" {r_item.allele_label}" if r_item.allele_label else ""
+        c_tag = f" CADD={r_item.cadd_phred:.1f}" if r_item.cadd_phred is not None else ""
+        lbl = (f" {r_item.allele_label}" if r_item.allele_label else "") + c_tag
         oneoff_tokens.append(
             CompiledViewToken(
                 kind="RARE-NTv3",
@@ -851,9 +1008,19 @@ class GenomicsExplorerState:
         self.variant_query = ""
         self.variant_cursor = 0
 
-        # Lazy per-chromosome allele label cache (`(chrom_id, pos) -> "REF>ALT"`) from `unique_variants.tsv.gz`
+        # Lazy per-chromosome allele label & CADD PHRED caches
         self._loaded_cat_chroms: set[int] = set()
         self._pos_allele_cache: dict[tuple[int, int], str] = {}
+        self._pos_hash_cache: dict[tuple[int, int], int] = {}
+        self._hash_cadd_cache: dict[int, float] = load_cadd_phred_from_deltas(
+            bundle.ntv3_deltas_path
+        )
+        self._pos_cadd_cache: dict[tuple[int, int], float] = {}
+        self.cadd_source_label: str = (
+            "ntv3_deltas.pt"
+            if self._hash_cadd_cache
+            else (bundle.cadd_tsv_paths[0].name if bundle.cadd_tsv_paths else "none")
+        )
 
         self._rebuild_chrom_indexes()
 
@@ -882,83 +1049,129 @@ class GenomicsExplorerState:
         return self.bundle.windows[self.win_idx]
 
     def enrich_current_window_alleles(self) -> None:
-        """Lazily scan `unique_variants.tsv.gz` once per visited chromosome to attach `REF>ALT`."""
+        """Lazily attach `REF>ALT (GENE:HGVSp)` and cached CADD PHRED scores once per chromosome."""
         win = self.current_window
-        cat = self.bundle.catalog_path
-        if (
-            win is None
-            or cat is None
-            or not cat.is_file()
-            or win.chrom_id in self._loaded_cat_chroms
-        ):
+        if win is None or win.chrom_id in self._loaded_cat_chroms:
             return
         self._loaded_cat_chroms.add(win.chrom_id)
-        target_chr_str = ID_TO_CHROM.get(win.chrom_id, f"chr{win.chrom_id}")
+        c_id = win.chrom_id
+        target_chr_str = ID_TO_CHROM.get(c_id, f"chr{c_id}")
         alt_chr_str = target_chr_str.replace("chr", "")
+        chr_aliases = {target_chr_str, alt_chr_str, target_chr_str.upper(), alt_chr_str.upper()}
+        if alt_chr_str in ("M", "MT"):
+            chr_aliases.update({"M", "MT", "chrM", "chrMT"})
 
-        # Collect only positions actually carried by this subject on `win.chrom_id`
         needed_positions: set[int] = set()
-        for w_i in self.chrom_win_indices.get(win.chrom_id, []):
+        for w_i in self.chrom_win_indices.get(c_id, []):
             w_rec = self.bundle.windows[w_i]
             for it in (*w_rec.common_items, *w_rec.rare_items):
-                if not it.allele_label:
-                    needed_positions.add(it.pos)
+                needed_positions.add(it.pos)
         if not needed_positions:
             return
 
-        try:
-            for lines in _open_lines(cat):
-                for line in lines:
-                    if line.startswith("allele_hash"):
-                        continue
-                    cols = line.rstrip("\n").split("\t")
-                    if len(cols) < 5 or cols[1] not in (target_chr_str, alt_chr_str):
-                        continue
-                    pos_v = int(cols[2])
-                    if pos_v in needed_positions:
-                        ref, alt = cols[3], cols[4]
-                        lbl = (
-                            f"{ref}>{alt}"
-                            if len(ref) + len(alt) <= 10
-                            else f"{ref[:4]}..>{alt[:4]}.."
-                        )
-                        gene_s = cols[6].strip() if len(cols) >= 7 else ""
-                        prot_s = cols[7].strip() if len(cols) >= 8 else ""
-                        if gene_s:
-                            tag = f"{gene_s}:{prot_s}" if prot_s else gene_s
-                            lbl = f"{lbl} ({tag[:18]})"
-                        self._pos_allele_cache[(win.chrom_id, pos_v)] = lbl
-        except Exception:
-            return
+        cat = self.bundle.catalog_path
+        if cat is not None and cat.is_file():
+            try:
+                for lines in _open_lines(cat):
+                    for line in lines:
+                        if line.startswith("allele_hash"):
+                            continue
+                        cols = line.rstrip("\n").split("\t")
+                        if len(cols) < 5 or cols[1] not in chr_aliases:
+                            continue
+                        pos_v = int(cols[2])
+                        if pos_v in needed_positions:
+                            vh_cat = int(cols[0])
+                            ref, alt = cols[3], cols[4]
+                            lbl = (
+                                f"{ref}>{alt}"
+                                if len(ref) + len(alt) <= 10
+                                else f"{ref[:4]}..>{alt[:4]}.."
+                            )
+                            gene_s = cols[6].strip() if len(cols) >= 7 else ""
+                            prot_s = cols[7].strip() if len(cols) >= 8 else ""
+                            if gene_s:
+                                tag = f"{gene_s}:{prot_s}" if prot_s else gene_s
+                                lbl = f"{lbl} ({tag[:18]})"
+                            self._pos_allele_cache[(c_id, pos_v)] = lbl
+                            self._pos_hash_cache.setdefault((c_id, pos_v), vh_cat)
+                            if vh_cat in self._hash_cadd_cache:
+                                self._pos_cadd_cache[(c_id, pos_v)] = self._hash_cadd_cache[vh_cat]
+            except Exception:
+                pass
 
-        for w_i in self.chrom_win_indices.get(win.chrom_id, []):
+        missing_cadd_pos = {
+            it.pos
+            for w_i in self.chrom_win_indices.get(c_id, [])
+            for it in (*self.bundle.windows[w_i].common_items, *self.bundle.windows[w_i].rare_items)
+            if it.cadd_phred is None
+            and (it.allele_hash not in self._hash_cadd_cache)
+            and ((c_id, it.pos) not in self._pos_cadd_cache)
+        }
+        if missing_cadd_pos and self.bundle.cadd_tsv_paths:
+            for cadd_tsv in self.bundle.cadd_tsv_paths:
+                if not cadd_tsv.is_file():
+                    continue
+                try:
+                    if (
+                        cadd_tsv.name == "whole_genome_SNVs.tsv.gz"
+                        and cadd_tsv.stat().st_size > 2 * (1024**3)
+                    ):
+                        continue
+                except OSError:
+                    continue
+                try:
+                    for lines in _open_lines(cadd_tsv):
+                        for line in lines:
+                            if not line or line.startswith("#"):
+                                continue
+                            cols = line.rstrip("\r\n").split("\t")
+                            if len(cols) < 6 or cols[0] not in chr_aliases:
+                                continue
+                            pos_v = int(cols[1])
+                            if pos_v not in missing_cadd_pos:
+                                continue
+                            ref_u, alt_u = cols[2].strip().upper(), cols[3].strip().upper()
+                            try:
+                                phred_f = round(float(cols[5]), 2)
+                            except ValueError:
+                                continue
+                            vh_c = _hash_variant(c_id, pos_v, ref_u, alt_u)
+                            self._hash_cadd_cache[vh_c] = phred_f
+                            if (
+                                self._pos_hash_cache.get((c_id, pos_v)) == vh_c
+                                or (c_id, pos_v) not in self._pos_hash_cache
+                            ):
+                                self._pos_cadd_cache.setdefault((c_id, pos_v), phred_f)
+                except Exception:
+                    continue
+
+        def _resolve_item(it: BaseVariantItem) -> BaseVariantItem:
+            vh_eff = it.allele_hash or self._pos_hash_cache.get((c_id, it.pos), 0)
+            cadd_val = (
+                it.cadd_phred
+                if it.cadd_phred is not None
+                else (
+                    self._hash_cadd_cache.get(vh_eff)
+                    if vh_eff in self._hash_cadd_cache
+                    else self._pos_cadd_cache.get((c_id, it.pos))
+                )
+            )
+            return BaseVariantItem(
+                pos=it.pos,
+                linear_pos=it.linear_pos,
+                dosage=it.dosage,
+                base_token_id=it.base_token_id,
+                allele_hash=vh_eff,
+                allele_label=it.allele_label or self._pos_allele_cache.get((c_id, it.pos), ""),
+                ntv3_norm=it.ntv3_norm,
+                cadd_phred=cadd_val,
+            )
+
+        for w_i in self.chrom_win_indices.get(c_id, []):
             w_rec = self.bundle.windows[w_i]
-            w_rec.common_items = [
-                BaseVariantItem(
-                    pos=it.pos,
-                    linear_pos=it.linear_pos,
-                    dosage=it.dosage,
-                    base_token_id=it.base_token_id,
-                    allele_hash=it.allele_hash,
-                    allele_label=it.allele_label
-                    or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
-                    ntv3_norm=it.ntv3_norm,
-                )
-                for it in w_rec.common_items
-            ]
-            w_rec.rare_items = [
-                BaseVariantItem(
-                    pos=it.pos,
-                    linear_pos=it.linear_pos,
-                    dosage=it.dosage,
-                    base_token_id=it.base_token_id,
-                    allele_hash=it.allele_hash,
-                    allele_label=it.allele_label
-                    or self._pos_allele_cache.get((win.chrom_id, it.pos), ""),
-                    ntv3_norm=it.ntv3_norm,
-                )
-                for it in w_rec.rare_items
-            ]
+            w_rec.common_items = [_resolve_item(it) for it in w_rec.common_items]
+            w_rec.rare_items = [_resolve_item(it) for it in w_rec.rare_items]
 
     def step_window(self, delta: int) -> None:
         if self.bundle.windows:
@@ -1203,7 +1416,7 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
             hdr2 = (
                 f" 50kb Windows={len(b.windows):,} | Grammar={g.source_path} "
                 f"(vocab={g.vocab_size:,}, rules={sum(len(v) for v in g.rules_by_window.values()):,}, NTv3={ntv3_state}) | "
-                f"Roll #{state.roll_seed} | Student(p_split={state.student_p_split:.2f}, p_ntv3={state.student_p_ntv3:.2f})"
+                f"CADD={state.cadd_source_label} | Roll #{state.roll_seed} | Student(p_split={state.student_p_split:.2f}, p_ntv3={state.student_p_ntv3:.2f})"
             )
             _safe_addstr(stdscr, 0, 0, hdr1.ljust(w_usable), w_usable, c_hdr)
             _safe_addstr(stdscr, 1, 0, hdr2.ljust(w_usable), w_usable, c_yel)
@@ -1362,11 +1575,18 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                         if v_it.base_token_id > 0
                         else "ID-free   "
                     )
+                    cadd_str = (
+                        f" CADD={v_it.cadd_phred:.1f}" if v_it.cadd_phred is not None else ""
+                    )
                     norm_str = (
                         f" |Δf|={v_it.ntv3_norm:.2f}" if v_it.ntv3_norm > 0 else ""
                     )
-                    entry = f"{c_name}:{v_it.pos:>11,}{al_str}  {zyg}  [{tier_kind:<6} {tok_str}]{norm_str}"
-                    v_attr = c_mag if tier_kind == "RARE" else curses.A_NORMAL
+                    entry = f"{c_name}:{v_it.pos:>11,}{al_str}  {zyg}  [{tier_kind:<6} {tok_str}]{cadd_str}{norm_str}"
+                    v_attr = (
+                        (c_yel | curses.A_BOLD)
+                        if (v_it.cadd_phred is not None and v_it.cadd_phred >= 20.0)
+                        else (c_mag if tier_kind == "RARE" else curses.A_NORMAL)
+                    )
                     _safe_addstr(stdscr, r_y, r_x, entry, half_col, v_attr)
 
             # 3. Controls & Status Footer
@@ -1381,7 +1601,7 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                     + ") — Press [Enter] to jump Set-BPE view to variant, [v] to return"
                 )
                 _safe_addstr(stdscr, 7, 1, vt_hdr, w_usable, c_hdr)
-                col_h = f" {'Locus':<18} {'Allele / Gene Annotation':<28} {'Zygosity':<10} {'Tier':<8} {'Token'}"
+                col_h = f" {'Locus':<18} {'Allele / Gene Annotation':<28} {'CADD':>7}  {'Zygosity':<9} {'Tier':<7} {'Token'}"
                 _safe_addstr(stdscr, 8, 1, col_h, w_usable, c_yel)
                 v_rows = max(1, max_y - 11)
                 v_start = max(0, min(state.variant_cursor - v_rows // 2, max(0, len(flat_vars) - v_rows)))
@@ -1390,8 +1610,17 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
                     _, vc_name, vit, vkind = flat_vars[vi]
                     vzyg = '1/1 Hom' if vit.dosage >= 1.5 else '0/1 Het'
                     vtok = f'tok#{vit.base_token_id}' if vit.base_token_id > 0 else 'ID-free'
-                    vline = f" {vc_name + ':' + format(vit.pos, ','):<18} {(vit.allele_label or '—')[:28]:<28} {vzyg:<10} {vkind:<8} {vtok}"
-                    vattr = c_sel if vi == state.variant_cursor else (c_mag if vkind == 'RARE' else curses.A_NORMAL)
+                    vcadd = format_cadd_phred(vit.cadd_phred)
+                    vline = f" {vc_name + ':' + format(vit.pos, ','):<18} {(vit.allele_label or '—')[:28]:<28} {vcadd:>7}  {vzyg:<9} {vkind:<7} {vtok}"
+                    vattr = (
+                        c_sel
+                        if vi == state.variant_cursor
+                        else (
+                            (c_yel | curses.A_BOLD)
+                            if (vit.cadd_phred is not None and vit.cadd_phred >= 20.0)
+                            else (c_mag if vkind == 'RARE' else curses.A_NORMAL)
+                        )
+                    )
                     _safe_addstr(stdscr, 9 + off_v, 1, vline.ljust(w_usable - 1), w_usable - 1, vattr)
             help_bar = (
                 " [↑/↓] Select  [Enter] Open Window  [/] Filter Gene/Allele/Pos  [c] Clear  [v] Window View  [q] Quit"
@@ -1493,9 +1722,10 @@ def run_genomics_tui(state: GenomicsExplorerState) -> None:
 
 
 def enrich_all_chromosomes(state: GenomicsExplorerState) -> None:
-    """Load `REF>ALT` + optional `GENE:HGVSp` annotations across every present chromosome."""
+    """Load `REF>ALT`, `GENE:HGVSp`, and cached CADD scores across every present chromosome."""
     cat = state.bundle.catalog_path
-    if cat is None or not cat.is_file():
+    has_cat = cat is not None and cat.is_file()
+    if not has_cat and not state._hash_cadd_cache and not state.bundle.cadd_tsv_paths:
         return
     unloaded = [c for c in state.present_chroms if c not in state._loaded_cat_chroms]
     if not unloaded:
@@ -1522,36 +1752,44 @@ def collect_flat_variants(
         )
         for it, kind in merged:
             if q:
-                hay = (
-                    f"{c_name}:{it.pos} {c_name}:{it.pos:,} {it.allele_label} "
-                    f"tok#{it.base_token_id} {kind}"
-                ).lower()
-                if q not in hay:
-                    continue
+                is_cadd_q, cadd_ok = matches_cadd_filter(it.cadd_phred, q)
+                if is_cadd_q:
+                    if not cadd_ok:
+                        continue
+                else:
+                    cadd_tok = f"cadd={it.cadd_phred:.1f}" if it.cadd_phred is not None else ""
+                    hay = (
+                        f"{c_name}:{it.pos} {c_name}:{it.pos:,} {it.allele_label} "
+                        f"{cadd_tok} tok#{it.base_token_id} {kind}"
+                    ).lower()
+                    if q not in hay:
+                        continue
             rows.append((w_idx, c_name, it, kind))
     return rows
 
 
 def print_variant_search_results(state: GenomicsExplorerState, query: str) -> None:
-    """Print all matching variants across the subject's genome to stdout."""
+    """Print all matching variants across the subject's genome to stdout (including CADD PHRED)."""
     matches = collect_flat_variants(state, query="" if query.strip() in ("*", "all") else query)
-    print("=" * 92)
+    print("=" * 102)
     print(
         f"Subject : {state.bundle.title}  |  Variant Query: {query!r}  |  "
-        f"Matches: {len(matches):,} / {state.total_common + state.total_rare:,}"
+        f"Matches: {len(matches):,} / {state.total_common + state.total_rare:,}  |  "
+        f"CADD: {state.cadd_source_label}"
     )
-    print("-" * 92)
-    print(f"{'Locus':<20} {'Allele / Gene':<28} {'Zygosity':<10} {'Tier':<8} {'Token'}")
-    print("-" * 92)
+    print("-" * 102)
+    print(f"{'Locus':<20} {'Allele / Gene':<28} {'CADD':>7}  {'Zygosity':<10} {'Tier':<8} {'Token'}")
+    print("-" * 102)
     for _, c_name, it, kind in matches[:200]:
         locus = f"{c_name}:{it.pos:,}"
         zyg = "1/1 Hom" if it.dosage >= 1.5 else "0/1 Het"
         tok = f"tok#{it.base_token_id}" if it.base_token_id > 0 else "ID-free"
         lbl = it.allele_label or "—"
-        print(f"{locus:<20} {lbl:<28} {zyg:<10} {kind:<8} {tok}")
+        cadd_s = format_cadd_phred(it.cadd_phred)
+        print(f"{locus:<20} {lbl:<28} {cadd_s:>7}  {zyg:<10} {kind:<8} {tok}")
     if len(matches) > 200:
         print(f"  ... ({len(matches) - 200:,} more matching variants; refine --variant or use --region)")
-    print("=" * 92)
+    print("=" * 102)
 
 
 def print_stdout_summary(state: GenomicsExplorerState) -> None:
@@ -1625,7 +1863,7 @@ def build_parser(prog: str = "mulbio-view gen") -> argparse.ArgumentParser:
         "--variant",
         type=str,
         default=None,
-        help="Search/list specific variants by gene (e.g. EGFR, TP53), allele (T>C), position, or 'all'.",
+        help="Search/list variants by gene (e.g. TP53), CADD threshold (e.g. 'cadd>=20'), allele (T>C), pos, or 'all'.",
     )
     parser.add_argument(
         "--region",
@@ -1644,6 +1882,12 @@ def build_parser(prog: str = "mulbio-view gen") -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Optional path to unique_variants.tsv.gz.",
+    )
+    parser.add_argument(
+        "--cadd",
+        type=Path,
+        default=None,
+        help="Optional path to cached CADD TSV (auto-discovers ntv3_deltas.pt and ~/.cache/mulbio/cadd/).",
     )
     parser.add_argument("--student-p-split", type=float, default=0.25)
     parser.add_argument("--student-p-ntv3", type=float, default=0.15)
@@ -1665,6 +1909,7 @@ def main(argv: Sequence[str] | None = None, prog: str = "mulbio-view gen") -> in
         sample_name=args.sample,
         region=args.region,
         max_vcf_sites=args.max_vcf_sites,
+        cadd_arg=args.cadd,
     )
     state = GenomicsExplorerState(
         bundle=bundle,
