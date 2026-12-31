@@ -1880,7 +1880,7 @@ def _ensure_variant_annotations(
     *,
     dataset: str,
     tier2_root: Path,
-    annotate_cadd: Path | None,
+    annotate_cadd: Path | str | None,
     annotate_spec: Path | None,
     genome_build: str | None,
     overwrite: bool,
@@ -1932,7 +1932,7 @@ def _ensure_variant_annotations(
     from mulbio.data.variant_annotation import (
         annotate_catalog,
         build_variant_feature_lookup,
-        cadd_source,
+        ensure_cadd_table,
         check_hit_rates,
         load_source_specs,
         load_variant_catalog,
@@ -1942,7 +1942,13 @@ def _ensure_variant_annotations(
 
     sources = []
     if annotate_cadd is not None:
-        sources.append(cadd_source(annotate_cadd))
+        sources.append(
+            ensure_cadd_table(
+                annotate_cadd,
+                genome_build=genome_build,
+                catalog_path=catalog,
+            )
+        )
     if annotate_spec is not None:
         sources.extend(load_source_specs(annotate_spec))
 
@@ -2127,7 +2133,7 @@ def run_cohort_tensorize(
     rebuild_grammar: bool = False,
     min_free_gb: float = MIN_LOCAL_FREE_GB_DEFAULT,
     skip_manifest: bool = False,
-    annotate_cadd: Path | None = None,
+    annotate_cadd: Path | str | None = None,
     annotate_spec: Path | None = None,
     genome_build: str | None = None,
     overwrite: bool = False,
@@ -2299,10 +2305,11 @@ def build_tensorize_parser(
     p.add_argument("--log-every-subjects", type=int, default=100)
     p.add_argument(
         "--annotate-cadd",
-        type=Path,
+        type=str,
         default=None,
         help=(
-            "Path to CADD whole_genome_SNVs.tsv.gz. Builds ntv3_deltas.pt before "
+            "Path to CADD whole_genome_SNVs.tsv.gz, 'auto' (download & cache CADD v1.7), "
+            "or 'auto:subset' (fetch & cache only catalog SNVs). Builds ntv3_deltas.pt before "
             "tensorizing `gen`, so rare variants carry a functional vector rather "
             "than sharing one constant embedding."
         ),

@@ -50,6 +50,8 @@ from mulbio.data.variant_annotation import (
     annotate_catalog,
     build_variant_feature_lookup,
     cadd_source,
+    ensure_cadd_table,
+    is_cadd_auto_spec,
     check_hit_rates,
     load_source_specs,
     load_variant_catalog,
@@ -77,7 +79,21 @@ def build_parser() -> argparse.ArgumentParser:
             "a mismatch produces plausible, wrong scores rather than an error."
         ),
     )
-    p.add_argument("--cadd", type=Path, help="Path to CADD whole_genome_SNVs.tsv.gz.")
+    p.add_argument(
+        "--cadd",
+        type=str,
+        help=(
+            "Path to CADD whole_genome_SNVs.tsv.gz, 'auto' (download & cache full "
+            "CADD v1.7 SNV table), 'auto:indel', or 'auto:subset' (query & cache "
+            "only this cohort's catalog SNVs via tabix/API)."
+        ),
+    )
+    p.add_argument(
+        "--cadd-cache-dir",
+        type=Path,
+        default=None,
+        help="Override local CADD cache directory (default: ~/.cache/mulbio/cadd).",
+    )
     p.add_argument("--spec", type=Path, help="JSON file describing further sources.")
     p.add_argument(
         "--catalog",
@@ -126,19 +142,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    sources: list[AnnotationSource] = []
-    if args.cadd:
-        sources.append(cadd_source(args.cadd))
-    if args.spec:
-        sources.extend(load_source_specs(args.spec))
-    if not sources:
-        print("[ERROR] no sources given; pass --cadd and/or --spec.", file=sys.stderr)
+    if not args.cadd and not args.spec:
+        print("[ERROR] no sources given; pass --cadd (or --cadd auto) and/or --spec.", file=sys.stderr)
         return 2
-
-    for s in sources:
-        if not s.path.is_file():
-            print(f"[ERROR] source {s.name!r}: no such file {s.path}", file=sys.stderr)
-            return 2
 
     tier2 = get_tier_dir(args.dataset, "2_preprocessed")
     catalog_path = args.catalog or (tier2 / "unique_variants.tsv.gz")
@@ -149,6 +155,29 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if args.dry_run and args.cadd and is_cadd_auto_spec(args.cadd):
+        out_p = args.out or (tier2 / "ntv3_deltas.pt")
+        print(f"[DRY-RUN:{args.dataset}] would fetch/cache CADD ({args.cadd}, {args.build}) and write -> {out_p}")
+        return 0
+
+    sources: list[AnnotationSource] = []
+    if args.cadd:
+        sources.append(
+            ensure_cadd_table(
+                args.cadd,
+                genome_build=args.build,
+                catalog_path=catalog_path,
+                cache_dir=args.cadd_cache_dir,
+            )
+        )
+    if args.spec:
+        sources.extend(load_source_specs(args.spec))
+
+    for s in sources:
+        if not s.path.is_file():
+            print(f"[ERROR] source {s.name!r}: no such file {s.path}", file=sys.stderr)
+            return 2
     out_path = args.out or (tier2 / "ntv3_deltas.pt")
 
     print(f"[CATALOG:{args.dataset}] reading {catalog_path}")

@@ -239,7 +239,11 @@ def load_variant_catalog(path: Path, *, verify_hashes: bool = True) -> VariantCa
         for line_no, row in enumerate(reader, start=2):
             try:
                 vh = int(row["allele_hash"])
-                chrom = int(row["chrom"])
+                raw_c = str(row["chrom"]).strip()
+                chrom_norm = int(raw_c) if raw_c.isdigit() else normalize_chrom(raw_c)
+                if chrom_norm is None:
+                    raise ValueError(f"unrecognised chromosome {raw_c!r}")
+                chrom = chrom_norm
                 pos = int(row["pos"])
             except (TypeError, ValueError) as exc:
                 raise ValueError(
@@ -623,3 +627,373 @@ def write_sidecar(
         + "\n",
         encoding="utf-8",
     )
+
+
+# --- automatic CADD download & local lookup cache ---------------------------
+
+CADD_DEFAULT_VERSION = "v1.7"
+CADD_DOWNLOAD_BASE = "https://krishna.gs.washington.edu/download/CADD"
+CADD_REST_API_BASE = "https://cadd.gs.washington.edu/api/v1.0"
+
+#: Upstream CADD v1.7 file registry `(filename, expected_md5_or_None, approx_gb)`.
+CADD_UPSTREAM_FILES: dict[tuple[str, str], tuple[str, str | None, float]] = {
+    ("GRCh38", "snv"): ("whole_genome_SNVs.tsv.gz", "88577a55f1cd519d44e0f415ba248eb9", 81.5),
+    ("GRCh38", "indel"): ("gnomad.genomes.r4.0.indel.tsv.gz", "4b9c685c96d396af4d001c2f7dd9d8f9", 1.2),
+    ("GRCh37", "snv"): ("whole_genome_SNVs.tsv.gz", None, 79.4),
+    ("GRCh37", "indel"): ("gnomad.genomes.r4.0.indel.tsv.gz", None, 1.1),
+}
+
+CADD_AUTO_SPECS = frozenset({"auto", "auto:snv", "auto:indel", "auto:subset", "auto:api"})
+
+
+def is_cadd_auto_spec(spec: str | Path | None) -> bool:
+    if spec is None:
+        return False
+    return str(spec).strip().lower() in CADD_AUTO_SPECS
+
+
+def default_cadd_cache_dir() -> Path:
+    import os
+
+    override = os.environ.get("MULBIO_CADD_CACHE_DIR") or os.environ.get("MULBIO_CACHE_DIR")
+    if override:
+        base = Path(override).expanduser().resolve()
+        return base if base.name == "cadd" else (base / "cadd")
+    return Path.home() / ".cache" / "mulbio" / "cadd"
+
+
+def _normalize_cadd_build(genome_build: str) -> str:
+    b = genome_build.strip().upper()
+    if b in ("GRCH38", "HG38"):
+        return "GRCh38"
+    if b in ("GRCH37", "HG19"):
+        return "GRCh37"
+    raise ValueError(
+        f"Unsupported genome build {genome_build!r} for automatic CADD lookup; "
+        "expected 'GRCh38' or 'GRCh37'."
+    )
+
+
+def _md5_file_stream(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(8 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _download_resumable_cadd_file(
+    url: str,
+    dest: Path,
+    *,
+    expected_md5: str | None = None,
+    required_gb: float = 0.0,
+    min_free_gb: float = 25.0,
+) -> Path:
+    """Download `url` to `dest` with byte-level resume (`.part`) and optional MD5 check."""
+    import shutil
+    import subprocess
+    import urllib.request
+
+    if dest.is_file() and dest.stat().st_size > 1024:
+        if not expected_md5 or _md5_file_stream(dest) == expected_md5.lower():
+            return dest
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    free_gb = shutil.disk_usage(dest.parent).free / (1024**3)
+    if required_gb > 0 and (free_gb - required_gb) < min_free_gb:
+        raise RuntimeError(
+            f"[DISK GUARDRAIL] Downloading CADD table {dest.name} (~{required_gb:.1f} GB) into "
+            f"{dest.parent} ({free_gb:.1f} GB free) would drop below the {min_free_gb:.1f} GB floor. "
+            "Use `--cadd auto:subset` (or `--annotate-cadd auto:subset`) to fetch & cache only "
+            "your cohort's catalog variants instead of the 81.5 GB whole-genome file."
+        )
+
+    part = dest.parent / f".part_{dest.name}"
+    wget_bin = shutil.which("wget")
+    if wget_bin is not None:
+        cmd = [
+            wget_bin,
+            "-c",
+            "--retry-connrefused",
+            "--waitretry=5",
+            "--tries=10",
+            "-O",
+            str(part),
+            url,
+        ]
+        subprocess.run(cmd, check=True)
+    else:
+        existing = part.stat().st_size if part.is_file() else 0
+        headers = {"User-Agent": "mulbio-cadd-cache/0.1"}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            code = getattr(resp, "status", 200)
+            mode = "ab" if (existing > 0 and code == 206) else "wb"
+            with open(part, mode) as out_fh:
+                shutil.copyfileobj(resp, out_fh, length=8 * 1024 * 1024)
+
+    if expected_md5:
+        got = _md5_file_stream(part)
+        if got != expected_md5.lower():
+            part.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"MD5 mismatch on {dest.name}: expected {expected_md5.lower()}, got {got}"
+            )
+    part.replace(dest)
+    return dest
+
+
+def _read_cached_subset_tsv(cache_tsv: Path) -> dict[tuple[str, int, str, str], tuple[str, str]]:
+    """Load `(chrom, pos, ref, alt) -> (raw_score, phred)` from local subset cache TSV."""
+    entries: dict[tuple[str, int, str, str], tuple[str, str]] = {}
+    if not cache_tsv.is_file():
+        return entries
+    with gzip.open(cache_tsv, "rt", encoding="utf-8", newline="") as fh:
+        for line in fh:
+            if not line or line.startswith("#"):
+                continue
+            cols = line.rstrip("\r\n").split("\t")
+            if len(cols) >= 6:
+                entries[(cols[0], int(cols[1]), cols[2].upper(), cols[3].upper())] = (
+                    cols[4],
+                    cols[5],
+                )
+    return entries
+
+
+def _write_cached_subset_tsv(
+    cache_tsv: Path,
+    build: str,
+    version: str,
+    entries: Mapping[tuple[str, int, str, str], tuple[str, str]],
+) -> Path:
+    cache_tsv.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_tsv.parent / f".tmp_{cache_tsv.name}"
+    ordered = sorted(
+        entries.items(),
+        key=lambda kv: (normalize_chrom(kv[0][0]) or 999, kv[0][1], kv[0][2], kv[0][3]),
+    )
+    with gzip.open(tmp, "wt", encoding="utf-8", newline="") as fh:
+        fh.write(f"## CADD {build}-{version} MulBio local subset lookup cache\n")
+        fh.write("#Chrom\tPos\tRef\tAlt\tRawScore\tPHRED\n")
+        for (c_s, pos_i, ref_s, alt_s), (raw_s, phred_s) in ordered:
+            fh.write(f"{c_s}\t{pos_i}\t{ref_s}\t{alt_s}\t{raw_s}\t{phred_s}\n")
+    tmp.replace(cache_tsv)
+    return cache_tsv
+
+
+def _populate_cadd_subset_cache(
+    *,
+    catalog_path: Path,
+    cache_tsv: Path,
+    build: str,
+    version: str,
+    remote_snv_url: str,
+    api_base: str = CADD_REST_API_BASE,
+    api_max_variants: int = 5000,
+    api_pause_sec: float = 0.12,
+) -> Path:
+    """Fetch & cache CADD scores strictly for uncached SNVs in `catalog_path`."""
+    import shutil
+    import subprocess
+    import time
+    import urllib.error
+    import urllib.request
+
+    cat = load_variant_catalog(catalog_path, verify_hashes=False)
+    existing = _read_cached_subset_tsv(cache_tsv)
+
+    id_to_bare = {
+        **{i: str(i) for i in range(1, 23)},
+        23: "X",
+        24: "Y",
+        25: "MT",
+    }
+    needed: list[tuple[str, int, str, str]] = []
+    for i in range(len(cat)):
+        ref_s, alt_s = cat.ref[i], cat.alt[i]
+        if len(ref_s) != 1 or len(alt_s) != 1:
+            continue
+        c_str = id_to_bare.get(int(cat.chrom_id[i]))
+        if not c_str:
+            continue
+        key = (c_str, int(cat.pos[i]), ref_s, alt_s)
+        if key not in existing:
+            needed.append(key)
+
+    needed = sorted(set(needed), key=lambda k: (normalize_chrom(k[0]) or 999, k[1], k[2], k[3]))
+    if not needed:
+        if not cache_tsv.is_file():
+            _write_cached_subset_tsv(cache_tsv, build, version, existing)
+        print(f"[CADD-CACHE] All {len(existing):,} catalog SNV(s) already cached in {cache_tsv}")
+        return cache_tsv
+
+    tabix_bin = shutil.which("tabix")
+    fetched_new = 0
+
+    if tabix_bin is not None and remote_snv_url.startswith(("http://", "https://", "file://")):
+        # Stream remote tabix range queries in batches of 250 regions without pulling 81.5 GB
+        regions = sorted({f"{c}:{p}-{p}" for c, p, _, _ in needed})
+        needed_set = set(needed)
+        print(
+            f"[CADD-CACHE] Querying {len(needed):,} uncached SNV(s) across {len(regions):,} loci "
+            f"via tabix -> {remote_snv_url}"
+        )
+        batch_sz = 250
+        for b0 in range(0, len(regions), batch_sz):
+            chunk_regs = regions[b0 : b0 + batch_sz]
+            proc = subprocess.run(
+                [tabix_bin, remote_snv_url, *chunk_regs],
+                cwd=str(cache_tsv.parent),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                for ln in proc.stdout.splitlines():
+                    cols = ln.split("\t")
+                    if len(cols) >= 6:
+                        k = (cols[0].removeprefix("chr"), int(cols[1]), cols[2].upper(), cols[3].upper())
+                        if k in needed_set and k not in existing:
+                            existing[k] = (cols[4], cols[5])
+                            fetched_new += 1
+        needed = [k for k in needed if k not in existing]
+
+    if needed:
+        if len(needed) > api_max_variants:
+            raise RuntimeError(
+                f"Cohort has {len(needed):,} uncached SNVs (above the {api_max_variants:,}-variant "
+                "polite CADD REST API cap) and `tabix` is not installed on PATH. Either install "
+                "`tabix` (`apt-get install tabix` / `brew install htslib`) for fast indexed range "
+                "streaming, or pass `--cadd auto` to download the offline whole-genome CADD file."
+            )
+        ver_tag = f"{build}-{version}"
+        print(
+            f"[CADD-CACHE] Querying {len(needed):,} uncached SNV(s) via CADD REST API ({ver_tag})..."
+        )
+        for idx, (c_str, pos_i, ref_s, alt_s) in enumerate(needed, start=1):
+            url = f"{api_base.rstrip('/')}/{ver_tag}/{c_str}:{pos_i}_{ref_s}_{alt_s}"
+            req = urllib.request.Request(
+                url, headers={"Accept": "application/json", "User-Agent": "mulbio-cadd-cache/0.1"}
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(payload, list):
+                    for item in payload:
+                        if not isinstance(item, dict):
+                            continue
+                        r_ref = str(item.get("Ref") or item.get("ref") or "").upper()
+                        r_alt = str(item.get("Alt") or item.get("alt") or "").upper()
+                        raw_v = item.get("RawScore", item.get("raw"))
+                        phr_v = item.get("PHRED", item.get("phred"))
+                        if r_ref == ref_s and r_alt == alt_s and raw_v is not None and phr_v is not None:
+                            existing[(c_str, pos_i, ref_s, alt_s)] = (str(raw_v), str(phr_v))
+                            fetched_new += 1
+                            break
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                pass
+            if idx < len(needed) and api_pause_sec > 0:
+                time.sleep(api_pause_sec)
+
+    _write_cached_subset_tsv(cache_tsv, build, version, existing)
+    print(
+        f"[CADD-CACHE] Cached +{fetched_new:,} new SNV score(s) ({len(existing):,} total) -> {cache_tsv}"
+    )
+    return cache_tsv
+
+
+def ensure_cadd_table(
+    spec: str | Path,
+    *,
+    genome_build: str,
+    catalog_path: Path | None = None,
+    cache_dir: Path | None = None,
+    version: str = CADD_DEFAULT_VERSION,
+    base_url: str = CADD_DOWNLOAD_BASE,
+    api_base: str = CADD_REST_API_BASE,
+    min_free_gb: float = 25.0,
+) -> AnnotationSource:
+    """Resolve a local CADD path or download/cache an `"auto"` CADD v1.7 lookup table.
+
+    Accepted `spec` values:
+      - Local file path (`/path/to/whole_genome_SNVs.tsv.gz`): used directly.
+      - `"auto"` or `"auto:snv"`: downloads & caches CADD whole-genome SNVs (+ `.tbi`)
+        into `~/.cache/mulbio/cadd/<build>-<version>/whole_genome_SNVs.tsv.gz`.
+      - `"auto:indel"`: downloads & caches precomputed gnomAD v4 indel scores (~1.2 GB)
+        with `snv_only=False`.
+      - `"auto:subset"` or `"auto:api"`: builds/updates a compact cohort-scoped TSV
+        (`cached_lookup_SNVs.tsv.gz`) strictly for the SNVs in `catalog_path` via
+        remote `tabix` or the CADD REST API, avoiding an 81.5 GB download.
+    """
+    raw_spec = str(spec).strip()
+    low_spec = raw_spec.lower()
+    if low_spec not in CADD_AUTO_SPECS:
+        local_p = Path(raw_spec).expanduser()
+        return cadd_source(local_p)
+
+    norm_build = _normalize_cadd_build(genome_build)
+    root = (Path(cache_dir).expanduser().resolve() if cache_dir else default_cadd_cache_dir()) / f"{norm_build}-{version}"
+    root.mkdir(parents=True, exist_ok=True)
+
+    if low_spec in ("auto:subset", "auto:api"):
+        if catalog_path is None or not Path(catalog_path).is_file():
+            raise ValueError(
+                f"CADD mode {raw_spec!r} requires an existing `unique_variants.tsv.gz` catalog_path."
+            )
+        snv_fname, _, _ = CADD_UPSTREAM_FILES[(norm_build, "snv")]
+        remote_snv = f"{base_url.rstrip('/')}/{version}/{norm_build}/{snv_fname}"
+        subset_tsv = root / "cached_lookup_SNVs.tsv.gz"
+        _populate_cadd_subset_cache(
+            catalog_path=Path(catalog_path),
+            cache_tsv=subset_tsv,
+            build=norm_build,
+            version=version,
+            remote_snv_url=remote_snv,
+            api_base=api_base,
+        )
+        return cadd_source(subset_tsv)
+
+    part = "indel" if low_spec == "auto:indel" else "snv"
+    fname, exp_md5, approx_gb = CADD_UPSTREAM_FILES[(norm_build, part)]
+    if version != CADD_DEFAULT_VERSION:
+        exp_md5 = None
+
+    file_url = f"{base_url.rstrip('/')}/{version}/{norm_build}/{fname}"
+    dest_tsv = root / fname
+    print(f"[CADD-CACHE] Ensuring CADD {norm_build}-{version} ({part}) -> {dest_tsv}")
+    _download_resumable_cadd_file(
+        file_url,
+        dest_tsv,
+        expected_md5=exp_md5,
+        required_gb=approx_gb,
+        min_free_gb=min_free_gb,
+    )
+    # Also fetch the small (~2.6 MB) tabix `.tbi` index best-effort for fast locus queries
+    tbi_dest = Path(f"{dest_tsv}.tbi")
+    if not tbi_dest.is_file():
+        try:
+            _download_resumable_cadd_file(
+                f"{file_url}.tbi", tbi_dest, expected_md5=None, required_gb=0.01, min_free_gb=0.1
+            )
+        except Exception:
+            pass
+
+    src = cadd_source(dest_tsv)
+    if part == "indel":
+        return AnnotationSource(
+            name="cadd_indel",
+            path=dest_tsv,
+            chrom_column=src.chrom_column,
+            pos_column=src.pos_column,
+            ref_column=src.ref_column,
+            alt_column=src.alt_column,
+            numeric=src.numeric,
+            snv_only=False,
+        )
+    return src

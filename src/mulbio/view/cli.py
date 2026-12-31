@@ -1,7 +1,8 @@
-"""Unified `mulbio-view` CLI dispatcher for medical imaging, genomics, and tabular EHR."""
+"""Unified `mulbio-view` CLI dispatcher for imaging (`im`), genomics (`gen`), tabular (`tab`), and notes (`txt`)."""
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,13 +11,14 @@ from typing import Literal
 import numpy as np
 import torch
 
-from mulbio.view import genomics, medical, tabular
+from mulbio.view import genomics, medical, tabular, text
 
-ViewMode = Literal["medical", "genomics", "tabular"]
+ViewMode = Literal["medical", "genomics", "tabular", "text"]
 
 MEDICAL_SUBCOMMANDS = frozenset({"im", "image", "imaging", "medical"})
 GENOMICS_SUBCOMMANDS = frozenset({"gen", "genome", "genomics", "vcf"})
 TABULAR_SUBCOMMANDS = frozenset({"tab", "tabular", "ehr", "ehr_tab"})
+TEXT_SUBCOMMANDS = frozenset({"txt", "text", "note", "notes", "ehr_txt"})
 
 GENOMICS_ONLY_FLAGS = frozenset(
     {
@@ -32,6 +34,7 @@ GENOMICS_ONLY_FLAGS = frozenset(
 )
 MEDICAL_ONLY_FLAGS = frozenset({"--rg", "--rand", "--title", "--gui"})
 TABULAR_ONLY_FLAGS = frozenset({"--filter"})
+TEXT_ONLY_FLAGS = frozenset({"--search"})
 
 FLAGS_TAKING_VALUE = frozenset(
     {
@@ -45,6 +48,7 @@ FLAGS_TAKING_VALUE = frozenset(
         "--student-p-ntv3",
         "--max-vcf-sites",
         "--filter",
+        "--search",
     }
 )
 
@@ -67,7 +71,7 @@ TABULAR_EXTS = (".csv", ".tsv")
 
 
 class AmbiguousViewTargetError(RuntimeError):
-    """Raised when a subject directory holds multiple viewable modalities (`im/`, `gen/`, `ehr_tab/`)."""
+    """Raised when a subject directory holds multiple viewable modalities (`im/`, `gen/`, `ehr_tab/`, `ehr_txt/`)."""
 
 
 def _extract_positionals(argv: Sequence[str]) -> list[str]:
@@ -121,12 +125,29 @@ def _directory_has_tabular(directory: Path) -> bool:
     return (directory / "visits.npz").is_file() or (directory / "visits.pt").is_file()
 
 
+def _directory_has_text(directory: Path) -> bool:
+    if directory.name == "ehr_txt":
+        return any(
+            p.is_file() and not p.name.startswith(".") and p.suffix.lower() in {".json", ".pt", ".txt"}
+            for p in directory.iterdir()
+        )
+    txt_dir = directory / "ehr_txt"
+    if txt_dir.is_dir():
+        return any(
+            p.is_file() and not p.name.startswith(".") and p.suffix.lower() in {".json", ".pt", ".txt"}
+            for p in txt_dir.iterdir()
+        )
+    return False
+
+
 def _inspect_pt_mode(pt_path: Path) -> ViewMode:
     low = pt_path.name.lower()
     if low in {"static_gen.pt", "gen_grammar_compiled.pt"} or pt_path.parent.name == "gen":
         return "genomics"
     if low in {"visits.pt", "static.pt"} or pt_path.parent.name == "ehr_tab":
         return "tabular"
+    if pt_path.parent.name == "ehr_txt":
+        return "text"
     try:
         obj = torch.load(pt_path, map_location="cpu", weights_only=True)
     except Exception:
@@ -134,6 +155,8 @@ def _inspect_pt_mode(pt_path: Path) -> ViewMode:
     if isinstance(obj, dict):
         if "common_window_ids" in obj or ("positions" in obj and "dosages" in obj):
             return "genomics"
+        if "input_ids" in obj and ("tokenizer" in obj or "note_category" in obj or "attention_mask" in obj):
+            return "text"
         if "values" in obj and ("obs_mask" in obj or "code_ids" in obj or "feature_names" in obj):
             return "tabular"
     return "medical"
@@ -154,6 +177,16 @@ def _inspect_npz_mode(npz_path: Path) -> ViewMode:
     return "medical"
 
 
+def _is_note_json(json_path: Path) -> bool:
+    if json_path.parent.name == "ehr_txt":
+        return True
+    try:
+        raw = json.loads(json_path.read_text(encoding="utf-8"))
+        return isinstance(raw, dict) and ("text" in raw and ("charttime_iso" in raw or "note_category" in raw))
+    except Exception:
+        return False
+
+
 def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
     tokens = list(argv)
     if tokens:
@@ -164,6 +197,8 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
             return "genomics", tokens[1:]
         if head in TABULAR_SUBCOMMANDS:
             return "tabular", tokens[1:]
+        if head in TEXT_SUBCOMMANDS:
+            return "text", tokens[1:]
 
     cleaned: list[str] = []
     explicit_mode: ViewMode | None = None
@@ -187,9 +222,11 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
             explicit_mode = "genomics"
         elif val in TABULAR_SUBCOMMANDS:
             explicit_mode = "tabular"
+        elif val in TEXT_SUBCOMMANDS:
+            explicit_mode = "text"
         else:
             raise ValueError(
-                f"Unknown --mode {val!r}; expected 'im'/'medical', 'gen'/'genomics', or 'tab'/'tabular'."
+                f"Unknown --mode {val!r}; expected 'im', 'gen', 'tab', or 'txt'."
             )
 
     if explicit_mode is not None:
@@ -200,6 +237,8 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
         return "genomics", cleaned
     if flag_names & TABULAR_ONLY_FLAGS:
         return "tabular", cleaned
+    if flag_names & TEXT_ONLY_FLAGS:
+        return "text", cleaned
     if flag_names & MEDICAL_ONLY_FLAGS:
         return "medical", cleaned
 
@@ -220,8 +259,11 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
         has_im = _directory_has_medical(target)
         has_gen = _directory_has_genomics(target)
         has_tab = _directory_has_tabular(target)
+        has_txt = _directory_has_text(target)
         present = [
-            m for m, flag in (("im", has_im), ("gen", has_gen), ("tab", has_tab)) if flag
+            m
+            for m, flag in (("im", has_im), ("gen", has_gen), ("tab", has_tab), ("txt", has_txt))
+            if flag
         ]
         if len(present) > 1:
             hints: list[str] = []
@@ -231,7 +273,10 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
                 hints.append(f"  View genomics: mulbio-view gen {positionals[0]}")
             if has_tab:
                 hints.append(f"  View tabular : mulbio-view tab {positionals[0]}")
-            mod_list = ", ".join(f"`{'ehr_tab' if m == 'tab' else m}/`" for m in present)
+            if has_txt:
+                hints.append(f"  View notes   : mulbio-view txt {positionals[0]}")
+            dir_names = {"im": "im", "gen": "gen", "tab": "ehr_tab", "txt": "ehr_txt"}
+            mod_list = ", ".join(f"`{dir_names[m]}/`" for m in present)
             raise AmbiguousViewTargetError(
                 f"Subject directory `{target}` contains multiple modalities ({mod_list}).\n"
                 + "\n".join(hints)
@@ -240,6 +285,8 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
             return "genomics", cleaned
         if has_tab:
             return "tabular", cleaned
+        if has_txt:
+            return "text", cleaned
         return "medical", cleaned
 
     if target.is_file():
@@ -247,21 +294,27 @@ def detect_view_mode(argv: Sequence[str]) -> tuple[ViewMode, list[str]]:
             return _inspect_pt_mode(target), cleaned
         if lower.endswith(".npz"):
             return _inspect_npz_mode(target), cleaned
+        if lower.endswith(".json") and _is_note_json(target):
+            return "text", cleaned
+        if lower.endswith(".txt"):
+            return "text", cleaned
 
     return "medical", cleaned
 
 
 def _print_top_help() -> None:
     print(
-        "usage: mulbio-view [im|gen|tab] <path> [options]\n\n"
-        "Unified in-terminal (and optional GUI) viewer for MulBio medical imaging, genomics, and tabular EHR.\n\n"
+        "usage: mulbio-view [im|gen|tab|txt] <path> [options]\n\n"
+        "Unified in-terminal (and optional GUI) viewer for MulBio imaging, genomics, tabular EHR, and clinical notes.\n\n"
         "  mulbio-view <scan.nii.gz | scan.pt | cxr.jpg | dicom_dir/> [--rg] [--gui] [--summary]\n"
         "  mulbio-view <sample.vcf.gz | static_variants.npz | static_gen.pt | subject_dir/> [--variant QUERY] [--region CHR:START-END]\n"
-        "  mulbio-view <visits.npz | visits.pt | encounter.csv | subject_dir/> [--filter FEATURE] [--summary]\n\n"
+        "  mulbio-view <visits.npz | visits.pt | encounter.csv | subject_dir/> [--filter FEATURE] [--summary]\n"
+        "  mulbio-view <note.json | note.pt | ehr_txt/ | subject_dir/> [--search KEYWORD] [--summary]\n\n"
         "Explicit subcommands:\n"
         "  mulbio-view im  <image ...>   Medical slice viewer (`mulbio-view im --help`)\n"
         "  mulbio-view gen <target>      Genomics VCF, variant search & Set-BPE explorer (`mulbio-view gen --help`)\n"
-        "  mulbio-view tab <target>      Tabular longitudinal EHR & survival viewer (`mulbio-view tab --help`)"
+        "  mulbio-view tab <target>      Tabular longitudinal EHR & survival viewer (`mulbio-view tab --help`)\n"
+        "  mulbio-view txt <target>      Clinical & pathology notes reader (`mulbio-view txt --help`)"
     )
 
 
@@ -281,4 +334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return genomics.main(forwarded, prog="mulbio-view")
     if mode == "tabular":
         return tabular.main(forwarded, prog="mulbio-view")
+    if mode == "text":
+        return text.main(forwarded, prog="mulbio-view")
     return medical.main(forwarded, prog="mulbio-view")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
