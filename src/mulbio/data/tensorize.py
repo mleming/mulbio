@@ -931,6 +931,8 @@ def encounter_csv_to_tensor_dict(
     max_time_bins: int,
     out_dtype: torch.dtype,
     tier2_t0_iso: str | None,
+    feature_names: Sequence[str] | None = None,
+    feature_token_ids: torch.Tensor | None = None,
 ) -> dict[str, Any] | None:
     num_features = len(feat_to_idx)
     bin_days = max(1e-4, bin_hours / 24.0)
@@ -991,13 +993,18 @@ def encounter_csv_to_tensor_dict(
             values[step_i, f_idx] = max(-10.0, min(10.0, z_val))
             obs_mask[step_i, f_idx] = True
 
-    return {
+    out_dict: dict[str, Any] = {
         "values": values.to(dtype=out_dtype).contiguous(),
         "obs_mask": obs_mask.contiguous(),
         "step_days_from_t0": step_days,
         "days_from_t0": torch.tensor(enc_start_day, dtype=torch.float32),
         "acq_date_iso": acq_iso,
     }
+    if feature_names is not None:
+        out_dict["feature_names"] = tuple(feature_names)
+    if feature_token_ids is not None:
+        out_dict["feature_token_ids"] = feature_token_ids.clone()
+    return out_dict
 
 
 def _compile_icu_npz_ehr_tab(
@@ -1021,6 +1028,8 @@ def _compile_icu_npz_ehr_tab(
     )
     static_feat_names = tuple(str(x) for x in schema["static_feature_names"])
     dyn_feat_names = tuple(str(x) for x in schema["dynamic_feature_names"])
+    static_token_ids = resolve_ehr_feature_token_ids(static_feat_names, dataset=dataset)
+    dyn_token_ids = resolve_ehr_feature_token_ids(dyn_feat_names, dataset=dataset)
     n_static_cont = int(schema["static_continuous_count"])
     n_dyn_cont = int(schema["dynamic_continuous_count"])
     bin_hours = float(schema.get("bin_hours", 1.0))
@@ -1120,6 +1129,7 @@ def _compile_icu_npz_ehr_tab(
                 "values": torch.from_numpy(st_z).to(dtype=out_dtype),
                 "obs_mask": torch.from_numpy(st_mask.copy()),
                 "feature_names": static_feat_names,
+                "feature_token_ids": static_token_ids.clone(),
             },
             out_dir / "static_ehr_tab.pt",
             min_free_gb=min_free_gb,
@@ -1143,6 +1153,7 @@ def _compile_icu_npz_ehr_tab(
                         "stay_id": str(stay_id),
                         "bin_hours": bin_hours,
                         "feature_names": dyn_feat_names,
+                        "feature_token_ids": dyn_token_ids.clone(),
                     },
                     out_dir / f"{prefix}_stay{stay_id}_b{b_i:04d}.pt",
                     min_free_gb=min_free_gb,
@@ -1172,6 +1183,7 @@ def _compile_icu_npz_ehr_tab(
                         "stay_id": str(int(stay_id)),
                         "bin_hours": bin_hours,
                         "feature_names": dyn_feat_names,
+                        "feature_token_ids": dyn_token_ids.clone(),
                     },
                     out_dir / f"{prefix}_stay{int(stay_id)}_s{s_ord:02d}.pt",
                     min_free_gb=min_free_gb,
@@ -1299,6 +1311,7 @@ def _compile_visits_only_npz_ehr_tab(
                 "days_from_t0": torch.from_numpy(days),
                 "acq_dates_iso": dates_iso,
                 "feature_names": feature_names,
+                "feature_token_ids": resolve_ehr_feature_token_ids(feature_names, dataset=dataset),
             },
             pt_path,
             min_free_gb=min_free_gb,
@@ -1716,6 +1729,12 @@ def _tensorize_ehr_tab(
 
     elif (tier2_root / "ehr_tab_feature_spec.json").is_file():
         feat_to_idx, feat_means, feat_stds = load_tab_feature_spec(tier2_root)
+        _spec_raw = json.loads((tier2_root / "ehr_tab_feature_spec.json").read_text(encoding="utf-8"))
+        mimic_feat_names = tuple(str(it["feature_key"]) for it in _spec_raw.get("features", []))
+        _mimic_labels = {str(it["feature_key"]): str(it.get("label", "")) for it in _spec_raw.get("features", [])}
+        mimic_feat_token_ids = resolve_ehr_feature_token_ids(
+            mimic_feat_names, dataset=dataset, labels=_mimic_labels
+        )
         for subj_dir in target_dirs:
             t2_tab_dir = subj_dir / "ehr_tab"
             if not t2_tab_dir.is_dir():
@@ -1749,6 +1768,8 @@ def _tensorize_ehr_tab(
                         max_time_bins,
                         eff_tab_dt,
                         t2_t0,
+                        feature_names=mimic_feat_names,
+                        feature_token_ids=mimic_feat_token_ids,
                     )
                     if tab_payload is not None:
                         save_tensor_atomic(

@@ -765,6 +765,7 @@ def _binned_tab_to_event_sequences(
     step_days: torch.Tensor | None,
     max_events: int,
     vocab_size: int,
+    feature_token_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Unpack Tier-3 MIMIC `ehr_tab` binned matrices (`values [N, T, F]`, `obs_mask [N, T, F]`)
@@ -787,8 +788,12 @@ def _binned_tab_to_event_sequences(
             t_idx = t_idx[-max_events:]
             f_idx = f_idx[-max_events:]
         k = t_idx.numel()
-        # Feature IDs shifted by +1 (reserve 0 for padding) and clamped into vocab_size
-        code_ids[b, :k] = (f_idx + 1).clamp(min=1, max=max(1, vocab_size - 1))
+        # Use canonical cross-cohort feature_token_ids when present; fallback to f_idx + 1
+        if feature_token_ids is not None:
+            row_toks = feature_token_ids[b] if feature_token_ids.ndim >= 2 else feature_token_ids
+            code_ids[b, :k] = row_toks[f_idx].long().clamp(min=1, max=max(1, vocab_size - 1))
+        else:
+            code_ids[b, :k] = (f_idx + 1).clamp(min=1, max=max(1, vocab_size - 1))
         flat_vals[b, :k] = values[b, t_idx, f_idx].float()
         if step_days is not None:
             t_days = step_days[b, t_idx].float()
@@ -898,12 +903,19 @@ def forward_modality_batch(
                     if isinstance(s_days, torch.Tensor)
                     else None
                 )
+                f_toks = pl.get("feature_token_ids")
+                f_toks_dev = (
+                    f_toks.to(device, non_blocking=True)
+                    if isinstance(f_toks, torch.Tensor)
+                    else None
+                )
                 return _binned_tab_to_event_sequences(
                     pl["values"].to(device, non_blocking=True),
                     pl["obs_mask"].to(device, non_blocking=True),
                     s_dev,
                     max_events=max_events,
                     vocab_size=vocab_size,
+                    feature_token_ids=f_toks_dev,
                 )
 
             c1, v1, t1 = _prep_ehr(p1)
@@ -1025,8 +1037,19 @@ def forward_modality_batch(
             if isinstance(s_days, torch.Tensor)
             else None
         )
+        f_toks = payload.get("feature_token_ids")
+        f_toks_dev = (
+            f_toks.to(device, non_blocking=True)
+            if isinstance(f_toks, torch.Tensor)
+            else None
+        )
         codes, vals, times = _binned_tab_to_event_sequences(
-            v_mat, m_mat, s_days_dev, max_events=max_events, vocab_size=vocab_size
+            v_mat,
+            m_mat,
+            s_days_dev,
+            max_events=max_events,
+            vocab_size=vocab_size,
+            feature_token_ids=f_toks_dev,
         )
     else:
         raise KeyError(
