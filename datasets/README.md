@@ -28,8 +28,6 @@ All example inputs and evaluation artifacts committed to this repository (`web/d
 3. **Code:** Reproducible via [`scripts/build_pages_assets.py`](../scripts/build_pages_assets.py) and [`tests/conftest.py`](../tests/conftest.py).
 4. **No participant data:** No individual-level UK Biobank or other controlled-access clinical/genomic data was used to generate or calibrate any committed files.
 
----
-
 ## 1. The Three-Tier Pipeline
 
 Every dataset runs through three independent, resumable stages:
@@ -47,8 +45,6 @@ Every dataset runs through three independent, resumable stages:
 | **3** | `3_tensorize.py` | `3_tensor/<subject_id>/` | Compile into `.pt` dicts loadable with `torch.load(..., weights_only=True)` using fixed shapes and dtypes. |
 
 Each stage skips subjects that already have outputs on disk unless `--overwrite` is passed. Keeping Tier 2 separate lets you inspect images and tables in standard tools (like FSLeyes or pandas) before they are packed into tensors.
-
----
 
 ## 2. Directory Layout
 
@@ -103,8 +99,6 @@ Imaging is grouped by body part so multi-organ datasets keep different image sha
 
 Training configs can select all imaging (`"modalities": ["im"]`) or a specific region (`"modalities": ["im/brain"]`).
 
----
-
 ## 3. Timelines and File Naming
 
 Every longitudinal event needs a timestamp relative to a per-subject baseline date (`t0`).
@@ -147,8 +141,6 @@ Written at Tier 2 and copied to Tier 3 (one per subject):
 ```
 
 Each `.pt` file also stores `days_from_t0` internally so the timing is preserved even if a file is renamed. Time-invariant data (genomics and baseline tabular features) is saved as `static_<modality>.pt` with `"is_static": True` and treated as available at every timepoint.
-
----
 
 ## 4. Tensor Format (Tier 3)
 
@@ -194,8 +186,6 @@ Genomics uses a chromosome-partitioned Set-BPE format separating common variants
 
 Decoding `common_base_token_ids` requires the dataset's `gen_grammar_compiled.pt` file.
 
----
-
 ## 5. Preventing Data Leakage
 
 Tabular scalers, summary statistics, and Set-BPE genomic grammars are fitted across subjects. To keep held-out subjects from leaking into those artifacts, `preprocessing_fit_manifest.json` (at the root of `3_tensor/`) lists every subject used during fitting.
@@ -212,8 +202,6 @@ splits_seed<N>.json               ──>  pinned to `train`
 Splits are deterministic: subjects are hashed by `sha256(f"{seed}:{dataset}:{sid}")` and allocated per stratum by largest remainder. Loading a split file verifies that its dataset, seed, and ratios match the current config.
 
 If you add a new preprocessing step that fits parameters across subjects, register those subject IDs in `preprocessing_fit_manifest.json`.
-
----
 
 ## 6. Supported Datasets
 
@@ -235,7 +223,7 @@ MulBio trains on two kinds of datasets: single-modality datasets (which provide 
 These datasets have working ETL scripts in this repository.
 
 | Access | Dataset | `gen` | `im` | `ehr_tab` | `ehr_txt` | `1_download.py` | Subjects | Raw size | Upstream access & notes | ETL |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- | :--- | :--- | :--- |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- | :--- | :--- | :--- | :--- |
 | 🟢 L1 | [**1000 Genomes (30x GRCh38)**](https://www.internationalgenome.org/data-portal/data-collection/30x-grch38) | ✅ | — | — | — | Functional | 3,202 (2,504 unrelated + 698 trio) | 70–90 GB phased chr1–22 `.vcf.gz` | Anonymous S3 from `s3://1000genomes` ([AWS Open Data](https://registry.opendata.aws/1000-genomes/), [IGSR](https://www.internationalgenome.org/) / [EBI FTP](http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/)). Phased WGS VCFs plus population panels. | [`1000_genomes/`](1000_genomes) |
 | 🟢 L1 | [**OpenNeuro (BIDS)**](https://openneuro.org/) | — | ✅ (`im/<body_part>/`) | — | — | Functional | 55,000+ across 1,000+ datasets | 5–100+ GB per collection | Open CC0 anonymous S3 from `s3://openneuro.org` — public BIDS datasets by accession (`dsXXXXXX`). See default 7-study pack in [`openneuro/README.md`](openneuro/README.md). | [`openneuro/`](openneuro) |
 | 🟢 L1 | [**IXI Dataset**](https://brain-development.org/ixi-dataset/) | — | ✅ (`im/brain/`) | — | — | Functional | 581 healthy adults across 3 sites | 12–27 GB multi-contrast `.tar` | Open CC BY-SA 3.0 HTTP tarballs (`T1`, `T2`, `PD`, `MRA`, `DTI`) + `IXI.xls` from [Imperial mirror](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/). | [`ixi/`](ixi) |
@@ -261,7 +249,12 @@ Planned for future ETL (not yet implemented).
 | 🟢 L1 | [**ClinVar**](https://www.ncbi.nlm.nih.gov/clinvar/) | ✅ *(annotation)* | — | — | — | Open (NCBI FTP) | 2.5M+ variant records | ~200 MB | Pathogenicity labels for rare-variant perturbations |
 | 🟢 L1 | [**gnomAD v4**](https://gnomad.broadinstitute.org/downloads) | ✅ *(annotation)* | — | — | — | Open (Broad / GCS / AWS) | 807,162 individuals | 450–600 GB | Population allele frequencies for rare-variant filtering |
 | 🟢 L1 | [**NIH ChestX-ray14**](https://nihcc.app.box.com/v/ChestXray-NIHCC) | — | ✅ | — | — | Open (NIH / Box) | 30,805 patients (112k CXRs) | ~42 GB | Open chest radiograph pretraining and linear-probe benchmarks |
-| 🟢 L1 / 🟡 L2 | [**TCGA**](https://portal.gdc.cancer.gov/) ([TCIA](https://www.cancerimagingarchive.net/)) | ✅ | ✅ | ✅ | ✅ *path reports* | Open clinical/imaging; controlled germline (NCI GDC / dbGaP) | 11,000+ patients (3,000+ w/ scans) | 50–200 GB clinical to multi-TB imaging | Oncology genomics ↔ imaging ↔ survival bridge |
+| 🟢 L1 | [**Yale-Brain-Mets-Longitudinal**](https://www.cancerimagingarchive.net/collection/yale-brain-mets-longitudinal/) | — | ✅ | ✅ *(demographics)* | — | Open (TCIA NIfTI) | 1,430 patients, 11,892 studies | ~200+ GB | Large-scale longitudinal brain-metastasis MRI series with exact study dates |
+| 🟢 L1 | [**MU-Glioma-Post**](https://www.net4brain-cost.eu/database) | — | ✅ | ✅ *(clinical + markers)* | — | Open (TCIA NIfTI) | 203 patients, 596 post-op timepoints | ~15–30 GB | Post-treatment serial glioma MRI with therapy history, IDH/MGMT/EGFR markers, and PFS |
+| 🟢 L1 | [**LUMIERE**](https://pmc.ncbi.nlm.nih.gov/articles/PMC9755255/) | — | ✅ | ✅ *(RANO + survival)* | — | Open (Figshare / Bern NIfTI) | 91 GBM patients, 638 timepoints (2,487 scans) | ~10–15 GB | Dense longitudinal glioblastoma trajectories with expert RANO progression ratings and survival |
+| 🟢 L1 | [**UPENN-GBM**](https://www.cancerimagingarchive.net/collection/upenn-gbm/) | — | ✅ | ✅ *(survival + markers)* | — | Open (TCIA NIfTI / DICOM) | 630 patients (671 sessions) | ~118 GB NIfTI (~357 GB full) | Multi-parametric glioma MRI (structural, DTI, perfusion), overall survival, IDH/MGMT, and pathology |
+| 🟢 L1 | [**UCSF-PDGM**](https://www.cancerimagingarchive.net/collection/ucsf-pdgm/) | — | ✅ | ✅ *(survival + markers)* | — | Open (TCIA NIfTI) | 495 diffuse glioma patients (501 exams) | ~142 GB | WHO 2021 grades 2–4 mpMRI with IDH, MGMT, 1p/19q codeletion, and overall survival in days |
+| 🟢 L1 / 🟡 L2 | [**TCGA**](https://portal.gdc.cancer.gov/) ([TCIA](https://www.cancerimagingarchive.net/)) | ✅ | ✅ | ✅ | ✅ *path reports* | Open clinical/imaging; controlled germline (NCI GDC / dbGaP) | 11,000+ patients (incl. 262 GBM + 199 LGG w/ MRI) | 50–200 GB clinical to multi-TB imaging | Oncology genomics ↔ imaging ↔ survival bridge (including TCGA-GBM / TCGA-LGG) |
 | 🟢 L1 / 🟡 L2 | [**CPTAC**](https://proteomics.cancer.gov/programs/cptac) ([TCIA](https://www.cancerimagingarchive.net/)) | ✅ | ✅ | ✅ | ✅ *path reports* | Open clinical/imaging; controlled germline (NCI GDC / dbGaP) | 1,500+ patients (1,000+ w/ scans) | 50–200 GB+ | Proteogenomics ↔ imaging ↔ survival bridge complementing TCGA |
 | 🟡 L2 | [**CheXpert Plus**](https://aimi.stanford.edu/datasets/chexpert-plus) | — | ✅ | — | ✅ *reports* | Academic DUA (Stanford AIMI) | 64,540 patients (223k CXRs) | 11–440 GB | Radiograph ↔ radiology report synthesis probing |
 | 🟡 L2 | [**PadChest**](https://bimcv.cipf.es/bimcv-projects/padchest/) | — | ✅ | — | ✅ *reports* | Academic DUA (BIMCV) | 67,000 patients (160k CXRs) | ~1 TB full-res | Multilingual radiograph ↔ report synthesis and cross-site generalization |
@@ -270,11 +263,14 @@ Planned for future ETL (not yet implemented).
 | 🟡 L2 | [**AmsterdamUMCdb**](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (EASY/DANS + DUA) | 20,109 patients, 23,106 ICU admissions | 7–12 GB `.csv.gz` | European ICU series complementing MIMIC-IV, eICU & HiRID |
 | 🟡 L2 | [**Human Connectome Project**](https://www.humanconnectome.org/study/hcp-young-adult) | — *(twin/SNP restricted)* | ✅ | — | — | Open w/ data use terms ([ConnectomeDB](https://balsa.wustl.edu/)) | 1,206 young adults (1,113 w/ 3T/7T) | 40–80 GB structural subset | High-resolution 3T/7T spatial representation learning |
 | 🟡 L2 | [**BraTS**](https://www.synapse.org/brats) | — | ✅ | — | — | Open competition / Synapse registration | 1,250–2,000+ patients | 15–35 GB | Neuro-oncology multi-modal MRI linear-probe benchmarks |
+| 🟡 L2 | [**BraTS-PEDs**](https://www.cancerimagingarchive.net/collection/brats-peds/) | ✅ *(via CBTN IDs)* | ✅ | — | — | Registration (TCIA + CBTN) | 457 pediatric HGG patients | ~33 GB | Pediatric neuro-oncology mpMRI with linking IDs to CBTN genomic profiles |
+| 🟡 L2 | [**Burdenko-GBM-Progression**](https://www.cancerimagingarchive.net/collection/burdenko-gbm-progression/) | — | ✅ | ✅ *(molecular + survival)* | — | Registration (TCIA NBIA DICOM) | 180 GBM patients, 645 studies | ~131 GB | Longitudinal GBM MRI/CT with radiation dose plans, IDH/MGMT status, and death dates |
 | 🟡 L2 | [**RSNA Intracranial Hemorrhage**](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection) | — | ✅ | — | — | Competition terms (Kaggle) | 25,000+ head CT exams | ~180 GB | Acute head CT linear-probe benchmarks |
 | 🟠 L3 | [**UK Biobank**](https://www.ukbiobank.ac.uk/) | ✅ | ✅ | ✅ | ✅ | Institutional fee + RAP cloud workbench | 500k participants (100k imaging) | Petabyte-scale; 5–50+ GB per extract | Population-scale paired WGS + MRI + EHR trajectory modelling |
 | 🟠 L3 | [**All of Us**](https://www.researchallofus.org/) | ✅ | — | ✅ | — | Institutional DUA + Researcher Workbench enclave | 400k+ participants (245k+ WGS) | Cloud enclave; 5–50+ GB per extract | Diverse US population-scale paired WGS + longitudinal EHR modelling |
 
----
+> [!NOTE]
+> **BraTS overlap:** If you pool **BraTS** with **UPENN-GBM**, **UCSF-PDGM**, or **TCGA-GBM/LGG**, deduplicate subjects before splitting — BraTS is compiled largely from those TCIA collections (UCSF-PDGM includes a BraTS-ID mapping table for this).
 
 ## 7. Manual Downloads
 
@@ -288,8 +284,6 @@ Some providers gate downloads behind interactive web portals (search builders, c
 4. Run `2_preprocess.py` and `3_tensorize.py` as normal.
 
 **ABIDE** is partially manual: ABIDE I downloads automatically from S3, while ABIDE II and raw BIDS files require a NITRC or LONI login and must be placed into `datasets/abide/1_raw/` manually.
-
----
 
 ## 8. Running and Inspecting Data
 
@@ -340,8 +334,6 @@ mulbio-view gen datasets/adni/3_tensor/002_S_0413
 ```
 
 Pass `--summary` for non-interactive stdout metadata, or `mulbio-view im --help` / `mulbio-view gen --help` for full keybindings and flags.
-
----
 
 ## 9. Adding a New Dataset
 
