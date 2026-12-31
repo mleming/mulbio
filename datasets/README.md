@@ -406,8 +406,20 @@ Pass `--summary` for non-interactive stdout metadata, or `mulbio-view im --help`
 4. If any stage fits state across subjects, call `write_fit_manifest` with the contributing
    subject IDs (§5).
 
-5. Name files with the `<YYYY-MM-DD[THHMM]>_d+<NNNNN>_<descriptor>` convention, or
-   chronological ordering silently breaks.
+5. Name files with the `<YYYY-MM-DD[THHMM]>_d+<NNNNN>_<descriptor>` convention, using
+   `format_temporal_filename`. This is enforced, not advisory: `3_tensorize.py` refuses a
+   Tier-2 `ehr_txt/*.json`, `ehr_tab/*.csv` or radiograph whose name matches neither that
+   convention nor a `<YYYY-MM-DD>_to_<YYYY-MM-DD>_<descriptor>` span, and names the file
+   and the expected pattern when it does. `static_*` is exempt, since a germline set or a
+   per-subject aggregate has no acquisition time to encode, and `.`/`.tmp_` files are
+   skipped rather than refused so an interrupted write cannot fail the next run.
+
+   The name is load-bearing: it carries the acquisition date and the offset from `t0`,
+   which is what lets a re-run recognise an existing Tier-3 tensor as the same event
+   rather than a stale one. A file outside the convention used to be accepted and then
+   silently rebuilt on every run. NIfTI volumes are the exception — they may instead
+   carry their timestamp in a `subject_timeline.json` event or a `mulbio_acq_date_iso`
+   sidecar, and are checked against all three.
 
 Shared helpers live in `src/mulbio/data/`: `utils.py` (tiers, timelines, fit manifests),
 `genomics_utils.py` and `ehr_tab_utils.py` (tensorization engines), `splits.py` (split

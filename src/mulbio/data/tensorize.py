@@ -35,6 +35,7 @@ from mulbio.data.imaging import (
 )
 from mulbio.data.utils import (
     BYTE_TOKENIZER_ID,
+    SPAN_PREFIX_RE,
     TEMPORAL_PREFIX_RE,
     VALID_MODALITIES,
     DiskSpaceError,
@@ -52,21 +53,22 @@ from mulbio.data.utils import (
 from mulbio.inputs import require_nibabel
 
 __all__ = [
-    "AGE_TOP_CODE_YEARS",
-    "CHEXPERT_PATHOLOGIES",
-    "CXR_VIEW_TO_ID",
-    "DTYPE_MAP",
-    "NOTE_CATEGORY_TO_ID",
     "age_at_note",
+    "AGE_TOP_CODE_YEARS",
     "build_tensorize_parser",
     "build_text_tokenizer",
+    "CHEXPERT_PATHOLOGIES",
     "compile_nifti_to_tensor",
     "cxr_jpg_to_tensor_dict",
+    "CXR_VIEW_TO_ID",
+    "DTYPE_MAP",
     "encounter_csv_to_tensor_dict",
     "fit_leakage_free_tab_scaler",
     "format_age_prefix",
     "load_tab_feature_spec",
+    "NOTE_CATEGORY_TO_ID",
     "note_json_to_tensor_dict",
+    "require_tier2_temporal_name",
     "rescale_affine_for_grid",
     "run_cohort_tensorize",
     "run_tensorize_cli",
@@ -258,6 +260,41 @@ def _infer_mri_subtype(series: str) -> str:
     if "t2" in low:
         return "T2w"
     return "T1w"
+
+
+def require_tier2_temporal_name(path: Path, modality: str) -> None:
+    """Refuse a Tier-2 file whose name does not place it in time.
+
+    A Tier-2 filename is not decoration: `YYYY-MM-DD[THHMM]_d±NNNNN_<desc>` carries
+    the acquisition date and the offset from t0, and that is what lets a re-run
+    recognise an existing Tier-3 tensor as the same event rather than a stale one.
+    A file outside the convention silently loses that, so it is rebuilt on every
+    run and nothing ever says why.
+
+    NIfTI volumes are checked separately by `_resolve_nifti_event_meta`, which
+    also accepts a `subject_timeline.json` event or a `mulbio_acq_date_iso`
+    sidecar -- a volume can carry its timestamp in three places. The files here
+    carry it only in the name.
+
+    `static_*` is exempt: a germline variant set or a per-subject aggregate has
+    no acquisition time to encode. So is a span name, which covers a window
+    rather than an instant.
+    """
+    name = path.name
+    if (
+        TEMPORAL_PREFIX_RE.match(name)
+        or SPAN_PREFIX_RE.match(name)
+        or name.startswith("static_")
+    ):
+        return
+    raise ValueError(
+        f"Tier-2 {modality} file {path} is not named to the convention. Expected "
+        "`YYYY-MM-DD[THHMM]_d\u00b1NNNNN_<descriptor>`, a `YYYY-MM-DD_to_YYYY-MM-DD_<descriptor>` "
+        "span, or a `static_` prefix. `2_preprocess.py` builds these with "
+        "`mulbio.data.utils.format_temporal_filename`; a name outside the convention "
+        "cannot be matched to an existing Tier-3 tensor, so it would be rebuilt on "
+        "every run."
+    )
 
 
 def _resolve_nifti_event_meta(
@@ -1459,6 +1496,7 @@ def run_cohort_tensorize(
                 t3_events.append(ev_copy)
 
             for jpg_path in radiographs:
+                require_tier2_temporal_name(jpg_path, "im")
                 rel_j = jpg_path.relative_to(subj_dir).as_posix()
                 bp = normalize_body_part(
                     extract_im_body_part(rel_j, default="chest")
@@ -1536,6 +1574,9 @@ def run_cohort_tensorize(
                 out_tab_dir = tier3_root / sid / "ehr_tab"
                 wrote_subj = False
                 for c_path in sorted(t2_tab_dir.glob("*.csv")):
+                    if c_path.name.startswith((".", ".tmp_")):
+                        continue
+                    require_tier2_temporal_name(c_path, "ehr_tab")
                     pt_path = out_tab_dir / f"{c_path.stem}.pt"
                     if (
                         not overwrite
@@ -1623,6 +1664,9 @@ def run_cohort_tensorize(
                 out_txt_dir = tier3_root / sid / "ehr_txt"
                 wrote_txt = False
                 for j_path in sorted((subj_dir / "ehr_txt").glob("*.json")):
+                    if j_path.name.startswith((".", ".tmp_")):
+                        continue
+                    require_tier2_temporal_name(j_path, "ehr_txt")
                     pt_path = out_txt_dir / f"{j_path.stem}.pt"
                     if (
                         not overwrite

@@ -105,14 +105,19 @@ _ATTEMPTS = 3
 def _launch(
     tmp_path: Path, script: Path, *, wrap: bool, attempt: int
 ) -> tuple[int, str, list[Path]]:
-    port = _free_port()
+    # File rendezvous, not a TCP port. `env://` needs a port that is free when
+    # the ranks bind it, and the launcher has to close its probe socket first, so
+    # something else can take it in between -- which is the flake the retry below
+    # exists for. A file on a path only this test owns has no such window.
+    rendezvous = tmp_path / f"rendezvous_try{attempt}"
     outs = [tmp_path / f"rank{r}_try{attempt}.pt" for r in range(2)]
     procs = []
     for rank in range(2):
         env = {
             "PATH": "/usr/bin:/bin",
             "MASTER_ADDR": "127.0.0.1",
-            "MASTER_PORT": str(port),
+            "MASTER_PORT": str(_free_port()),
+            "MULBIO_DIST_INIT_METHOD": f"file://{rendezvous}",
             "WORLD_SIZE": "2",
             "RANK": str(rank),
             "LOCAL_RANK": str(rank),

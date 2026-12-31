@@ -90,10 +90,25 @@ def init_distributed(
             "distributed support."
         )
     if not dist.is_initialized():
-        dist.init_process_group(
-            backend=backend,
-            timeout=datetime.timedelta(minutes=timeout_minutes),
-        )
+        # `env://` rendezvous needs a free TCP port, and a port that was free when
+        # the launcher checked can be taken by the time the ranks bind it. A file
+        # on a filesystem every rank shares has no such window, so honour one when
+        # the environment names it; `torchrun` sets neither variable, so the
+        # default stays `env://` and nothing changes for an ordinary launch.
+        init_method = os.environ.get("MULBIO_DIST_INIT_METHOD") or None
+        timeout = datetime.timedelta(minutes=timeout_minutes)
+        if init_method:
+            # Unlike `env://`, an explicit rendezvous does not read RANK and
+            # WORLD_SIZE from the environment -- it requires them as arguments.
+            dist.init_process_group(
+                backend=backend,
+                timeout=timeout,
+                init_method=init_method,
+                rank=rank,
+                world_size=world_size,
+            )
+        else:
+            dist.init_process_group(backend=backend, timeout=timeout)
 
     device: torch.device
     if use_cuda:

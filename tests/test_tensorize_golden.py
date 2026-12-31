@@ -325,23 +325,53 @@ def test_a_second_run_does_not_redo_the_first(tier2: Path, tier3: Path) -> None:
     assert sorted(p.name for p in tier3.rglob("*.pt")) == written
 
 
-def test_a_note_without_the_temporal_prefix_is_always_redone(tier2: Path, tier3: Path) -> None:
-    """The skip needs a canonical name, and that is deliberate.
+def test_a_file_outside_the_naming_convention_is_rejected(tier2: Path, tier3: Path) -> None:
+    """A Tier-2 name is load-bearing, so an unreadable one is an error, not a shrug.
 
-    `TEMPORAL_PREFIX_RE` carries the acquisition date and the day offset, so a
-    `.pt` that matches it is known to be the same note at the same point in
-    time. A name outside the convention carries no such claim, and the safe
-    reading is that it may be stale -- so it is rebuilt every run.
+    `YYYY-MM-DD_d+NNNNN_<desc>` carries the acquisition date and the offset from
+    t0, which is what lets a re-run recognise an existing Tier-3 tensor as the
+    same event. Accepting a name outside it meant the file was silently rebuilt
+    on every run, with nothing anywhere saying why.
     """
     _timeline(tier2, "S1", age=62.0)
-    _note(tier2, "S1", "note", text="admit", charttime_iso="2015-01-01T00:00:00",
-          raw_name="0001_note.json")
+    _note(
+        tier2, "S1", "note", text="admit", charttime_iso="2015-01-01T00:00:00",
+        raw_name="0001_note.json",
+    )
+
+    with pytest.raises(ValueError, match="not named to the convention") as excinfo:
+        _run(tier2, tier3, modalities=["ehr_txt"])
+
+    message = str(excinfo.value)
+    assert "0001_note.json" in message, "the error does not say which file is wrong"
+    assert (
+        "format_temporal_filename" in message
+    ), "the error does not say how to produce a valid name"
+
+
+def test_a_static_file_is_exempt_from_the_temporal_convention(tier2: Path, tier3: Path) -> None:
+    """A germline set or a per-subject aggregate has no acquisition time to encode."""
+    _timeline(tier2, "S1", age=62.0)
+    _note(
+        tier2, "S1", "note", text="baseline summary", charttime_iso="2015-01-01T00:00:00",
+        raw_name="static_summary.json",
+    )
 
     assert _run(tier2, tier3, modalities=["ehr_txt"])["ehr_txt"] == 1
-    assert _run(tier2, tier3, modalities=["ehr_txt"])["ehr_txt"] == 1, (
-        "a non-canonical name was treated as up to date; the skip must require the "
-        "temporal prefix, which is what proves the tensor matches this note's timestamp"
+    assert (tier3 / "S1" / "ehr_txt" / "static_summary.pt").is_file()
+
+
+def test_a_hidden_or_partial_file_is_skipped_not_rejected(tier2: Path, tier3: Path) -> None:
+    """An interrupted write leaves `.tmp_` behind; that must not fail the next run."""
+    _timeline(tier2, "S1", age=62.0)
+    _note(tier2, "S1", "note", text="admit", charttime_iso="2015-01-01T00:00:00")
+    _note(
+        tier2, "S1", "junk", text="half-written", charttime_iso="2015-01-01T00:00:00",
+        raw_name=".tmp_partial.json",
     )
+
+    counts = _run(tier2, tier3, modalities=["ehr_txt"])
+    assert counts["ehr_txt"] == 1, "the partial file was tensorized or blocked the good one"
 
 
 def test_subject_selection_is_honoured(tier2: Path, tier3: Path) -> None:
