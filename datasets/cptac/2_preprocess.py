@@ -460,6 +460,106 @@ def _save_canonical_nifti(arr: np.ndarray, affine: np.ndarray, out_path: Path) -
         _write_nifti1_gz_pure(arr_ras, aff_ras, out_path)
 
 
+_BARE_NON_FINITE_RE = re.compile(r"-?\b(?:nan|inf(?:inity)?)\b", re.IGNORECASE)
+
+
+def _replace_bare_non_finite(text: str) -> tuple[str, int]:
+    """Replace bare non-finite tokens outside string literals with `null`.
+
+    Walks the text tracking string state so a series described as "Infinity Scan",
+    or a key named `NaNPolicy`, is left alone -- only unquoted value positions are
+    rewritten.
+    """
+    out: list[str] = []
+    count = 0
+    i = 0
+    n = len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == "\\":
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        match = _BARE_NON_FINITE_RE.match(text, i)
+        if match:
+            out.append("null")
+            count += 1
+            i = match.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), count
+
+
+def _read_dcm2niix_sidecar(sidecar_path: Path) -> dict[str, Any]:
+    """Read a dcm2niix BIDS sidecar without letting a malformed one abort the cohort.
+
+    dcm2niix writes bare `nan`, `-nan`, `inf` and `-inf` for non-finite DICOM
+    floats. Those are not JSON -- Python accepts only the capitalised `NaN`,
+    `Infinity` and `-Infinity` spellings -- so one series with an unset echo time
+    raised `JSONDecodeError` and killed a 2,000-case run partway through.
+
+    By the time this is called the volume has already been written, so the
+    sidecar is optional metadata and must never be fatal. Non-finite tokens are
+    replaced with `null` rather than a float NaN, so what we carry forward stays
+    serialisable as strict JSON. Anything still unparseable is reported with its
+    position and offending line, then dropped.
+    """
+    try:
+        text = sidecar_path.read_text(encoding="utf-8")
+    except OSError as err:
+        print(
+            f"  [WARN:cptac] Could not read sidecar {sidecar_path.name}: {err}; "
+            "continuing without its metadata.",
+            file=sys.stderr,
+        )
+        return {}
+
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as first_err:
+        repaired, n_fixed = _replace_bare_non_finite(text)
+        if n_fixed:
+            try:
+                parsed = json.loads(repaired)
+            except json.JSONDecodeError:
+                pass
+            else:
+                print(
+                    f"  [WARN:cptac] Sidecar {sidecar_path.name}: replaced {n_fixed} "
+                    "non-finite value(s) with null (dcm2niix writes bare `nan`/`inf`).",
+                    file=sys.stderr,
+                )
+                return parsed if isinstance(parsed, dict) else {}
+        lines = text.splitlines()
+        excerpt = (
+            lines[first_err.lineno - 1].strip()[:120]
+            if 0 < first_err.lineno <= len(lines)
+            else ""
+        )
+        print(
+            f"  [WARN:cptac] Unparseable sidecar {sidecar_path.name} at line "
+            f"{first_err.lineno} col {first_err.colno}: {first_err.msg}; continuing "
+            f"without its metadata. Offending line: {excerpt!r}",
+            file=sys.stderr,
+        )
+        return {}
+
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _convert_dicom_files_to_nifti(
     dcm_files: list[Path],
     out_nii_path: Path,
@@ -491,7 +591,7 @@ def _convert_dicom_files_to_nifti(
                 if arr.ndim == 3 and min(arr.shape) >= 4:
                     _save_canonical_nifti(arr, np.asarray(loaded.affine, dtype=np.float32), out_nii_path)
                     j_files = sorted(out_dir.glob("*.json"))
-                    j_meta = json.loads(j_files[0].read_text(encoding="utf-8")) if j_files else {}
+                    j_meta = _read_dcm2niix_sidecar(j_files[0]) if j_files else {}
                     return j_meta
 
     try:
