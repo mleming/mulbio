@@ -517,9 +517,9 @@ provenance (source, commit, seed) stamped into every figure.
 > or served by the web demo. All example inputs and evaluation artifacts committed to this
 > repository (`web/data/`, `web/samples/`, and `tests/`) are purely synthetic.
 
-MulBio currently ships ETL pipelines for **10 biomedical cohorts** spanning genomics (`gen`),
+MulBio currently ships ETL pipelines for **11 biomedical cohorts** spanning genomics (`gen`),
 medical imaging (`im`), structured EHR (`ehr_tab`), and clinical text (`ehr_txt`) — from open
-public repositories (`1000_genomes`, `hgdp`, `openneuro`, `ixi`) to credentialed clinical and
+public repositories (`1000_genomes`, `hgdp`, `openneuro`, `ixi`, `cptac`) to credentialed clinical and
 multimodal bridge cohorts (`mimic_iv`, `eicu`, `hirid`, `adni`, `oasis`, `abide`).
 
 See **[`datasets/README.md`](datasets/README.md)** for the full integrated and candidate cohort
@@ -534,11 +534,10 @@ step-by-step ETL usage.
   [FSLeyes](https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FSLeyes),
   [ITK-SNAP](http://www.itksnap.org/), [3D Slicer](https://www.slicer.org/), or any browser NIfTI
   viewer.
-- **In-terminal viewers** — [`scripts/view_medical.py`](scripts/view_medical.py) renders NIfTI,
-  DICOM, Tier-3 `.pt` tensors and 2D radiographs directly in an SSH session via `curses`, with no
-  X11 forwarding. [`scripts/view_genomics.py`](scripts/view_genomics.py) does the same for VCFs,
-  LD windows and live Set-BPE view re-rolling. Controls are documented in
-  [`scripts/README.md`](scripts/README.md).
+- **In-terminal viewer (`mulbio-view`)** — renders NIfTI, DICOM, Tier-3 `.pt` tensors, 2D
+  radiographs, VCFs, LD windows and live Set-BPE view re-rolling directly in an SSH session via
+  `curses`, with no X11 forwarding (`mulbio-view <path>`, or `mulbio-view im` / `mulbio-view gen`).
+  Controls are documented in [`scripts/README.md`](scripts/README.md).
 - **Chest radiographs** — Tier-2 scans and CheXpert sidecar JSONs under
   `datasets/mimic_iv/2_preprocessed/<sid>/im/chest/`.
 - **Timelines and metrics** — each subject folder carries a readable `subject_timeline.json`;

@@ -25,22 +25,19 @@ CPTAC subject ID (`C3L-XXXXX`, `C3N-XXXXX`, `01BR001`, etc.):
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
-import csv
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 import gzip
-import hashlib
-import io
 import json
 import math
-from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import zipfile
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -62,7 +59,6 @@ from mulbio.data.imaging import DEFAULT_IMAGING_BODY_PART, normalize_body_part  
 from mulbio.data.utils import (  # noqa: E402
     DiskSpaceError,
     atomic_subject_dir,
-    compute_days_from_t0,
     current_rss_mb,
     ensure_free_space,
     format_temporal_filename,

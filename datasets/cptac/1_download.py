@@ -35,7 +35,6 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import ssl
@@ -48,6 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from pathlib import Path
 from typing import Any
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]

@@ -241,6 +241,29 @@ def collate_longitudinal_subjects(samples: Sequence[dict[str, Any]]) -> dict[str
     }
 
 
+def scatter_modality_latents(
+    encoded_modalities: Mapping[str, torch.Tensor],
+    packed_modalities: Mapping[str, Mapping[str, Any]],
+    batch_size: int,
+    t_max: int,
+    latent_dim: int,
+) -> torch.Tensor:
+    """Scatter sparse `[N_mod, D]` encoder outputs back onto `[B, T_max, D]`."""
+    ref = next(iter(encoded_modalities.values()), None)
+    grid = (
+        ref.new_zeros((batch_size, t_max, latent_dim))
+        if ref is not None
+        else torch.zeros((batch_size, t_max, latent_dim), dtype=torch.float32)
+    )
+    for mod, z_mod in encoded_modalities.items():
+        if mod not in packed_modalities or z_mod.numel() == 0:
+            continue
+        b_idx = packed_modalities[mod]["batch_idx"].to(z_mod.device)
+        t_idx = packed_modalities[mod]["time_idx"].to(z_mod.device)
+        grid = grid.index_put((b_idx, t_idx), z_mod.to(grid.dtype), accumulate=False)
+    return grid
+
+
 def collate_longitudinal_pairs(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Collate `LongitudinalPairDataset` items into `context_by_modality` / `target_by_modality` packs."""
     if not samples:
