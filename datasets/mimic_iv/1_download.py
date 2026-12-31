@@ -453,6 +453,11 @@ def main(argv: list[str] | None = None) -> int:
         "--include-notes", action="store_true", help="Also pull MIMIC-IV-Note v2.2."
     )
     parser.add_argument(
+        "--skip-notes",
+        action="store_true",
+        help="Skip MIMIC-IV-Note v2.2 clinical notes download (downloaded by default).",
+    )
+    parser.add_argument(
         "--notes-only", action="store_true", help="Only pull MIMIC-IV-Note v2.2."
     )
     parser.add_argument(
@@ -515,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     verify = not args.no_verify
 
     want_core_ehr = not (args.notes_only or args.cxr_only)
-    want_notes = bool(args.include_notes or args.notes_only)
+    want_notes = bool((not args.skip_notes and not args.cxr_only) or args.notes_only or args.include_notes)
     want_cxr = bool(args.cxr_only or (not args.skip_cxr and not args.notes_only))
 
     if want_core_ehr:

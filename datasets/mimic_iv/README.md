@@ -6,7 +6,8 @@ Credentialed multimodal hospital/ICU bridge cohort from PhysioNet covering struc
 Credentials are read from `~/.netrc` or `~/.config/mulbio/secrets.env` (`PHYSIONET_USERNAME` / `PHYSIONET_PASSWORD`, `chmod 600`). `1_download.py` combines four PhysioNet projects into `datasets/mimic_iv/1_raw/`:
 * **MIMIC-IV v3.1** (`hosp/`, `icu/`): downloaded by default.
 * **MIMIC-CXR-JPG v2.1.0**: downloaded by default, **~575 GB full**. On VMs with <600 GB free disk, cap it using `--cxr-max-subjects N`, `--cxr-partitions p10`, `--cxr-metadata-only`, or `--skip-cxr`.
-* **Optional add-ons:** `--include-notes` (MIMIC-IV-Note v2.2), `--include-cxr-reports` (`mimic-cxr-reports.zip`), and `--include-ecg-measurements` (MIMIC-IV-ECG v1.0 `machine_measurements.csv`, ~174 MB).
+* **MIMIC-IV-Note v2.2:** downloaded by default (pass `--skip-notes` to opt out).
+* **Optional add-ons:** `--include-cxr-reports` (`mimic-cxr-reports.zip`) and `--include-ecg-measurements` (MIMIC-IV-ECG v1.0 `machine_measurements.csv`, ~174 MB).
 
 ## Quirks & Considerations
 * **HIPAA date shifting (years 2100-2200):** All MIMIC-IV timestamps are shifted per `subject_id` into the 2100-2200 range. Within-patient intervals (`days_from_t0`) and time-of-day are preserved, but calendar dates are not comparable across patients.
