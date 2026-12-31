@@ -21,6 +21,7 @@ from typing import Any
 import torch
 
 from mulbio._env import install_hint
+from mulbio.data.genomics_utils import unpack_base_token_hash
 
 GENOMIC_SUFFIXES = (".vcf", ".vcf.gz", ".npz", ".pt", ".tsv", ".csv", ".txt", ".zarr")
 IMAGING_SUFFIXES = (".nii", ".nii.gz", ".pt", ".npy")
@@ -124,8 +125,11 @@ def _load_hash_to_base_tok(
                 win_bp = int(g_pt.get("window_bp", win_bp))
                 bt = g_pt.get("base_token_hashes")
                 if isinstance(bt, torch.Tensor) and bt.ndim == 2 and bt.shape[1] == 2:
+                    # Hashes are stored as the signed reading of an unsigned 64-bit
+                    # digest, so about half come back negative and must be masked
+                    # home before they will match a subject's `allele_hash`.
                     for vh_i, tid_i in bt.tolist():
-                        hash_to_tok[int(vh_i)] = int(tid_i)
+                        hash_to_tok[unpack_base_token_hash(vh_i)] = int(tid_i)
                 elif isinstance(g_pt.get("hash_to_base_tok"), Mapping):
                     for k, v in g_pt["hash_to_base_tok"].items():
                         hash_to_tok[int(k)] = int(v)

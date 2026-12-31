@@ -31,7 +31,10 @@ dependencies = [
     "huggingface-hub>=0.24",
     "safetensors>=0.4",
     "numpy>=1.24",
-    "zarr>=2.16,<3.0",
+    # Spans both majors: zarr 3 drops `Group.create_dataset`, which only the test
+    # fixtures used. Capping at <3.0 pins numcodecs<0.16, which has no cp314 wheel
+    # and whose vendored c-blosc fails to compile under a C23-default gcc.
+    "zarr>=2.16",
     "nibabel>=5.2",
     "pydicom>=2.4",
     "pypdf>=4.2",

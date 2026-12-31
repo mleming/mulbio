@@ -483,8 +483,8 @@ def load_tabular_bundle(target_str: str) -> TabularSubjectBundle:
 
 def _humanize_visit_labels(labels: Sequence[str], max_width: int = 15) -> list[str]:
     """Format ISO timestamps/dates as date, month, and year only (e.g. `Oct 24, 2128`)."""
-    from datetime import datetime
     import re
+    from datetime import datetime
 
     iso_re = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
     out: list[str] = []

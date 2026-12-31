@@ -24,7 +24,7 @@ import tarfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -1206,6 +1206,34 @@ def fit_window_set_grammar(
     }
 
 
+def _pack_base_token_hashes(base_tokens: Mapping[str, Any] | None) -> torch.Tensor:
+    """Pack `{allele_hash: token_id}` into an `[N, 2]` int64 tensor.
+
+    `hash_variant_id` returns a full unsigned 64-bit blake2b digest, so about half
+    of all allele hashes exceed `int64` max and `torch.tensor(..., dtype=long)`
+    raises `ValueError: Overflow when unpacking long long` on them. With one
+    common variant enough to trigger it, that is every real cohort.
+
+    The bit pattern is reinterpreted rather than converted: `view` keeps all 64
+    bits and simply reads them as signed, so the hash survives exactly.
+    `_unpack_base_token_hash` is the inverse and must be used on the way out.
+    """
+    if not base_tokens:
+        return torch.zeros((0, 2), dtype=torch.long)
+    hashes = np.asarray([int(vh) for vh in base_tokens], dtype=np.uint64)
+    tokens = np.asarray(
+        [int(info["token_id"]) for info in base_tokens.values()], dtype=np.int64
+    )
+    return torch.from_numpy(
+        np.stack([hashes.view(np.int64), tokens], axis=1).copy()
+    )
+
+
+def unpack_base_token_hash(signed: int) -> int:
+    """Recover the unsigned allele hash from its signed int64 bit pattern."""
+    return int(signed) & 0xFFFF_FFFF_FFFF_FFFF
+
+
 def _save_compiled_grammar_pt(
     grammar: dict[str, Any],
     out_pt_path: Path,
@@ -1246,14 +1274,7 @@ def _save_compiled_grammar_pt(
         "observed_windows": obs_win_t,
         "merge_rules": rules_t,
         "base_ntv3_deltas": base_ntv3,
-        "base_token_hashes": (
-            torch.tensor(
-                [[int(vh_s), int(inf["token_id"])] for vh_s, inf in grammar["base_tokens"].items()],
-                dtype=torch.long,
-            )
-            if grammar.get("base_tokens")
-            else torch.zeros((0, 2), dtype=torch.long)
-        ),
+        "base_token_hashes": _pack_base_token_hashes(grammar.get("base_tokens")),
     }
     save_tensor_atomic(compiled, out_pt_path, min_free_gb=min_free_gb)
 

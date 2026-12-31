@@ -358,3 +358,65 @@ def test_the_cohort_loader_uses_the_window_path_when_a_grammar_exists(
     )
     packed = rd.prepare_gen_window_payload(loaded, compiler)
     assert set(packed) == set(GEN_WINDOW_KEYS)
+
+
+# --- the allele-hash width -------------------------------------------------
+
+
+def test_allele_hashes_above_int64_survive_the_compiled_grammar(tmp_path: Path) -> None:
+    """`hash_variant_id` returns a full unsigned 64-bit blake2b digest.
+
+    About half of all allele hashes therefore exceed `int64` max, and
+    `torch.tensor(..., dtype=torch.long)` raises `ValueError: Overflow when
+    unpacking long long` on them. One common variant is enough to trigger it, so
+    this is not an edge case -- it is every real cohort. The bit pattern is
+    reinterpreted as signed on the way in and masked home on the way out.
+    """
+    from mulbio.data.genomics_utils import (
+        _pack_base_token_hashes,
+        unpack_base_token_hash,
+    )
+
+    hashes = [hash_variant_id(1, 10_000 + i, "A", "G") for i in range(500)]
+    wide = [h for h in hashes if h > 2**63 - 1]
+    assert wide, "fixture drew no hashes above int64 max; it proves nothing"
+
+    base_tokens = {str(h): {"token_id": i + 1} for i, h in enumerate(hashes)}
+    packed = _pack_base_token_hashes(base_tokens)
+    assert packed.shape == (len(hashes), 2)
+    assert packed.dtype == torch.long
+
+    recovered = {unpack_base_token_hash(vh): int(tid) for vh, tid in packed.tolist()}
+    assert recovered == {h: i + 1 for i, h in enumerate(hashes)}
+
+
+def test_the_compiled_grammar_round_trips_a_wide_hash_through_disk(
+    tmp_path: Path,
+) -> None:
+    """End to end: a wide hash must still match a subject's variant after the
+    grammar has been written and read back by the loader the pipeline uses."""
+    from mulbio.inputs import _load_hash_to_base_tok
+
+    wide = next(
+        hash_variant_id(1, 10_000 + i, "A", "G")
+        for i in range(500)
+        if hash_variant_id(1, 10_000 + i, "A", "G") > 2**63 - 1
+    )
+    grammar = {
+        "window_bp": WINDOW_BP,
+        "vocab_size": VOCAB,
+        "num_base_tokens": 2,
+        "merge_rules": [],
+        "observed_windows": [],
+        "base_tokens": {str(wide): {"token_id": 1}},
+    }
+    out = tmp_path / "gen_grammar_compiled.pt"
+    _save_compiled_grammar_pt(
+        grammar=grammar, out_pt_path=out, ntv3_lookup=None,
+        ntv3_dim=NTV3_DIM, min_free_gb=0.0,
+    )
+    hash_to_tok, win_bp = _load_hash_to_base_tok(out, None)
+    assert win_bp == WINDOW_BP
+    assert hash_to_tok.get(wide) == 1, (
+        f"a hash above int64 max did not survive the round trip: {hash_to_tok}"
+    )

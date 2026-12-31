@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import zarr
+from tests.conftest import zarr_write_array
 from torch.utils.data import DataLoader
 
 from mulbio.data.preprocessed import (
@@ -20,11 +21,11 @@ def _populate_mock_preprocessed_tree(root: Path) -> None:
         zpath = root / "gen" / ds / sid / "whole_genome.zarr"
         zpath.parent.mkdir(parents=True, exist_ok=True)
         grp = zarr.open_group(str(zpath), mode="w")
-        grp.create_dataset(
-            "calldata/GT", data=np.ones((128, 1, 2), dtype=np.int8), chunks=(64, 1, 2)
+        zarr_write_array(
+            grp, "calldata/GT", np.ones((128, 1, 2), dtype=np.int8), (64, 1, 2)
         )
-        grp.create_dataset(
-            "variants/POS", data=np.arange(128, dtype=np.int64) * 100, chunks=(64,)
+        zarr_write_array(
+            grp, "variants/POS", np.arange(128, dtype=np.int64) * 100, (64,)
         )
 
     for ds, sid in (("oasis", "OAS30001"), ("bridge_cohort", "SUBJ01")):
