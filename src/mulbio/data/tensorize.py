@@ -28,6 +28,7 @@ import torch
 import torch.nn.functional as F
 
 from mulbio._env import install_hint
+from mulbio.data.ehr_tab_vocab import resolve_ehr_feature_token_ids
 from mulbio.data.genomics_utils import run_genomics_tensorize
 from mulbio.data.imaging import (
     DEFAULT_IMAGING_BODY_PART,

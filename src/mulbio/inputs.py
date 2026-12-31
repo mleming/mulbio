@@ -214,7 +214,7 @@ def _resolve_rare_cadd_vectors(
                 not ref_s
                 or not alt_s
                 or (len(ref_s) == 1 and len(alt_s) == 1)
-                or resolved_cadd is not None
+                or cadd_path is not None
             ):
                 missing_by_chrom_pos.setdefault((c_id, pos_i), set()).add(vh)
 
@@ -563,7 +563,7 @@ def read_genomics(
                 comp_pt is not None
                 or gram_json is not None
                 or deltas_pt is not None
-                or cadd_path is not None
+                or resolved_cadd is not None
             ),
         )
 

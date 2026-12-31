@@ -300,6 +300,7 @@ def upload_cadd_to_hf(
 ) -> str:
     """Upload a local CADD lookup TSV (and optional `.tbi` index) to Hugging Face Hub."""
     import os
+
     from huggingface_hub import HfApi
 
     src = Path(local_path).expanduser().resolve()
