@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""
+datasets/cptac/1_download.py
+
+Downloads multi-modal CPTAC (CPTAC-3 & CPTAC-2) clinical, genomic, pathology-report,
+and radiology imaging archives into `datasets/cptac/1_raw/` from the two official NCI APIs:
+
+  1. NCI Genomic Data Commons (GDC REST API, `https://api.gdc.cancer.gov`):
+     - Open-access clinical, demographic, survival & longitudinal follow-up JSON (`/cases`)
+     - Open-access Masked Somatic Mutation `.maf.gz` tables (`/files` + `/data`)
+     - Open-access Pathology Report PDFs / clinical text supplements (`/files` + `/data`)
+     - Optional controlled-access germline/somatic `.vcf.gz` when `--include-controlled`
+       is passed alongside `GDC_TOKEN` in `~/.config/mulbio/secrets.env` (`chmod 600`)
+       or `--gdc-token-file`.
+
+  2. The Cancer Imaging Archive (TCIA NBIA v4 REST API,
+     `https://services.cancerimagingarchive.net/nbia-api/services/v4`):
+     - Open-access 3D DICOM radiology series (`MR`, `CT`, `PT`) across `CPTAC-GBM`,
+       `CPTAC-CCRCC`, `CPTAC-LUAD`, `CPTAC-LSCC`, `CPTAC-PDA`, `CPTAC-UCEC`,
+       `CPTAC-HNSCC`, `CPTAC-CM`, `CPTAC-SAR`, and `CPTAC-AML`, joined 1-to-1 to GDC
+       via CPTAC subject IDs (`C3L-XXXXX`, `C3N-XXXXX`, etc.).
+
+Intentionally imports nothing from `src/mulbio` so raw downloads can run standalone
+on any VM or transfer node.
+
+Usage:
+    python3 datasets/cptac/1_download.py --dry-run
+    python3 datasets/cptac/1_download.py --tcia-collections CPTAC-GBM CPTAC-CCRCC --max-subjects 50
+    python3 datasets/cptac/1_download.py --include-controlled --gdc-token-file ~/.config/mulbio/gdc_token.txt
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+DATASETS_DIR = Path(__file__).resolve().parents[1]
+if str(DATASETS_DIR) not in sys.path:
+    sys.path.insert(0, str(DATASETS_DIR))
+
+try:
+    from _download_utils import DEFAULT_SECRETS_ENV, _load_env_file, cohort_raw_dir
+except ImportError:
+    DEFAULT_SECRETS_ENV = Path.home() / ".config" / "mulbio" / "secrets.env"
+
+    def cohort_raw_dir(script_file: str | Path, override: Path | None = None) -> Path:
+        return override.resolve() if override is not None else Path(script_file).resolve().parent / "1_raw"
+
+    def _load_env_file(path: Path) -> dict[str, str]:
+        if not path.is_file():
+            return {}
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            raise PermissionError(f"Credential file {path} has mode {oct(mode)}; fix with: chmod 600 {path}")
+        out: dict[str, str] = {}
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :].strip()
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+        return out
+
+
+GDC_API_DEFAULT = "https://api.gdc.cancer.gov"
+TCIA_API_DEFAULT = "https://services.cancerimagingarchive.net/nbia-api/services/v4"
+MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
+
+DEFAULT_GDC_PROJECTS: tuple[str, ...] = ("CPTAC-3", "CPTAC-2")
+DEFAULT_TCIA_COLLECTIONS: tuple[str, ...] = (
+    "CPTAC-GBM",
+    "CPTAC-CCRCC",
+    "CPTAC-LUAD",
+    "CPTAC-LSCC",
+    "CPTAC-PDA",
+    "CPTAC-UCEC",
+    "CPTAC-HNSCC",
+)
+DEFAULT_IMAGING_MODALITIES: tuple[str, ...] = ("MR", "CT")
+
+
+def ensure_local_space(target_dir: Path, required_gb: float, min_free_gb: float) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    free_gb = shutil.disk_usage(target_dir).free / (1024**3)
+    if free_gb - required_gb < min_free_gb:
+        raise SystemExit(
+            f"[DISK GUARDRAIL] Downloading ~{required_gb:.1f} GB into {target_dir} ({free_gb:.2f} GB free) "
+            f"would drop below the {min_free_gb:.1f} GB safety floor. Pass --min-free-gb to adjust."
+        )
+
+
+def _resolve_gdc_token(token_file: Path | None, secrets_env: Path = DEFAULT_SECRETS_ENV) -> str | None:
+    if token_file is not None:
+        tf = token_file.expanduser().resolve()
+        if not tf.is_file():
+            raise FileNotFoundError(f"GDC token file not found: {tf}")
+        mode = stat.S_IMODE(tf.stat().st_mode)
+        if mode & 0o077:
+            raise PermissionError(f"GDC token file {tf} has overly permissive mode {oct(mode)}; run chmod 600 {tf}")
+        tok = tf.read_text(encoding="utf-8").strip()
+        return tok or None
+
+    secrets = {**_load_env_file(secrets_env), **os.environ}
+    tok = (secrets.get("GDC_TOKEN") or secrets.get("NCI_GDC_TOKEN") or "").strip()
+    return tok or None
+
+
+def _md5_file(path: Path) -> str:
+    digest = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
+def _http_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 60.0) -> Any:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "file":
+        local_p = Path(urllib.parse.unquote(parsed.path))
+        return json.loads(local_p.read_text(encoding="utf-8"))
+
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else []
+
+
+def _download_stream(
+    url: str,
+    dest_path: Path,
+    *,
+    headers: dict[str, str] | None = None,
+    expected_md5: str | None = None,
+    verify_checksums: bool = True,
+    timeout: float = 120.0,
+) -> bool:
+    """Download `url` atomically to `dest_path`; returns True if newly downloaded, False if cached."""
+    if dest_path.is_file() and dest_path.stat().st_size > 0:
+        if not verify_checksums or not expected_md5:
+            return False
+        if _md5_file(dest_path) == expected_md5.lower():
+            return False
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.parent / f".tmp_{dest_path.name}"
+    parsed = urllib.parse.urlparse(url)
+
+    if parsed.scheme == "file":
+        src_p = Path(urllib.parse.unquote(parsed.path))
+        if not src_p.is_file():
+            raise FileNotFoundError(f"Local mirror missing file: {src_p}")
+        shutil.copy2(src_p, tmp_path)
+    else:
+        req = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out_fh:
+            shutil.copyfileobj(resp, out_fh, length=4 * 1024 * 1024)
+
+    if verify_checksums and expected_md5:
+        actual = _md5_file(tmp_path)
+        if actual != expected_md5.lower():
+            tmp_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"MD5 mismatch on {dest_path.name}: expected {expected_md5.lower()}, got {actual}"
+            )
+
+    tmp_path.replace(dest_path)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 1. NCI Genomic Data Commons (Clinical, Somatic MAF / Controlled VCF, Pathology Reports)
+# ---------------------------------------------------------------------------
+def fetch_gdc_cases(
+    gdc_base: str,
+    projects: tuple[str, ...],
+    max_subjects: int,
+) -> list[dict[str, Any]]:
+    base = gdc_base.rstrip("/")
+    if base.startswith("file://"):
+        mirror_root = Path(urllib.parse.urlparse(base).path)
+        cases_p = mirror_root / "cases_clinical.json"
+        cases = json.loads(cases_p.read_text(encoding="utf-8")) if cases_p.is_file() else []
+        if isinstance(cases, dict):
+            cases = cases.get("cases", cases.get("data", {}).get("hits", []))
+        cases = [c for c in cases if not projects or c.get("project", {}).get("project_id", "CPTAC-3") in projects]
+        return cases[:max_subjects] if max_subjects > 0 else cases
+
+    filters = {
+        "op": "in",
+        "content": {"field": "project.project_id", "value": list(projects)},
+    }
+    expand = "project,demographic,diagnoses,diagnoses.treatments,follow_ups,exposures"
+    fields = (
+        "case_id,submitter_id,primary_site,disease_type,project.project_id,"
+        "demographic.gender,demographic.race,demographic.ethnicity,demographic.vital_status,"
+        "demographic.age_at_index,demographic.days_to_birth,demographic.days_to_death,"
+        "diagnoses.age_at_diagnosis,diagnoses.days_to_diagnosis,diagnoses.days_to_last_follow_up,"
+        "diagnoses.ajcc_pathologic_stage,diagnoses.tumor_grade,diagnoses.primary_diagnosis,"
+        "diagnoses.tissue_or_organ_of_origin,diagnoses.residual_disease,"
+        "diagnoses.treatments.treatment_type,diagnoses.treatments.treatment_or_therapy,"
+        "follow_ups.days_to_follow_up,follow_ups.ecog_performance_status,"
+        "follow_ups.karnofsky_performance_status,follow_ups.progression_or_recurrence,"
+        "follow_ups.disease_response,exposures.bmi,exposures.pack_years_smoked"
+    )
+
+    hits: list[dict[str, Any]] = []
+    from_idx = 0
+    page_size = 500
+    while True:
+        params = urllib.parse.urlencode(
+            {
+                "filters": json.dumps(filters),
+                "expand": expand,
+                "fields": fields,
+                "format": "JSON",
+                "from": str(from_idx),
+                "size": str(page_size),
+            }
+        )
+        payload = _http_get_json(f"{base}/cases?{params}")
+        batch = payload.get("data", {}).get("hits", [])
+        if not batch:
+            break
+        hits.extend(batch)
+        if max_subjects > 0 and len(hits) >= max_subjects:
+            hits = hits[:max_subjects]
+            break
+        total = int(payload.get("data", {}).get("pagination", {}).get("total", len(hits)))
+        from_idx += len(batch)
+        if from_idx >= total:
+            break
+
+    hits.sort(key=lambda c: str(c.get("submitter_id") or c.get("case_id") or ""))
+    return hits
+
+
+def fetch_gdc_files_manifest(
+    gdc_base: str,
+    projects: tuple[str, ...],
+    want_genomics: bool,
+    want_notes: bool,
+    include_controlled: bool,
+) -> list[dict[str, Any]]:
+    if not want_genomics and not want_notes:
+        return []
+
+    base = gdc_base.rstrip("/")
+    if base.startswith("file://"):
+        mirror_root = Path(urllib.parse.urlparse(base).path)
+        man_p = mirror_root / "files_manifest.json"
+        if not man_p.is_file():
+            return []
+        raw_items = json.loads(man_p.read_text(encoding="utf-8"))
+        if isinstance(raw_items, dict):
+            raw_items = raw_items.get("files", raw_items.get("data", {}).get("hits", []))
+        out: list[dict[str, Any]] = []
+        for item in raw_items:
+            acc = str(item.get("access", "open")).lower()
+            if acc == "controlled" and not include_controlled:
+                continue
+            fmt = str(item.get("data_format", "")).upper()
+            dtype = str(item.get("data_type", "")).lower()
+            if fmt in ("MAF", "VCF") and not want_genomics:
+                continue
+            if ("pathology" in dtype or "clinical" in dtype or fmt in ("PDF", "TXT")) and fmt not in ("MAF", "VCF") and not want_notes:
+                continue
+            out.append(item)
+        return out
+
+    clauses: list[dict[str, Any]] = [
+        {"op": "in", "content": {"field": "cases.project.project_id", "value": list(projects)}},
+    ]
+    access_levels = ["open", "controlled"] if include_controlled else ["open"]
+    clauses.append({"op": "in", "content": {"field": "access", "value": access_levels}})
+
+    type_or: list[dict[str, Any]] = []
+    if want_genomics:
+        data_formats = ["MAF", "VCF"] if include_controlled else ["MAF"]
+        type_or.append(
+            {
+                "op": "and",
+                "content": [
+                    {"op": "=", "content": {"field": "data_category", "value": "Simple Nucleotide Variation"}},
+                    {"op": "in", "content": {"field": "data_format", "value": data_formats}},
+                ],
+            }
+        )
+    if want_notes:
+        type_or.append(
+            {
+                "op": "and",
+                "content": [
+                    {"op": "=", "content": {"field": "data_category", "value": "Clinical"}},
+                    {
+                        "op": "in",
+                        "content": {
+                            "field": "data_type",
+                            "value": ["Pathology Report", "Clinical Supplement"],
+                        },
+                    },
+                ],
+            }
+        )
+    clauses.append({"op": "or", "content": type_or})
+
+    filters = {"op": "and", "content": clauses}
+    fields = (
+        "file_id,file_name,file_size,md5sum,access,data_category,data_type,data_format,"
+        "cases.submitter_id,cases.project.project_id"
+    )
+    hits: list[dict[str, Any]] = []
+    from_idx = 0
+    page_size = 500
+    while True:
+        params = urllib.parse.urlencode(
+            {
+                "filters": json.dumps(filters),
+                "fields": fields,
+                "format": "JSON",
+                "from": str(from_idx),
+                "size": str(page_size),
+            }
+        )
+        payload = _http_get_json(f"{base}/files?{params}")
+        batch = payload.get("data", {}).get("hits", [])
+        if not batch:
+            break
+        hits.extend(batch)
+        total = int(payload.get("data", {}).get("pagination", {}).get("total", len(hits)))
+        from_idx += len(batch)
+        if from_idx >= total:
+            break
+    return hits
+
+
+# ---------------------------------------------------------------------------
+# 2. TCIA NBIA v4 Radiology Discovery & Series ZIP Download
+# ---------------------------------------------------------------------------
+def fetch_tcia_series_plan(
+    tcia_base: str,
+    collections: tuple[str, ...],
+    imaging_modalities: set[str],
+    allowed_sids: set[str] | None,
+    max_subjects: int,
+    max_series_per_subject: int,
+) -> list[dict[str, Any]]:
+    base = tcia_base.rstrip("/")
+    if base.startswith("file://"):
+        mirror_root = Path(urllib.parse.urlparse(base).path)
+        cat_p = mirror_root / "series_catalog.json"
+        if not cat_p.is_file():
+            return []
+        all_series = json.loads(cat_p.read_text(encoding="utf-8"))
+        filtered: list[dict[str, Any]] = []
+        per_subj_cnt: dict[str, int] = {}
+        seen_sids: list[str] = []
+        for s in all_series:
+            coll = str(s.get("Collection", ""))
+            mod = str(s.get("Modality", "")).upper()
+            pid = str(s.get("PatientID", "")).strip()
+            if collections and coll not in collections:
+                continue
+            if imaging_modalities and mod not in imaging_modalities:
+                continue
+            if allowed_sids is not None and pid not in allowed_sids:
+                continue
+            if pid not in per_subj_cnt:
+                if max_subjects > 0 and len(seen_sids) >= max_subjects:
+                    continue
+                seen_sids.append(pid)
+                per_subj_cnt[pid] = 0
+            if max_series_per_subject > 0 and per_subj_cnt[pid] >= max_series_per_subject:
+                continue
+            per_subj_cnt[pid] += 1
+            filtered.append(s)
+        return filtered
+
+    planned: list[dict[str, Any]] = []
+    per_subj_cnt = {}
+    seen_sids = []
+
+    for coll in collections:
+        q_coll = urllib.parse.urlencode({"Collection": coll, "format": "json"})
+        try:
+            series_rows = _http_get_json(f"{base}/getSeries?{q_coll}")
+        except urllib.error.HTTPError as err:
+            print(f"[WARN:TCIA] Skipping {coll} (HTTP {err.code}).", file=sys.stderr)
+            continue
+        if not isinstance(series_rows, list):
+            continue
+
+        series_rows.sort(
+            key=lambda r: (
+                str(r.get("PatientID", "")),
+                str(r.get("StudyDate", "")),
+                str(r.get("SeriesInstanceUID", "")),
+            )
+        )
+        for s in series_rows:
+            mod = str(s.get("Modality", "")).upper()
+            pid = str(s.get("PatientID", "")).strip()
+            uid = str(s.get("SeriesInstanceUID", "")).strip()
+            if not pid or not uid:
+                continue
+            if imaging_modalities and mod not in imaging_modalities:
+                continue
+            if allowed_sids is not None and pid not in allowed_sids:
+                continue
+            if pid not in per_subj_cnt:
+                if max_subjects > 0 and len(seen_sids) >= max_subjects:
+                    continue
+                seen_sids.append(pid)
+                per_subj_cnt[pid] = 0
+            if max_series_per_subject > 0 and per_subj_cnt[pid] >= max_series_per_subject:
+                continue
+            per_subj_cnt[pid] += 1
+            s_copy = dict(s)
+            s_copy.setdefault("Collection", coll)
+            planned.append(s_copy)
+
+    return planned
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Download CPTAC (GDC clinical/MAF/VCF/pathology + TCIA 3D DICOM radiology) into datasets/cptac/1_raw."
+    )
+    p.add_argument("--dest", type=Path, default=None, help="Override datasets/cptac/1_raw.")
+    p.add_argument("--gdc-api-base", type=str, default=GDC_API_DEFAULT)
+    p.add_argument("--tcia-api-base", type=str, default=TCIA_API_DEFAULT)
+    p.add_argument("--projects", nargs="+", default=list(DEFAULT_GDC_PROJECTS), help="GDC project IDs (default: CPTAC-3 CPTAC-2).")
+    p.add_argument(
+        "--tcia-collections",
+        nargs="+",
+        default=list(DEFAULT_TCIA_COLLECTIONS),
+        help="TCIA radiology collections to pull.",
+    )
+    p.add_argument(
+        "--modalities",
+        nargs="+",
+        choices=("clinical", "genomics", "notes", "imaging"),
+        default=["clinical", "genomics", "notes", "imaging"],
+        help="Subset of CPTAC upstream modalities to fetch.",
+    )
+    p.add_argument(
+        "--imaging-modalities",
+        nargs="+",
+        default=list(DEFAULT_IMAGING_MODALITIES),
+        help="DICOM Modality filter on TCIA (default: MR CT).",
+    )
+    p.add_argument("--subjects", nargs="+", default=None, help="Optional CPTAC submitter_ids (e.g. C3L-00016).")
+    p.add_argument("--max-subjects", type=int, default=0, help="Cap number of subjects (0 = ALL).")
+    p.add_argument("--max-series-per-subject", type=int, default=4, help="Max TCIA DICOM series per subject (0 = ALL).")
+    p.add_argument("--require-gdc-overlap", action="store_true", help="Only pull TCIA scans for subjects present in GDC.")
+    p.add_argument("--include-controlled", action="store_true", help="Also pull controlled GDC VCFs (requires GDC token).")
+    p.add_argument("--gdc-token-file", type=Path, default=None, help="Path to chmod-600 NCI GDC token file.")
+    p.add_argument("--min-free-gb", type=float, default=MIN_LOCAL_FREE_GB_DEFAULT)
+    p.add_argument("--no-verify", action="store_true", help="Skip GDC MD5 checksum verification.")
+    p.add_argument("--dry-run", action="store_true", help="Query APIs and print download plan without writing raw archives.")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    raw_dir = cohort_raw_dir(__file__, args.dest)
+    req_mods = set(args.modalities)
+    projects = tuple(str(x).strip() for x in args.projects if str(x).strip())
+    collections = tuple(str(x).strip() for x in args.tcia_collections if str(x).strip())
+    im_mods = {str(m).strip().upper() for m in args.imaging_modalities if str(m).strip()}
+    explicit_sids = {str(s).strip() for s in args.subjects if str(s).strip()} if args.subjects else None
+
+    gdc_token = _resolve_gdc_token(args.gdc_token_file)
+    if args.include_controlled and not gdc_token and not args.gdc_api_base.startswith("file://"):
+        sys.exit(
+            "Error: --include-controlled requires an NCI GDC token. Set GDC_TOKEN in "
+            f"{DEFAULT_SECRETS_ENV} (chmod 600) or pass --gdc-token-file."
+        )
+    gdc_headers = {"X-Auth-Token": gdc_token} if gdc_token else {}
+
+    # 1. Discover GDC clinical cases
+    cases: list[dict[str, Any]] = []
+    if req_mods & {"clinical", "genomics", "notes"} or args.require_gdc_overlap:
+        cases = fetch_gdc_cases(args.gdc_api_base, projects=projects, max_subjects=args.max_subjects)
+        if explicit_sids is not None:
+            cases = [c for c in cases if str(c.get("submitter_id", "")) in explicit_sids]
+
+    gdc_sids = {str(c.get("submitter_id", "")).strip() for c in cases if c.get("submitter_id")}
+    allowed_sids = explicit_sids
+    if args.require_gdc_overlap and gdc_sids:
+        allowed_sids = (allowed_sids & gdc_sids) if allowed_sids is not None else gdc_sids
+    elif args.max_subjects > 0 and gdc_sids and allowed_sids is None:
+        allowed_sids = gdc_sids
+
+    # 2. Discover GDC genomic (MAF/VCF) and pathology report files
+    gdc_files = fetch_gdc_files_manifest(
+        args.gdc_api_base,
+        projects=projects,
+        want_genomics=("genomics" in req_mods),
+        want_notes=("notes" in req_mods),
+        include_controlled=args.include_controlled,
+    )
+    if allowed_sids is not None:
+        filtered_files: list[dict[str, Any]] = []
+        for gf in gdc_files:
+            f_cases = gf.get("cases") or []
+            f_sids = {str(c.get("submitter_id", "")).strip() for c in f_cases if isinstance(c, dict)}
+            # Cohort-wide aggregated somatic MAFs span many cases; keep if any case overlaps or if cohort-level MAF
+            if not f_sids or (f_sids & allowed_sids) or str(gf.get("data_format", "")).upper() == "MAF":
+                filtered_files.append(gf)
+        gdc_files = filtered_files
+
+    # 3. Discover TCIA 3D radiology series
+    tcia_series: list[dict[str, Any]] = []
+    if "imaging" in req_mods:
+        tcia_series = fetch_tcia_series_plan(
+            args.tcia_api_base,
+            collections=collections,
+            imaging_modalities=im_mods,
+            allowed_sids=allowed_sids,
+            max_subjects=args.max_subjects,
+            max_series_per_subject=args.max_series_per_subject,
+        )
+
+    gdc_bytes = sum(int(f.get("file_size") or 0) for f in gdc_files)
+    tcia_bytes = sum(int(s.get("FileSize") or 50 * (1024**2)) for s in tcia_series)
+    est_gb = (gdc_bytes + tcia_bytes) / (1024**3)
+
+    if args.dry_run:
+        print(
+            f"[DRY-RUN:cptac] Plan -> {raw_dir} (~{est_gb:.2f} GB estimated):\n"
+            f"  - GDC cases        : {len(cases):,} across {projects}\n"
+            f"  - GDC files        : {len(gdc_files):,} (controlled={args.include_controlled})\n"
+            f"  - TCIA 3D series   : {len(tcia_series):,} across {collections} (modalities={sorted(im_mods)})"
+        )
+        return 0
+
+    ensure_local_space(raw_dir, required_gb=est_gb, min_free_gb=args.min_free_gb)
+    gdc_dir = raw_dir / "gdc"
+    tcia_dir = raw_dir / "tcia"
+    gdc_dir.mkdir(parents=True, exist_ok=True)
+    tcia_dir.mkdir(parents=True, exist_ok=True)
+
+    if "clinical" in req_mods and cases:
+        cases_out = gdc_dir / "cases_clinical.json"
+        tmp_c = gdc_dir / ".tmp_cases_clinical.json"
+        tmp_c.write_text(json.dumps(cases, indent=2) + "\n", encoding="utf-8")
+        tmp_c.replace(cases_out)
+        print(f"[1_download:cptac] Saved {len(cases):,} GDC clinical/follow-up case records -> {cases_out}")
+
+    if gdc_files:
+        (gdc_dir / "files_manifest.json").write_text(json.dumps(gdc_files, indent=2) + "\n", encoding="utf-8")
+
+    gdc_base = args.gdc_api_base.rstrip("/")
+    dl_gdc = 0
+    for gf in gdc_files:
+        fid = str(gf["file_id"])
+        fname = Path(str(gf["file_name"])).name
+        fmt = str(gf.get("data_format", "")).upper()
+        md5 = str(gf.get("md5sum") or "") or None
+        f_cases = [c for c in (gf.get("cases") or []) if isinstance(c, dict) and c.get("submitter_id")]
+        primary_sid = str(f_cases[0]["submitter_id"]) if len(f_cases) == 1 else "_cohort"
+
+        if fmt == "MAF":
+            dst = gdc_dir / "maf" / f"{fid}_{fname}"
+        elif fmt == "VCF":
+            dst = gdc_dir / "vcf" / primary_sid / f"{fid}_{fname}"
+        else:
+            dst = gdc_dir / "pathology_reports" / primary_sid / f"{fid}_{fname}"
+
+        data_url = (
+            f"{gdc_base}/data/{fid}_{fname}"
+            if (gdc_base.startswith("file://") and not Path(urllib.parse.urlparse(f"{gdc_base}/data/{fid}").path).is_file())
+            else f"{gdc_base}/data/{fid}"
+        )
+        if _download_stream(
+            data_url,
+            dst,
+            headers=gdc_headers,
+            expected_md5=md5,
+            verify_checksums=not args.no_verify,
+        ):
+            dl_gdc += 1
+
+    dl_tcia = 0
+    tcia_base = args.tcia_api_base.rstrip("/")
+    if tcia_series:
+        meta_tmp = tcia_dir / ".tmp_series_metadata.jsonl"
+        with open(meta_tmp, "w", encoding="utf-8") as mfh:
+            for s in tcia_series:
+                coll = str(s.get("Collection", "CPTAC"))
+                pid = str(s["PatientID"]).strip()
+                uid = str(s["SeriesInstanceUID"]).strip()
+                dst_zip = tcia_dir / coll / pid / f"{uid}.zip"
+                s_rec = {**s, "rel_zip_path": dst_zip.relative_to(raw_dir).as_posix()}
+                mfh.write(json.dumps(s_rec) + "\n")
+
+                img_url = (
+                    f"{tcia_base}/series/{uid}.zip"
+                    if tcia_base.startswith("file://")
+                    else f"{tcia_base}/getImage?{urllib.parse.urlencode({'SeriesInstanceUID': uid})}"
+                )
+                if _download_stream(img_url, dst_zip, verify_checksums=False):
+                    dl_tcia += 1
+        meta_tmp.replace(tcia_dir / "series_metadata.jsonl")
+
+    print(
+        f"[DONE:cptac] Raw files ready in {raw_dir} | "
+        f"cases={len(cases):,} | gdc_files_fetched={dl_gdc:,}/{len(gdc_files):,} | "
+        f"tcia_series_fetched={dl_tcia:,}/{len(tcia_series):,}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
