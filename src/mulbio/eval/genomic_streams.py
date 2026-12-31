@@ -81,6 +81,17 @@ class ControlledCohort:
         fields.update(override)
         return fields
 
+    def to(self, device: torch.device | str) -> ControlledCohort:
+        """Move every stream to `device`. The probe is small, but not always CPU-sized."""
+        moved = {
+            name: getattr(self, name).to(device)
+            for name in (
+                "window_coords", "window_valid_mask", "token_ids", "dosages",
+                "ntv3_deltas", "is_ntv3_only", "token_mask", "factor",
+            )
+        }
+        return ControlledCohort(signal=self.signal, **moved)
+
     def take(self, index: torch.Tensor) -> ControlledCohort:
         return ControlledCohort(
             self.window_coords[index], self.window_valid_mask[index], self.token_ids[index],
@@ -175,6 +186,7 @@ def ridge_r2(latents: torch.Tensor, target: torch.Tensor, *, alpha: float = 1.0,
 
 
 def _encode(model: GenomicJEPA, cohort: ControlledCohort, **override: torch.Tensor) -> torch.Tensor:
+    """Encode on whatever device the model sits on; probes are run on GPUs too."""
     was_training = model.training
     model.eval()
     try:
@@ -183,7 +195,7 @@ def _encode(model: GenomicJEPA, cohort: ControlledCohort, **override: torch.Tens
     finally:
         model.train(was_training)
     assert isinstance(out, torch.Tensor)
-    return out
+    return out.detach().float().cpu()
 
 
 @dataclass(frozen=True)
@@ -352,17 +364,17 @@ def stochastic_views(
     token_ids = cohort.token_ids.clone()
     is_ntv3_only = cohort.is_ntv3_only.clone()
     vocab = int(token_ids.max().item()) + 1
+    # Drawn on CPU and moved, not drawn on the device: a CPU `generator` cannot
+    # seed a CUDA tensor, and keeping the draw on CPU keeps a run reproducible
+    # across devices rather than only within one.
+    draw = lambda: torch.rand(token_ids.shape, generator=generator).to(token_ids.device)  # noqa: E731
 
     if p_ntv3 > 0.0:
-        demoted = (torch.rand(token_ids.shape, generator=generator) < p_ntv3) & cohort.token_mask
+        demoted = (draw() < p_ntv3) & cohort.token_mask
         token_ids = torch.where(demoted, torch.zeros_like(token_ids), token_ids)
         is_ntv3_only = is_ntv3_only | demoted
     if p_split > 0.0:
-        split = (
-            (torch.rand(token_ids.shape, generator=generator) < p_split)
-            & cohort.token_mask
-            & (~is_ntv3_only)
-        )
+        split = (draw() < p_split) & cohort.token_mask & (~is_ntv3_only)
         token_ids = torch.where(split, (token_ids + 1).clamp(max=vocab), token_ids)
     return {"token_ids": token_ids, "is_ntv3_only": is_ntv3_only}
 
@@ -388,7 +400,8 @@ def fit_trunk(
     model.train()
 
     for step in range(steps):
-        batch = cohort.take(torch.randint(0, population, (batch_size,), generator=generator))
+        index = torch.randint(0, population, (batch_size,), generator=generator)
+        batch = cohort.take(index.to(cohort.token_ids.device))
         student = stochastic_views(batch, p_split=0.25, p_ntv3=0.15, generator=generator)
         teacher = stochastic_views(batch, p_split=0.05, p_ntv3=0.0, generator=generator)
         output = model.forward_window_jepa(

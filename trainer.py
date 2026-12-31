@@ -31,9 +31,20 @@ from typing import Any, Literal
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
+from torch.nn.parallel import DistributedDataParallel
+from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 
+from mulbio.device import configure_backend, describe_device, maybe_compile
+from mulbio.distributed import (
+    DistributedContext,
+    JEPADispatch,
+    init_distributed,
+    jepa_call,
+    shutdown_distributed,
+    unwrap,
+)
+from mulbio.device import resolve_device as _resolve_device
 from mulbio.data.utils import (
     discover_tier3_modalities as _tr_discover_tier3_modalities,
     format_dataset_label as _tr_format_dataset_label,
@@ -158,14 +169,14 @@ def seed_everything(seed: int) -> None:
 
 
 def resolve_device(requested: str = "auto") -> torch.device:
-    """Select `"cuda"`, `"mps"`, or `"cpu"` when `requested="auto"`."""
-    if requested != "auto":
-        return torch.device(requested)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
+    """Select `"cuda"`, `"mps"`, or `"cpu"` when `requested="auto"`.
+
+    Kept as a re-export so `trainer.resolve_device` stays importable; the single
+    implementation lives in `mulbio.device`, which every other entry point now
+    calls too. It used to live here and have one caller, which is how `mps`
+    ended up unreachable from every path but this one.
+    """
+    return _resolve_device(requested)
 
 
 def flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
@@ -315,6 +326,7 @@ def build_dataloaders(
     seed: int,
     device: torch.device,
     logger: logging.Logger,
+    distributed: DistributedContext | None = None,
 ) -> tuple[dict[str, DataLoader[Any]], SubjectSplitAssignment | None]:
     """
     Build `{"train": DataLoader, "val": DataLoader, "test": DataLoader}` from Tier-3
@@ -494,10 +506,23 @@ def build_dataloaders(
                 is_train = split_name == "train"
                 n_items = len(ds)
                 eff_bs = min(batch_size, n_items) if n_items > 0 else batch_size
+                # Under torchrun each rank must see a disjoint slice, or every rank
+                # trains on the whole epoch and the effective batch is a lie.
+                sampler = None
+                if distributed is not None and distributed.enabled and is_train and n_items > 0:
+                    sampler = DistributedSampler(
+                        ds,
+                        num_replicas=distributed.world_size,
+                        rank=distributed.rank,
+                        shuffle=True,
+                        seed=seed,
+                        drop_last=False,
+                    )
                 loaders[split_name] = DataLoader(
                     ds,
                     batch_size=max(1, eff_bs),
-                    shuffle=(is_train and n_items > 0),
+                    shuffle=(is_train and n_items > 0 and sampler is None),
+                    sampler=sampler,
                     num_workers=num_workers if n_items > 0 else 0,
                     pin_memory=pin_memory,
                     drop_last=(drop_last_train and is_train and n_items > eff_bs),
@@ -711,7 +736,7 @@ def forward_modality_batch(
                 if "patches" in p2
                 else _volume_to_patches(p2["volume"].to(device, non_blocking=True), ps, ch, mp)
             )
-            return model.forward_views(x1, x2, crop_scale=crop_scale, mask_ratio=view_mask)  # type: ignore[operator]
+            return jepa_call(model, "forward_views", x1, x2, crop_scale=crop_scale, mask_ratio=view_mask)
 
         if modality in {"ehr", "ehr_tab", "ehr_txt"}:
             vocab_size = int(model_cfg.get("vocab_size", 32768 if chosen == "ehr_txt" else 4096))
@@ -748,12 +773,17 @@ def forward_modality_batch(
 
             c1, v1, t1 = _prep_ehr(p1)
             c2, v2, t2 = _prep_ehr(p2)
-            return model.forward_views(c1, v1, t1, c2, v2, t2, trim_scale=trim_scale, mask_ratio=view_mask)  # type: ignore[operator]
+            return jepa_call(
+                model, "forward_views", c1, v1, t1, c2, v2, t2,
+                trim_scale=trim_scale, mask_ratio=view_mask,
+            )
     payload = _extract_modality_payload(modality, batch)
 
     if modality == "gen":
         if "student_token_ids" in payload:
-            return model.forward_window_jepa(  # type: ignore[operator]
+            return jepa_call(
+                model,
+                "forward_window_jepa",
                 window_coords=payload["window_coords"].to(device, non_blocking=True),
                 window_valid_mask=payload["window_valid_mask"].to(device, non_blocking=True),
                 student_token_ids=payload["student_token_ids"].to(device, non_blocking=True),
@@ -770,7 +800,7 @@ def forward_modality_batch(
             )
         pos = payload["positions"].to(device, non_blocking=True)
         dos = payload["dosages"].to(device, non_blocking=True).float()
-        return model.forward_jepa(pos, dos, mask_ratio=mask_ratio)  # type: ignore[operator]
+        return jepa_call(model, "forward_jepa", pos, dos, mask_ratio=mask_ratio)
     if modality == "im":
         if "patches" in payload:
             patches = payload["patches"].to(device, non_blocking=True).float()
@@ -784,7 +814,7 @@ def forward_modality_batch(
             )
         else:
             raise KeyError(f"Imaging payload missing 'volume' or 'patches'; keys={list(payload.keys())}")
-        return model.forward_jepa(patches, mask_ratio=mask_ratio)  # type: ignore[operator]
+        return jepa_call(model, "forward_jepa", patches, mask_ratio=mask_ratio)
 
     # EHR modalities: ehr_txt, ehr_tab, or legacy ehr
     vocab_size = int(model_cfg.get("vocab_size", 32768 if modality == "ehr_txt" else 4096))
@@ -824,7 +854,7 @@ def forward_modality_batch(
     # bug stayed invisible only because they set both to the same number. Falls back
     # to mask_ratio when unset, so behaviour is unchanged for configs that omit it.
     horizon = float(data_cfg.get("forecast_horizon_ratio", mask_ratio))
-    return model.forward_jepa(codes, vals, times, forecast_horizon_ratio=horizon)  # type: ignore[operator]
+    return jepa_call(model, "forward_jepa", codes, vals, times, forecast_horizon_ratio=horizon)
 
 
 @torch.no_grad()
@@ -925,7 +955,16 @@ def train_from_config(config_path: Path) -> Path:
     seed = int(train_cfg.get("seed", cfg.get("seed", 42)))
     seed_everything(seed)
     device = resolve_device(str(train_cfg.get("device", "auto")))
-    logger.info("Using device: %s | Modality: %s", device, modality)
+    dist_ctx, dist_device = init_distributed(requested_device=device)
+    if dist_device is not None:
+        device = dist_device
+    configure_backend(device, matmul_precision=str(train_cfg.get("matmul_precision", "high")))
+    logger.info("Using device: %s | Modality: %s", describe_device(device), modality)
+    if dist_ctx.enabled:
+        logger.info(
+            "Distributed: rank %d of %d (%s backend)",
+            dist_ctx.rank, dist_ctx.world_size, dist_ctx.backend,
+        )
 
     loaders, split_assignment = build_dataloaders(
         modality=modality,
@@ -935,6 +974,7 @@ def train_from_config(config_path: Path) -> Path:
         seed=seed,
         device=device,
         logger=logger,
+        distributed=dist_ctx,
     )
     train_loader = loaders["train"]
     val_loader = loaders.get("val")
@@ -950,11 +990,21 @@ def train_from_config(config_path: Path) -> Path:
         detail=f"modality={modality}",
     )
 
-    if split_assignment is not None:
+    if split_assignment is not None and dist_ctx.is_main:
         split_snapshot = output_dir / f"splits_seed{seed}.json"
         split_assignment.save_json(split_snapshot)
 
     model = build_model(modality, model_cfg).to(device)
+    model = maybe_compile(model, enabled=bool(train_cfg.get("compile", False)), device=device)
+    # `step_ema` and every checkpoint must reach the bare trunk; `train_model` is what
+    # the forward pass goes through, which is where DDP installs its gradient hooks.
+    train_model: torch.nn.Module = model
+    if dist_ctx.enabled:
+        train_model = DistributedDataParallel(
+            JEPADispatch(model),
+            device_ids=[dist_ctx.local_rank] if device.type == "cuda" else None,
+            find_unused_parameters=bool(train_cfg.get("ddp_find_unused_parameters", True)),
+        )
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     num_trainable = sum(p.numel() for p in trainable_params)
     logger.info("Initialized %s (%s trainable parameters)", model.__class__.__name__, f"{num_trainable:,}")
@@ -1010,6 +1060,7 @@ def train_from_config(config_path: Path) -> Path:
         or cfg.get("run_name")
         or f"{modality}-{time.strftime('%Y%m%d-%H%M%S')}"
     )
+    use_mlflow = use_mlflow and dist_ctx.is_main
     run_ctx = mlflow.start_run(run_name=run_name) if use_mlflow else nullcontext()
 
     global_step = 0
@@ -1029,6 +1080,9 @@ def train_from_config(config_path: Path) -> Path:
             mlflow.log_artifact(str(config_path))
 
         for epoch in range(1, epochs + 1):
+            sampler = getattr(train_loader, "sampler", None)
+            if isinstance(sampler, DistributedSampler):
+                sampler.set_epoch(epoch)
             model.train()
             epoch_loss_sum = 0.0
             epoch_batches = 0
@@ -1045,7 +1099,7 @@ def train_from_config(config_path: Path) -> Path:
                 with amp_ctx:
                     out = forward_modality_batch(
                         modality,
-                        model,
+                        train_model,
                         batch,
                         device=device,
                         mask_ratio=mask_ratio,
@@ -1141,26 +1195,38 @@ def train_from_config(config_path: Path) -> Path:
             tracked_loss = val_loss if val_loss is not None else mean_epoch_loss
             if tracked_loss < best_loss:
                 best_loss = tracked_loss
-                save_checkpoint(model, output_dir / "model_best", ckpt_provenance)
+                if dist_ctx.is_main:
+                    save_checkpoint(unwrap(model), output_dir / "model_best", ckpt_provenance)
 
             if epoch % save_every == 0 or epoch == epochs:
-                save_checkpoint(model, output_dir / f"model_epoch_{epoch:03d}", ckpt_provenance)
+                if dist_ctx.is_main:
+                    save_checkpoint(
+                        unwrap(model), output_dir / f"model_epoch_{epoch:03d}", ckpt_provenance
+                    )
 
-        final_ckpt = save_checkpoint(model, final_ckpt_stem, ckpt_provenance)
+        final_ckpt = (
+            save_checkpoint(unwrap(model), final_ckpt_stem, ckpt_provenance)
+            if dist_ctx.is_main
+            else final_ckpt_stem.with_suffix(".safetensors" if _HAS_SAFETENSORS else ".pt")
+        )
         # Stage 2 and 3 discover heads by `jepa_<head>` name, so publish the final weights
         # under that convention as well; without it nothing trainer.py produces is visible
         # to `submit_job.py --stage2-only`.
         head_name = "ehr_tab" if modality == "ehr" else modality
-        head_ckpt = save_checkpoint(model, output_dir / f"jepa_{head_name}", ckpt_provenance)
-        logger.info("Stage-2 discoverable head checkpoint: %s", head_ckpt)
-        resolved_cfg_out = output_dir / "config_resolved.json"
-        resolved_cfg_out.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        if dist_ctx.is_main:
+            head_ckpt = save_checkpoint(
+                unwrap(model), output_dir / f"jepa_{head_name}", ckpt_provenance
+            )
+            logger.info("Stage-2 discoverable head checkpoint: %s", head_ckpt)
+            resolved_cfg_out = output_dir / "config_resolved.json"
+            resolved_cfg_out.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
         if use_mlflow and bool(mlflow_cfg.get("log_checkpoints", False)):
             mlflow.log_artifact(str(final_ckpt))
 
         logger.info("Training finished! Best loss=%.5f | Final weights: %s", best_loss, final_ckpt)
 
+    shutdown_distributed(dist_ctx)
     return final_ckpt
 
 

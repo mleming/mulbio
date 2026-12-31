@@ -24,6 +24,8 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
+
 from mulbio.eval.reconstruction import detail_retention, psnr  # noqa: E402
 from mulbio.models.spatial_autoencoder import (  # noqa: E402
     ImagingSpatialAutoencoder,
@@ -392,11 +394,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
-    dev = (
-        torch.device(args.device)
-        if args.device != "auto"
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    dev = resolve_device(args.device)
+    configure_backend(dev)
+    print(f"[STAGE{args.stage}] device={describe_device(dev)}")
     if args.stage == "3a":
         return run_stage3a(cfg, dev, args.allow_synthetic_smoke, args.grid_override)
     return run_stage3b(cfg, dev, args.allow_synthetic_smoke, args.grid_override)

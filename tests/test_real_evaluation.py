@@ -447,3 +447,59 @@ def test_stage3_without_a_decoder_reports_why(tmp_path: Path) -> None:
     metrics = build_real_stage3(cohort, records, None, device=CPU)["metrics"]
     assert not metrics["reconstruction"]["available"]
     assert "--decoder-ckpt" in metrics["reconstruction"]["reason"]
+
+
+# ------------------------------------------------- batched encoding is the same encoding
+
+
+def test_batched_encoding_matches_one_subject_at_a_time(tmp_path: Path) -> None:
+    """Cohort encoding runs a chunk of subjects per forward pass; it must change nothing.
+
+    At batch size 1 a GPU spends its time on kernel launches rather than on the
+    model, which is why the loop batches -- but a throughput change that moved a
+    latent would invalidate every score downstream of it.
+    """
+    one = _cohort(tmp_path / "a", encode_batch_size=1)
+    many = _cohort(tmp_path / "b", encode_batch_size=16)
+
+    assert one.subject_ids == many.subject_ids
+    assert set(one.latents) == set(many.latents)
+    for mod, mat in one.latents.items():
+        # Not bit-identical: batched and unbatched matmuls take different kernels.
+        # The defect this guards against (a batch-size-seeded random crop inside
+        # `forward_jepa`) moved a subject's embedding by ~1e-01, so this tolerance
+        # sits four orders of magnitude below it. See test_encode_is_batch_invariant.
+        torch.testing.assert_close(
+            mat, many.latents[mod], rtol=1e-4, atol=1e-5,
+            msg=f"{mod} latents differ between batch size 1 and 16",
+        )
+        assert torch.equal(one.present[mod], many.present[mod]), f"{mod} presence mask differs"
+
+
+def test_an_unreadable_payload_does_not_take_its_batch_down_with_it(tmp_path: Path) -> None:
+    """One corrupt subject must cost one subject, whatever the batch size.
+
+    A batched forward fails for the whole chunk, so the loop re-runs a failed
+    chunk one subject at a time; without that, a single bad file would silently
+    drop everyone it happened to be batched beside.
+    """
+    root = tmp_path / "corrupt"
+    data = _write_tier3(root, {"adni": 20})
+    victim = sorted(data.glob("adni/3_tensor/*/ehr_tab/*.pt"))[3]
+    victim.write_bytes(b"not a torch file")
+
+    records = index_tier3_subjects(data)
+    encoders, specs = load_trunks(_write_trunks(root, seed=0), device=CPU, fallback_dim=DIM)
+    kept = {}
+    for batch_size in (1, 16):
+        cohort = load_evaluation_cohort(
+            records, encoders, specs, device=CPU, im_grid=16, ehr_seq_len=24,
+            encode_batch_size=batch_size,
+        )
+        kept[batch_size] = (cohort.subject_ids, cohort.present["ehr_tab"].clone())
+
+    assert kept[1][0] == kept[16][0], "batch size changed which subjects survived"
+    assert torch.equal(kept[1][1], kept[16][1]), "batch size changed which payloads were usable"
+    assert int(kept[16][1].sum()) == len(records) - 1, (
+        "exactly one subject had an unreadable ehr_tab payload, so exactly one should be missing it"
+    )

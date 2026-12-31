@@ -41,6 +41,7 @@ from mulbio.eval.genomic_streams import (  # noqa: E402
     fit_trunk,
     stochastic_views,
 )
+from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 
 STREAM_LABELS = {"ids": "token IDs", "ntv3": "NTv3 deltas", "dosage": "dosage"}
@@ -69,8 +70,8 @@ def run_attribution(args: argparse.Namespace) -> None:
         for seed in range(args.seeds):
             cohort = build_controlled_cohort(
                 args.subjects, signal=signal, seed=seed, ntv3_dim=args.ntv3_dim
-            )
-            model = _model(seed, args.ntv3_dim, args.vocab_size)
+            ).to(args.resolved_device)
+            model = _model(seed, args.ntv3_dim, args.vocab_size).to(args.resolved_device)
             fit_trunk(model, cohort, steps=args.steps, seed=seed)
             result = attribution(model, cohort)
             full.append(result.r2_full)
@@ -108,13 +109,13 @@ def run_losses(args: argparse.Namespace) -> None:
     for seed in range(args.seeds):
         cohort = build_controlled_cohort(
             args.subjects, signal="dosage", seed=seed, ntv3_dim=args.ntv3_dim
-        )
+        ).to(args.resolved_device)
         holdout = cohort.take(torch.arange(min(128, args.subjects)))
         generator = torch.Generator().manual_seed(99)
         student = stochastic_views(holdout, p_split=0.25, p_ntv3=0.15, generator=generator)
         teacher = stochastic_views(holdout, p_split=0.05, p_ntv3=0.0, generator=generator)
 
-        model = _model(seed, args.ntv3_dim, args.vocab_size)
+        model = _model(seed, args.ntv3_dim, args.vocab_size).to(args.resolved_device)
         fit_trunk(model, cohort, steps=args.steps, seed=seed)
         terms = decompose_losses(model, holdout, student=student, teacher=teacher)
         for key, value in vars(terms).items():
@@ -143,8 +144,13 @@ def main() -> int:
     parser.add_argument("--ntv3-dim", type=int, default=16)
     parser.add_argument("--vocab-size", type=int, default=256)
     parser.add_argument("--losses", action="store_true", help="also decompose the pretraining terms")
+    parser.add_argument("--device", default="auto",
+                        help="auto picks CUDA, then Apple MPS, then CPU.")
     args = parser.parse_args()
 
+    args.resolved_device = resolve_device(args.device)
+    configure_backend(args.resolved_device)
+    print(f"device={describe_device(args.resolved_device)}\n")
     run_attribution(args)
     if args.losses:
         run_losses(args)

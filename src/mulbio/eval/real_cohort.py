@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -248,6 +249,7 @@ def load_evaluation_cohort(
     test_fraction: float = 0.25,
     split_file: Path | None = None,
     min_target_coverage: int = 12,
+    encode_batch_size: int = 8,
 ) -> EvaluationCohort:
     """Encode real Tier-3 subjects through trained trunks and assemble their ground truth.
 
@@ -260,9 +262,12 @@ def load_evaluation_cohort(
 
     from mulbio.eval.covariates import build_covariate_table
     from mulbio.eval.real_data import (
-        encode_ehr_payload,
-        encode_gen_payload,
-        encode_im_payload,
+        encode_ehr_batch,
+        encode_gen_batch,
+        encode_im_batch,
+        prepare_ehr_payload,
+        prepare_gen_payload,
+        prepare_im_payload,
     )
 
     if not records:
@@ -284,39 +289,97 @@ def load_evaluation_cohort(
     per_modality: dict[str, list[torch.Tensor | None]] = {m: [] for m in encoders}
     failures: dict[str, int] = {}
 
+    def _note(mod: str, exc: BaseException) -> None:
+        key = f"{mod}:{type(exc).__name__}"
+        failures[key] = failures.get(key, 0) + 1
+
+    # `torch.load` on a truncated or non-torch file raises UnpicklingError, which is
+    # not an OSError or a ValueError and used to escape this handler entirely.
+    READ_ERRORS = (
+        OSError, KeyError, TypeError, ValueError, RuntimeError,
+        pickle.UnpicklingError, EOFError, AttributeError, IndexError,
+    )
+
+    # Pass 1: read and shape every payload on CPU. Kept separate from the forward
+    # pass so that a subject whose file is unreadable is still attributed to that
+    # subject, which a batched forward on its own could not do.
+    rows: list[tuple[Mapping[str, Any], dict[str, Any]]] = []
     for rec in records:
         files: Mapping[str, list[Path]] = rec["files"]
-        encoded: dict[str, torch.Tensor | None] = {}
-        for mod, enc in encoders.items():
+        prepared: dict[str, Any] = {}
+        for mod in encoders:
             paths = files.get(mod) or []
             if not paths:
-                encoded[mod] = None
+                prepared[mod] = None
                 continue
-            payload_path = paths[0]
             try:
-                payload = torch.load(payload_path, map_location="cpu", weights_only=False)
+                payload = torch.load(paths[0], map_location="cpu", weights_only=False)
                 if mod == "im":
                     spec = specs.get("im", {})
-                    vec, _ = encode_im_payload(
-                        enc, payload, int(spec.get("patch_size", 8)), im_grid, device
-                    )
+                    prepared[mod] = prepare_im_payload(
+                        payload, int(spec.get("patch_size", 8)), im_grid
+                    )[0]
                 elif mod == "gen":
-                    vec = encode_gen_payload(enc, payload, gen_seq_len, device)
+                    prepared[mod] = prepare_gen_payload(payload, gen_seq_len)
                 else:
                     spec = specs.get(mod, {})
-                    vec = encode_ehr_payload(
-                        enc, payload, int(spec.get("vocab_size", 512)), ehr_seq_len, device
+                    prepared[mod] = prepare_ehr_payload(
+                        payload, int(spec.get("vocab_size", 512)), ehr_seq_len
                     )
-                encoded[mod] = vec.detach().float().cpu()
-            except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-                failures[f"{mod}:{type(exc).__name__}"] = (
-                    failures.get(f"{mod}:{type(exc).__name__}", 0) + 1
-                )
-                encoded[mod] = None
+            except READ_ERRORS as exc:
+                _note(mod, exc)
+                prepared[mod] = None
+        if any(v is not None for v in prepared.values()):
+            rows.append((rec, prepared))
 
+    # Pass 2: one forward per chunk per modality. At batch size 1 a GPU spends
+    # its time on kernel launches rather than on the model, and a cohort is
+    # thousands of these.
+    encoded_rows: list[dict[str, torch.Tensor | None]] = [
+        {m: None for m in encoders} for _ in rows
+    ]
+    batch = max(1, int(encode_batch_size))
+
+    def _forward(mod: str, enc: Any, items: list[Any]) -> torch.Tensor:
+        if mod == "im":
+            return encode_im_batch(enc, torch.stack(items), device)
+        if mod == "gen":
+            return encode_gen_batch(
+                enc, torch.stack([x[0] for x in items]), torch.stack([x[1] for x in items]), device
+            )
+        return encode_ehr_batch(
+            enc,
+            torch.stack([x[0] for x in items]),
+            torch.stack([x[1] for x in items]),
+            torch.stack([x[2] for x in items]),
+            device,
+        )
+
+    for mod, enc in encoders.items():
+        indices = [i for i, (_, prep) in enumerate(rows) if prep[mod] is not None]
+        for lo in range(0, len(indices), batch):
+            group = indices[lo : lo + batch]
+            items = [rows[i][1][mod] for i in group]
+            try:
+                pooled = _forward(mod, enc, items)
+                for slot, i in enumerate(group):
+                    encoded_rows[i][mod] = pooled[slot].detach().float().cpu()
+            except READ_ERRORS as exc:
+                # Re-run the chunk one at a time so the failure lands on the
+                # subject that caused it rather than on everyone beside it.
+                _note(mod, exc)
+                for i in group:
+                    try:
+                        single = _forward(mod, enc, [rows[i][1][mod]])
+                        encoded_rows[i][mod] = single[0].detach().float().cpu()
+                    except READ_ERRORS as inner:
+                        _note(mod, inner)
+                        encoded_rows[i][mod] = None
+
+    for (rec, _prep), encoded in zip(rows, encoded_rows, strict=True):
         if all(v is None for v in encoded.values()):
             continue
-
+        files = rec["files"]
         subject_ids.append(str(rec["subject_id"]))
         cohort_of.append(str(rec["cohort"]))
         subject_dir = Path(next(iter(files.values()))[0]).parent

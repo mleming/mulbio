@@ -42,6 +42,7 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
         sys.path.insert(0, str(_p))
 
 from mulbio.stage_config import StageConfigError, apply_stage_config  # noqa: E402
+from mulbio.device import configure_backend, resolve_device  # noqa: E402
 
 #: Bumped when the layout of a results folder changes in a way stage 5 must notice.
 RESULTS_SCHEMA_VERSION = "1.0"
@@ -95,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-grid", type=int, default=32, help="Grid the decoder reconstructs at.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--encode-batch-size", type=int, default=8,
+                        help="Subjects per trunk forward pass during cohort encoding.")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "results",
                         help="Results root; this run writes <out>/<model-id>/.")
     parser.add_argument("--model-id", default="default", help="Folder name and the id stage 5 publishes under.")
@@ -125,9 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(exc)) from None
     args = parser.parse_args(raw)
 
-    device = torch.device(
-        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
-    )
+    device = resolve_device(args.device)
+    configure_backend(device)
     tier_root = Path(args.tier_root) if args.tier_root else (REPO_ROOT / "datasets")
     out_dir = Path(args.out) / args.model_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         records, encoders, specs, device=device,
         im_grid=int(args.im_grid), gen_seq_len=int(args.gen_seq_len),
         ehr_seq_len=int(args.ehr_seq_len), seed=int(args.seed), split_file=args.split_file,
+        encode_batch_size=int(args.encode_batch_size),
     )
     print(
         f"[STAGE4] Encoded {cohort.n} subjects "

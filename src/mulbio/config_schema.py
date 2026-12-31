@@ -68,8 +68,9 @@ SECTION_KEYS: dict[str, frozenset[str]] = {
     ),
     "training": frozenset(
         {
-            "amp", "batch_size", "device", "ema_momentum", "epochs", "grad_clip_norm",
-            "log_every_steps", "lr", "mask_ratio", "num_workers", "output_dir",
+            "amp", "batch_size", "compile", "ddp_find_unused_parameters", "device",
+            "ema_momentum", "epochs", "grad_clip_norm", "log_every_steps", "lr",
+            "mask_ratio", "matmul_precision", "num_workers", "output_dir",
             "save_every_epochs", "seed", "weight_decay",
         }
     ),

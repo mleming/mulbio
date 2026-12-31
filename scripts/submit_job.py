@@ -1327,11 +1327,11 @@ def run_stage2_only(argv: list[str]) -> int:
     from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
 
-    device = (
-        torch.device(args.device)
-        if args.device != "auto"
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    _ensure_src_path()
+    from mulbio.device import configure_backend, resolve_device
+
+    device = resolve_device(args.device)
+    configure_backend(device)
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2034,11 +2034,11 @@ def run_stage3_only(argv: list[str]) -> int:
     if not args.fusion_ckpt.is_file():
         raise FileNotFoundError(f"Stage 2 fusion checkpoint not found: {args.fusion_ckpt}")
 
-    device = (
-        torch.device(args.device)
-        if args.device != "auto"
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    _ensure_src_path()
+    from mulbio.device import configure_backend, resolve_device
+
+    device = resolve_device(args.device)
+    configure_backend(device)
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 

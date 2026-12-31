@@ -35,6 +35,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from mulbio.device import configure_backend, describe_device, resolve_device  # noqa: E402
+
 from mulbio.eval.leaderboard import (
     LeaderboardReport,
     evaluate_longitudinal_latent_predictions,
@@ -191,7 +193,9 @@ def main() -> int:
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
     modality = str(cfg["model"]["modality"])
     embed_dim = int(cfg["model"].get("embed_dim", 256))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = resolve_device("auto")
+    configure_backend(device)
+    print(f"[LEADERBOARD] device={describe_device(device)}")
 
     import trainer  # Reuse repository's exact build_dataloaders, build_model & forward_modality_batch
 

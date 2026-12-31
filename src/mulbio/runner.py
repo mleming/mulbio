@@ -26,6 +26,7 @@ from typing import Any
 
 import torch
 
+from mulbio.device import configure_backend, resolve_device
 from mulbio.inputs import NIFTI_SUFFIXES, MissingImagingDependency, require_nibabel
 from mulbio.pipeline import (
     DECODER_IDS,
@@ -79,7 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--offline", action="store_true", help="Never reach the network.")
     w.add_argument("--allow-untrained", action="store_true",
                    help="Proceed with randomly initialised components; output is labelled as such.")
-    w.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    w.add_argument("--device", default="auto",
+                   help="auto picks CUDA, then Apple MPS, then CPU.")
     w.add_argument("--latent-dim", type=int, default=256)
     w.add_argument("--grid", type=int, default=64, help="Cubic grid for imaging output.")
     p.add_argument("--json-meta", action="store_true", help="Also write <output>.meta.json.")
@@ -153,12 +155,14 @@ def main(argv: list[str] | None = None) -> int:
 
     needed_decoders: tuple[str, ...] = () if target == "latent" else (target,)
     needed_encoders = (source_mod,) if source_mod else ()
+    device = resolve_device(args.device)
+    configure_backend(device)
     models: LoadedModels = load_models(
         modalities=needed_encoders,
         decoders=needed_decoders,
         weights_dir=args.weights,
         cache_dir=args.cache_dir,
-        device=args.device,
+        device=str(device),
         latent_dim=args.latent_dim,
         im_grid=args.grid,
         offline=args.offline,

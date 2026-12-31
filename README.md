@@ -268,6 +268,28 @@ Requires the `text` extra: `pip install "mulbio[text]"`.
 - **Only the embedding source changes.** The value projection, time MLP, temporal transformer,
   JEPA masking and EMA target are untouched.
 
+## Hardware
+
+`--device auto` (the default everywhere) picks CUDA, then Apple MPS, then CPU.
+Mixed precision, pinned host memory and TF32 matmuls switch on by themselves on
+CUDA and stay off elsewhere. Pass `--device cpu` to force it.
+
+Multi-GPU training runs under `torchrun`, which shards each epoch with a
+`DistributedSampler` and all-reduces gradients; rank 0 alone writes checkpoints,
+split snapshots and MLflow records:
+
+```bash
+torchrun --nproc_per_node=4 trainer.py configs/stage1_im_brain_auto.json
+```
+
+Optional `training` config keys: `matmul_precision` (`"high"` by default,
+`"highest"` to keep strict fp32), `compile` (`torch.compile`, off by default --
+it costs a warmup of minutes and recompiles on every new input shape), and
+`ddp_find_unused_parameters`.
+
+Stage-4 evaluation encodes `--encode-batch-size` subjects per forward pass (8 by
+default); the result does not depend on it.
+
 ## Training stages
 
 [`scripts/submit_job.py`](scripts/submit_job.py) is an arrow-key `curses` launcher and live `PGID`

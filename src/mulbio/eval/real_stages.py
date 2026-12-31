@@ -319,7 +319,7 @@ def build_real_stage1(
     """
     import torch
 
-    from mulbio.eval.real_data import encode_gen_payload, encode_im_payload
+    from mulbio.eval.real_data import encode_gen_payload, prepare_im_payload
 
     per_modality: dict[str, Any] = {}
     subset = list(records)[:max_subjects]
@@ -338,22 +338,14 @@ def build_real_stage1(
                 payload = torch.load(paths[0], map_location="cpu", weights_only=False)
                 with torch.no_grad():
                     if mod == "im":
-                        # Re-patchify through the shared helper, then run the masked pass.
-                        _, volume = encode_im_payload(
-                            enc, payload, int(spec.get("patch_size", 8)), im_grid, device
+                        # `prepare_im_payload` already returns the patches; deriving
+                        # them a second time here is how two copies drift apart.
+                        patches, _volume = prepare_im_payload(
+                            payload, int(spec.get("patch_size", 8)), im_grid
                         )
-                        patch = int(spec.get("patch_size", 8))
-                        vol = volume.unsqueeze(0)
-                        chunks = vol.unfold(2, patch, patch).unfold(3, patch, patch).unfold(
-                            4, patch, patch
+                        out = enc.forward_jepa(
+                            patches.unsqueeze(0).to(device), mask_ratio=mask_ratio
                         )
-                        n_patches = (im_grid // patch) ** 3
-                        patches = (
-                            chunks.permute(0, 2, 3, 4, 1, 5, 6, 7)
-                            .contiguous()
-                            .view(1, n_patches, -1)
-                        )
-                        out = enc.forward_jepa(patches, mask_ratio=mask_ratio)
                     elif mod == "gen":
                         encode_gen_payload(enc, payload, gen_seq_len, device)
                         positions = payload.get("positions", payload.get("common_positions"))

@@ -23,9 +23,15 @@ from mulbio.provenance import describe_provenance, require_real_data
 
 __all__ = [
     "MODALITIES",
+    "encode_ehr_batch",
     "encode_ehr_payload",
+    "encode_gen_batch",
     "encode_gen_payload",
+    "encode_im_batch",
     "encode_im_payload",
+    "prepare_ehr_payload",
+    "prepare_gen_payload",
+    "prepare_im_payload",
     "extract_days_from_t0",
     "extract_head_state_dict",
     "index_tier3_subjects",
@@ -332,7 +338,14 @@ def extract_days_from_t0(payload: Any, fallback_path: Path | None = None) -> flo
     return 0.0
 
 
-def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
+def prepare_im_payload(payload: Any, patch_size: int, grid_size: int) -> tuple[Any, Any]:
+    """Normalise an imaging payload to `(patches [N, C*P^3], volume [C, G, G, G])`.
+
+    Split out of `encode_im_payload` so that many subjects can cross the trunk in
+    one forward pass. Shape work stays on the payload's own device, which is CPU
+    (`index_tier3_subjects` loads with `map_location="cpu"`), so the interpolation
+    no longer serialises against the GPU forward it used to precede.
+    """
     import torch.nn.functional as F
 
     vol = payload["volume"] if (isinstance(payload, dict) and "volume" in payload) else payload
@@ -343,17 +356,16 @@ def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int
         v = v.unsqueeze(0)
     if v.shape[-1] != grid_size or v.shape[-2] != grid_size or v.shape[-3] != grid_size:
         v = F.interpolate(v, size=(grid_size, grid_size, grid_size), mode="trilinear", align_corners=False)
-    v = v.to(device)
     # Patchify (1, C, G, G, G) -> (1, N_patches, C * P^3)
     p = patch_size
     patches = v.unfold(2, p, p).unfold(3, p, p).unfold(4, p, p)
     num_p = (grid_size // p) ** 3
     patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).contiguous().view(1, num_p, -1)
-    out = enc_im.forward_jepa(patches, mask_ratio=0.0)
-    return out.pooled_embedding.squeeze(0), v.squeeze(0)
+    return patches.squeeze(0), v.squeeze(0)
 
 
-def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
+def prepare_gen_payload(payload: Any, seq_len: int) -> tuple[Any, Any]:
+    """Normalise a genomic payload to `(positions [L], dosages [L])`."""
     import torch
 
     if isinstance(payload, dict):
@@ -375,12 +387,11 @@ def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) ->
         last_pos = int(pos[-1].item()) if pos.numel() > 0 else 0
         pos = torch.cat([pos, last_pos + torch.arange(1, pad_n + 1, dtype=torch.long)])
         dos = torch.cat([dos, torch.zeros(pad_n, dtype=torch.float32)])
-
-    out = enc_gen.forward_jepa(pos.unsqueeze(0).to(device), dos.unsqueeze(0).to(device), mask_ratio=0.0)
-    return out.pooled_embedding.squeeze(0)
+    return pos, dos
 
 
-def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
+def prepare_ehr_payload(payload: Any, vocab_size: int, seq_len: int) -> tuple[Any, Any, Any]:
+    """Normalise an EHR payload to `(codes [L], values [L], times [L])`."""
     import torch
 
     codes = None
@@ -416,14 +427,61 @@ def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int
         vals = torch.cat([vals, torch.zeros(pad, dtype=torch.float32)])
         last_t = float(times[-1].item()) if n > 0 else 0.0
         times = torch.cat([times, torch.full((pad,), last_t, dtype=torch.float32)])
+    return codes, vals, times
 
-    out = enc_ehr.forward_jepa(
-        codes.unsqueeze(0).to(device),
-        vals.unsqueeze(0).to(device),
-        times.unsqueeze(0).to(device),
-        forecast_horizon_ratio=0.25,
-    )
-    return out.pooled_embedding.squeeze(0)
+
+# These call each trunk's `encode`, not `forward_jepa(..., mask_ratio=0.0)`.
+#
+# `forward_jepa` is the pretraining objective's forward pass, and it draws a
+# random view whatever the mask ratio: `ImagingJEPA._trim_and_mask_patches`
+# takes a contiguous crop of `crop_scale` (0.40-0.90) BEFORE applying the mask,
+# so `mask_ratio=0.0` still kept about 42% of a scan. Worse, in eval mode each
+# trunk seeds that draw with the batch size -- `manual_seed(1337 + view_slot *
+# 997 + bsz)` and its siblings -- so the same subject encoded alone and encoded
+# beside five others came out 10% apart, and a cohort's latents depended on how
+# the loop happened to chunk it.
+#
+# `encode` runs the context encoder over the whole input with no sampling. It is
+# bit-identical across batch sizes, which is what makes batching safe, and it is
+# what "embed this subject" should have meant all along. `real_stages` still
+# calls `forward_jepa` with a real mask ratio: measuring the masked objective is
+# exactly what it is for.
+
+
+def encode_im_batch(enc_im: Any, patches: Any, device: Any) -> Any:
+    """Encode stacked imaging patches `[B, N, D]` into pooled embeddings `[B, E]`."""
+    return enc_im.encode(patches.to(device))
+
+
+def encode_gen_batch(enc_gen: Any, positions: Any, dosages: Any, device: Any) -> Any:
+    """Encode stacked genomic `[B, L]` tensors into pooled embeddings `[B, E]`."""
+    return enc_gen.encode(positions.to(device), dosages.to(device))
+
+
+def encode_ehr_batch(enc_ehr: Any, codes: Any, values: Any, times: Any, device: Any) -> Any:
+    """Encode stacked EHR `[B, L]` tensors into pooled embeddings `[B, E]`."""
+    return enc_ehr.encode(codes.to(device), values.to(device), times.to(device))
+
+
+def encode_im_payload(enc_im: Any, payload: Any, patch_size: int, grid_size: int, device: Any) -> Any:
+    """Single-subject imaging encode. Returns `(pooled [E], volume [C, G, G, G])` on `device`."""
+    patches, volume = prepare_im_payload(payload, patch_size, grid_size)
+    pooled = encode_im_batch(enc_im, patches.unsqueeze(0), device)
+    return pooled.squeeze(0), volume.to(device)
+
+
+def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
+    """Single-subject genomic encode. Returns pooled `[E]`."""
+    pos, dos = prepare_gen_payload(payload, seq_len)
+    return encode_gen_batch(enc_gen, pos.unsqueeze(0), dos.unsqueeze(0), device).squeeze(0)
+
+
+def encode_ehr_payload(enc_ehr: Any, payload: Any, vocab_size: int, seq_len: int, device: Any) -> Any:
+    """Single-subject EHR encode. Returns pooled `[E]`."""
+    codes, vals, times = prepare_ehr_payload(payload, vocab_size, seq_len)
+    return encode_ehr_batch(
+        enc_ehr, codes.unsqueeze(0), vals.unsqueeze(0), times.unsqueeze(0), device
+    ).squeeze(0)
 
 
 def load_stage2(path: Path, *, device: Any, allow_simulated: bool = False) -> dict[str, Any]:

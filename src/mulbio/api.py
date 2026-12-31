@@ -22,6 +22,8 @@ from typing import Any, cast
 
 import torch
 
+from mulbio.device import configure_backend, resolve_device
+
 
 @dataclass
 class TimedInput:
@@ -43,7 +45,7 @@ class ConditioningBundle:
 @dataclass
 class MulbioConfig:
     cache_dir: Path = Path.home() / ".cache" / "mulbio"
-    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+    device: str = "auto"
     latent_dim: int = 512
     ode_steps: int = 8
     genome_build: str = "GRCh38"
@@ -153,7 +155,8 @@ class MulbioPipeline:
         tab_decoder: Callable[[torch.Tensor, list[str] | None, ConditioningBundle | None], dict[str, float]] | None = None,
     ) -> None:
         self.cfg = config or MulbioConfig()
-        self.device = torch.device(self.cfg.device)
+        self.device = resolve_device(self.cfg.device)
+        configure_backend(self.device)
         self.im_encoder = im_encoder
         self.im_decoder = im_decoder
         self.predictor = predictor
@@ -307,7 +310,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--note-decoder-ckpt", type=Path, default=None,
                    help="Trained LatentTextDecoder, written by scripts/train_text_decoder.py. "
                         "Without one, `generate_notes` reports that no decoder is loaded.")
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--device", default="auto",
+                   help="auto picks CUDA, then Apple MPS, then CPU.")
     p.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "mulbio")
     return p
 
@@ -315,13 +319,15 @@ def build_cli_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_cli_parser().parse_args(argv)
     context = load_context_bundle(args)
+    device = resolve_device(args.device)
+    configure_backend(device)
     note_decoder = None
     if getattr(args, "note_decoder_ckpt", None) is not None:
         from mulbio.models.text_decoder import load_note_decoder
 
-        note_decoder = load_note_decoder(args.note_decoder_ckpt, device=args.device)
+        note_decoder = load_note_decoder(args.note_decoder_ckpt, device=device)
     pipe = build_pipeline(
-        MulbioConfig(cache_dir=args.cache_dir, device=args.device, genome_build=args.genome_build),
+        MulbioConfig(cache_dir=args.cache_dir, device=str(device), genome_build=args.genome_build),
         note_decoder=note_decoder,
     )
 

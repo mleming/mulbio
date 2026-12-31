@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     import torch.nn.functional as F
 
     from mulbio.eval.real_data import index_tier3_subjects, load_trunks
+    from mulbio.device import configure_backend, resolve_device
     from mulbio.models.text_decoder import (
         BYTE_VOCAB_SIZE,
         LatentTextDecoder,
@@ -65,9 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     from mulbio.provenance import make_provenance
 
     args = build_parser().parse_args(argv)
-    device = torch.device(
-        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
-    )
+    device = resolve_device(args.device)
+    configure_backend(device)
     tier_root = Path(args.tier_root) if args.tier_root else (REPO_ROOT / "datasets")
 
     records = index_tier3_subjects(

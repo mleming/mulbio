@@ -23,6 +23,7 @@ from mulbio.data.splits import (
     build_pair_dataset_splits,
     build_subject_dataset_splits,
 )
+from mulbio.device import default_pin_memory
 
 
 def load_experiment_config(config_or_path: str | Path | Mapping[str, Any]) -> dict[str, Any]:
@@ -94,7 +95,9 @@ def build_dataloaders_from_config(
     loader_cfg = dict(data_cfg.get("loader", {}))
     batch_size = int(loader_cfg.get("batch_size", 4))
     num_workers = int(loader_cfg.get("num_workers", 2))
-    pin_memory = bool(loader_cfg.get("pin_memory", True))
+    # Pinning only helps a CUDA host-to-device copy; on CPU or MPS it costs a
+    # page-locked staging copy per batch and makes PyTorch warn on every loader.
+    pin_memory = bool(loader_cfg.get("pin_memory", default_pin_memory()))
     drop_last_train = bool(loader_cfg.get("drop_last_train", False))
 
     loaders: dict[str, DataLoader[Any]] = {}
