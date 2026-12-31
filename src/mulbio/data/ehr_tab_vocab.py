@@ -263,14 +263,20 @@ def resolve_ehr_feature_token_id(
         tid = CONCEPT_TO_TOKEN_ID[canonical]
         return min(tid, max(1, vocab_size - 1))
 
-    # Hash cohort-specific features into [CANONICAL_ID_LIMIT, vocab_size - 1]
-    span = max(1, vocab_size - CANONICAL_ID_LIMIT)
+    # Hash cohort-specific features into [CANONICAL_ID_LIMIT, vocab_size - 1].
+    # A vocabulary at or below the canonical limit leaves no room for that range:
+    # `vocab_size - CANONICAL_ID_LIMIT` goes non-positive, the span clamps to 1,
+    # and every cohort-specific feature collapses onto a single id outside the
+    # vocabulary. Such a configuration has no canonical/hashed split to preserve,
+    # so hash across the whole vocabulary instead of off the end of it.
+    lo = CANONICAL_ID_LIMIT if vocab_size > CANONICAL_ID_LIMIT else 1
+    span = max(1, vocab_size - lo)
     ds_prefix = f"{dataset.strip().lower()}:" if dataset.strip() else ""
     key_str = feature_key.strip()
     namespaced = key_str if (":" in key_str or not ds_prefix) else f"{ds_prefix}{key_str}"
     digest = hashlib.blake2b(namespaced.encode("utf-8"), digest_size=8).digest()
     bucket = int.from_bytes(digest, "little") % span
-    return CANONICAL_ID_LIMIT + bucket
+    return lo + bucket
 
 
 def resolve_ehr_feature_token_ids(
