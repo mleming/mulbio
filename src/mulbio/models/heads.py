@@ -112,5 +112,15 @@ class PhenotypeProbeHead(nn.Module):
         self.proj = nn.Linear(latent_dim, num_targets)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """Return raw outcome logits `(batch, num_targets)`."""
+        """Return raw outcome logits `(batch, num_targets)`.
+
+        Args:
+            z: Patient latent vectors `(B, embed_dim)`, typically the pooled
+                output of a trunk's `encode`.
+
+        Returns:
+            Unnormalized logits `(B, num_targets)`. These are raw scores, not
+            probabilities -- pair them with a loss that applies its own sigmoid
+            or softmax rather than activating them here and again in the loss.
+        """
         return self.proj(F.layer_norm(z, (z.shape[-1],)))

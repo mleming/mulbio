@@ -188,7 +188,41 @@ class TypedSetTokenEmbedder(nn.Module):
         is_ntv3_only: torch.Tensor,
         token_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return `(element_embeddings [B, W, M, D], safe_token_mask [B, W, M])`."""
+        """Return `(element_embeddings [B, W, M, D], safe_token_mask [B, W, M])`.
+
+        Routes each variant down one of three paths, which is the core of the
+        two-stream design:
+
+        - a variant with a learned grammar id and no functional vector uses the
+          id embedding alone (type `SET_TYPE_MACRO_ID`);
+        - a variant with both is a gated sum of the two (type hybrid), the gate
+          being learned per element;
+        - a variant with no usable id falls back to a single shared `rare` token
+          plus its functional vector (type rare/shattered). That vector is the
+          only thing distinguishing one such variant from another, so a zeroed
+          `ntv3_deltas` collapses them all onto the same point.
+
+        Ids on rare and padded slots are zeroed and clamped before the embedding
+        lookup, so an id past `vocab_size` cannot index out of range here -- it
+        is silently treated as absent rather than raising.
+
+        Args:
+            token_ids: Learned grammar ids `(B, W, M)`, long. 0 means the variant
+                has no learned id and belongs to the functional-vector stream.
+            dosages: Allele dosages `(B, W, M)`, float.
+            ntv3_deltas: Per-variant functional vectors `(B, W, M, ntv3_dim)`,
+                float. A vector is treated as present when its largest absolute
+                component exceeds 1e-6, so exact zeros read as absent.
+            is_ntv3_only: Bool `(B, W, M)`, True to force a variant onto the
+                functional stream even if it carries an id.
+            token_mask: Bool `(B, W, M)`, True at real variants; False is padding.
+
+        Returns:
+            A tuple of element embeddings `(B, W, M, embed_dim)` and
+            `safe_token_mask` `(B, W, M)`. The mask is the input mask with at
+            least one position kept valid per window, because a window that is
+            entirely padding makes attention over it undefined.
+        """
         active = token_mask.bool()
         ntv3_only = is_ntv3_only.bool() & active
         has_valid_id = active & (~ntv3_only) & (token_ids > 0)
@@ -327,7 +361,23 @@ class WindowSetPooler(nn.Module):
     def forward(
         self, elem_tokens: torch.Tensor, safe_token_mask: torch.Tensor
     ) -> torch.Tensor:
-        """Pool `[B, W, M, D]` unordered set tokens into `[B, W, D]` window representations."""
+        """Pool `[B, W, M, D]` unordered set tokens into `[B, W, D]` window representations.
+
+        Set attention followed by multi-query pooling, so the result does not
+        depend on the order variants happen to appear in within a window -- which
+        matters because a window is a set of co-located variants, not a sequence.
+
+        Args:
+            elem_tokens: Element embeddings `(B, W, M, embed_dim)`, as returned by
+                `TypedSetTokenEmbedder`.
+            safe_token_mask: Bool `(B, W, M)`, True at real variants. Pass the
+                mask returned alongside the embeddings rather than the raw input
+                mask: an all-padding window would otherwise mask every key and
+                produce NaNs out of the attention.
+
+        Returns:
+            Window representations `(B, W, embed_dim)`.
+        """
         bsz, num_win, max_tok, dim = elem_tokens.shape
         flat_x = elem_tokens.reshape(bsz * num_win, max_tok, dim)
         flat_pad = ~safe_token_mask.reshape(bsz * num_win, max_tok)

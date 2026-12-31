@@ -141,7 +141,19 @@ _BODY_PART_ALIASES: dict[str, str] = {
 def normalize_body_part(
     body_part: str | None, default: str = DEFAULT_IMAGING_BODY_PART
 ) -> str:
-    """Normalize an anatomical region label onto `CANONICAL_BODY_PARTS`."""
+    """Normalize an anatomical region label onto `CANONICAL_BODY_PARTS`.
+
+    Cohorts spell the same region differently, so this maps the variants onto one
+    canonical label and keeps a pooled run from treating them as separate regions.
+
+    Args:
+        body_part: Raw label as the cohort recorded it. None, empty and
+            whitespace-only all fall back to `default`.
+        default: Label returned when the input is missing or unrecognised.
+
+    Returns:
+        A member of `CANONICAL_BODY_PARTS`, or `default` when nothing matched.
+    """
     if not body_part:
         return default
     cleaned = body_part.strip().lower().replace("-", "_").replace(" ", "_")
@@ -157,7 +169,19 @@ def normalize_body_part(
 def extract_im_body_part(
     rel_path: object, default: str = DEFAULT_IMAGING_BODY_PART
 ) -> str:
-    """Extract `<body_part>` from `im/<body_part>/<file>` or `<sid>/im/<body_part>/<file>`."""
+    """Extract `<body_part>` from `im/<body_part>/<file>` or `<sid>/im/<body_part>/<file>`.
+
+    Args:
+        rel_path: Path relative to the modality root, as a `Path` or a string.
+            Both the bare `im/...` layout and the subject-prefixed one are
+            recognised.
+        default: Returned when the path does not match either layout, so a file
+            in an unexpected location is grouped under the default region rather
+            than failing the run.
+
+    Returns:
+        The normalized body part, already passed through `normalize_body_part`.
+    """
     parts = [p for p in str(rel_path).replace("\\", "/").split("/") if p and p != "."]
     if "im" in parts:
         idx = parts.index("im")

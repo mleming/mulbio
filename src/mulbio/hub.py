@@ -242,7 +242,25 @@ DEFAULT_CADD_HF_FILENAME = "cached_lookup_SNVs.tsv.gz"
 
 
 def parse_cadd_hf_spec(spec: str) -> tuple[str, str]:
-    """Parse `'hf'`, `'hf:<org>/<repo>'`, or `'hf:<org>/<repo>:<filename>'` into `(repo_id, filename)`."""
+    """Parse `'hf'`, `'hf:<org>/<repo>'`, or `'hf:<org>/<repo>:<filename>'` into `(repo_id, filename)`.
+
+    The bare `'hf'` form resolves against `MULBIO_CADD_HF_REPO` and
+    `MULBIO_CADD_HF_FILENAME` when those are set, falling back to
+    `DEFAULT_CADD_HF_REPO` and `DEFAULT_CADD_HF_FILENAME`. That is how a site
+    points the pipeline at an internal mirror without editing code or configs.
+
+    Args:
+        spec: The specification string. Case-insensitive in its `hf` prefix, and
+            surrounding whitespace in the repo and filename parts is stripped.
+
+    Returns:
+        A `(repo_id, filename)` pair.
+
+    Raises:
+        ValueError: If `spec` is not an `hf` specification. Callers that accept
+            several source kinds should test with `is_cadd_auto_spec` first
+            rather than relying on this to classify for them.
+    """
     import os
 
     s = spec.strip()
@@ -267,7 +285,35 @@ def download_cadd_from_hf(
     token: str | None = None,
     local_files_only: bool = False,
 ) -> Path:
-    """Download and cache a CADD lookup TSV from Hugging Face Hub (tries dataset repo, then model repo)."""
+    """Download and cache a CADD lookup TSV from Hugging Face Hub (tries dataset repo, then model repo).
+
+    A pre-cached table avoids the ~81.5 GB whole-genome download that the
+    upstream CADD release requires, which is the usual reason to go through the
+    Hub at all.
+
+    Args:
+        spec: An `hf` specification as accepted by `parse_cadd_hf_spec`.
+        revision: Git revision in the repository -- a branch, tag or commit.
+            Pin this to a commit for a reproducible build; `main` can move
+            underneath a cohort that was annotated earlier.
+        cache_dir: Where to cache the download. None uses the Hub's own cache.
+            Point this off the home partition when the table is large.
+        token: Hub access token for a private repository. None uses the ambient
+            credentials, so a logged-in environment needs nothing here.
+        local_files_only: When True, resolve only from the local cache and never
+            reach the network. Use this for an offline or air-gapped run; it
+            raises rather than silently returning a stale file if the cache
+            misses.
+
+    Returns:
+        Path to the cached TSV on local disk.
+
+    Raises:
+        RuntimeError: If the file could not be fetched as either a dataset or a
+            model repository. The message carries the last underlying error,
+            which is what distinguishes a missing file from an auth failure or,
+            under `local_files_only`, a cache miss.
+    """
     repo_id, filename = parse_cadd_hf_spec(spec)
     last_err: Exception | None = None
     for repo_type in ("dataset", "model"):
@@ -298,7 +344,35 @@ def upload_cadd_to_hf(
     private: bool = True,
     token: str | None = None,
 ) -> str:
-    """Upload a local CADD lookup TSV (and optional `.tbi` index) to Hugging Face Hub."""
+    """Upload a local CADD lookup TSV (and optional `.tbi` index) to Hugging Face Hub.
+
+    The companion to `download_cadd_from_hf`: this is how a cohort-scoped subset,
+    built once, is shared so collaborators do not each rebuild it. A sibling
+    `.tbi` index is uploaded alongside the table when one exists next to it, since
+    the table is of little use for range queries without it.
+
+    Args:
+        local_path: The TSV to upload. Its sibling `<name>.tbi` is included when
+            present.
+        repo_id: Destination repository as `<org>/<name>`. None falls back to the
+            configured default, as `parse_cadd_hf_spec` resolves it.
+        filename: Name to store the table under. None keeps the local filename,
+            which is what `download_cadd_from_hf` will later look for -- rename
+            only if the consuming spec names the new filename too.
+        repo_type: `dataset` or `model`. A lookup table is data, so the default
+            is `dataset`; the download path tries dataset first for that reason.
+        private: Whether to create the repository private. Left True by default
+            because CADD's own licence restricts redistribution -- make a
+            repository public only if the licence for its contents allows it.
+        token: Hub access token with write permission. None uses the ambient
+            credentials.
+
+    Returns:
+        An `hf:<repo>:<filename>` specification naming what was uploaded. This is
+        the exact string to hand back to `download_cadd_from_hf` or
+        `ensure_cadd_table`, so it can be pasted straight into a config -- it is
+        not a browser URL.
+    """
     import os
 
     from huggingface_hub import HfApi

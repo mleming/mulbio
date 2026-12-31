@@ -64,7 +64,25 @@ PUBLIC_API = [
     ("data/imaging", "VolumePatchDataset"),
     ("data/preprocessed", "PreprocessedDirectoryDataset"),
     ("data/preprocessed", "PairedMultimodalDataset"),
+    ("data/imaging", "normalize_body_part"),
+    ("data/imaging", "extract_im_body_part"),
+    ("hub", "parse_cadd_hf_spec"),
+    ("hub", "download_cadd_from_hf"),
+    ("hub", "upload_cadd_to_hf"),
+    ("models/genomic_jepa", "TypedSetTokenEmbedder.forward"),
+    ("models/genomic_jepa", "WindowSetPooler.forward"),
+    ("models/heads", "PhenotypeProbeHead.forward"),
 ]
+
+
+def _has_args_section(doc: str) -> bool:
+    """True when `doc` carries a real Google-style `Args:` section header.
+
+    Anchored to a whole line rather than matched as a substring: a docstring that
+    merely mentions the word, or a header misspelled `NotArgs:`, must not count
+    as documenting anything.
+    """
+    return any(line.strip() == "Args:" for line in doc.splitlines())
 
 
 def _docstring_for(module: str, qualname: str) -> str:
@@ -82,7 +100,7 @@ def _docstring_for(module: str, qualname: str) -> str:
         assert found is not None, f"{qualname} not found in {module}"
         node = found
     own = ast.get_docstring(node) or ""
-    if isinstance(node, ast.ClassDef) and "Args:" not in own:
+    if isinstance(node, ast.ClassDef) and not _has_args_section(own):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef) and child.name == "__init__":
                 return own + "\n" + (ast.get_docstring(child) or "")
@@ -93,7 +111,7 @@ def _docstring_for(module: str, qualname: str) -> str:
 def test_the_public_api_describes_its_arguments(module: str, qualname: str) -> None:
     doc = _docstring_for(module, qualname)
     assert doc.strip(), f"{qualname} has no docstring at all"
-    assert "Args:" in doc, (
+    assert _has_args_section(doc), (
         f"{qualname} does not describe its arguments, so the reference renders a "
         "bare signature with no explanation of what to pass"
     )
@@ -107,3 +125,70 @@ def test_the_flat_genomic_path_still_warns_that_it_fabricates_inputs() -> None:
     doc = _docstring_for("models/genomic_jepa", "GenomicJEPA.encode")
     assert "Warning:" in doc, "the flat-path warning was removed from `encode`"
     assert "encode_windows" in doc, "the warning no longer names the correct path"
+
+
+def test_every_rendered_symbol_that_takes_arguments_describes_them() -> None:
+    """The whole rendered surface, not a hand-listed sample, so a new public
+    function cannot land undocumented without this failing.
+
+    Private helpers are excluded because the mkdocs `!^_[^_]` filter keeps them
+    off the pages entirely; dunder methods are included because it does not.
+    """
+    modules = [
+        "data/preprocessed",
+        "data/genomics",
+        "data/imaging",
+        "data/ehr",
+        "hub",
+        "models/genomic_jepa",
+        "models/imaging_jepa",
+        "models/ehr_jepa",
+        "models/latent_space",
+        "models/heads",
+        "training/loops",
+    ]
+
+    def arg_count(fn: ast.FunctionDef) -> int:
+        n = len(fn.args.args) + len(fn.args.kwonlyargs)
+        if fn.args.args and fn.args.args[0].arg in ("self", "cls"):
+            n -= 1
+        return n
+
+    gaps: list[str] = []
+    for module in modules:
+        path = REPO_ROOT / "src" / "mulbio" / f"{module}.py"
+        if not path.exists():
+            continue
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+                init = next(
+                    (
+                        c
+                        for c in node.body
+                        if isinstance(c, ast.FunctionDef) and c.name == "__init__"
+                    ),
+                    None,
+                )
+                if init is not None and arg_count(init) > 0:
+                    combined = (
+                        (ast.get_docstring(node) or "") + "\n" + (ast.get_docstring(init) or "")
+                    )
+                    if not _has_args_section(combined):
+                        gaps.append(f"{module}:{node.name}")
+                for sub in node.body:
+                    if not isinstance(sub, ast.FunctionDef):
+                        continue
+                    if sub.name == "__init__" or arg_count(sub) == 0:
+                        continue
+                    if sub.name.startswith("_") and not sub.name.startswith("__"):
+                        continue
+                    if not _has_args_section(ast.get_docstring(sub) or ""):
+                        gaps.append(f"{module}:{node.name}.{sub.name}")
+            elif isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+                if arg_count(node) > 0 and not _has_args_section(ast.get_docstring(node) or ""):
+                    gaps.append(f"{module}:{node.name}")
+
+    assert not gaps, (
+        f"{len(gaps)} rendered symbol(s) take arguments but do not describe them, "
+        f"so the reference shows a bare signature for each: {sorted(gaps)}"
+    )
