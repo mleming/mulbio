@@ -152,6 +152,61 @@ def _load_static_sibling(ehr_dir: Path) -> list[tuple[str, str]]:
     return items
 
 
+def _load_mimic_item_labels(target: Path) -> dict[str, str]:
+    """Auto-discover `lab:<id>` / `icu:<id>` human-readable names from `ehr_tab_vocab.json` or `1_raw/d_labitems.csv.gz`."""
+    import gzip
+
+    labels: dict[str, str] = {}
+    vocab_p = _find_upward_file(target, ("ehr_tab_vocab.json", "feature_labels.json"), max_up=4)
+    if vocab_p is not None:
+        try:
+            obj = json.loads(vocab_p.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if isinstance(v, str) and v.strip():
+                        labels[str(k)] = v.strip()
+                    elif isinstance(v, dict) and v.get("label"):
+                        labels[str(k)] = str(v["label"]).strip()
+        except Exception:
+            pass
+
+    cur = target if target.is_dir() else target.parent
+    raw_dir: Path | None = None
+    for _ in range(5):
+        cand = cur / "1_raw"
+        if cand.is_dir():
+            raw_dir = cand
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    if raw_dir is not None:
+        for prefix, patterns in (
+            ("lab", ("d_labitems.csv.gz", "d_labitems.csv")),
+            ("icu", ("d_items.csv.gz", "d_items.csv")),
+        ):
+            found_tbl: Path | None = None
+            for pat in patterns:
+                hits = list(raw_dir.rglob(pat))
+                if hits:
+                    found_tbl = hits[0]
+                    break
+            if found_tbl is None:
+                continue
+            opener = gzip.open if found_tbl.name.endswith(".gz") else open
+            try:
+                with opener(found_tbl, "rt", encoding="utf-8", errors="replace", newline="") as fh:  # type: ignore[operator]
+                    for row in csv.DictReader(fh):
+                        iid = (row.get("itemid") or "").strip()
+                        lbl = (row.get("label") or "").strip()
+                        if iid and lbl:
+                            labels.setdefault(f"{prefix}:{iid}", lbl)
+            except Exception:
+                continue
+    return labels
+
+
 def load_tabular_bundle(target_str: str) -> TabularSubjectBundle:
     path = Path(target_str).expanduser().resolve()
     if path.is_dir():
@@ -313,6 +368,84 @@ def load_tabular_bundle(target_str: str) -> TabularSubjectBundle:
         if len(rows) < 2:
             raise ValueError(f"{path} has fewer than 2 rows")
         hdr = [h.strip() for h in rows[0]]
+        hdr_low = [h.lower() for h in hdr]
+
+        # Long/tall clinical event CSV (e.g. MIMIC-IV `charttime_iso,days_from_t0,feature_key,valuenum,valueuom,flag`)
+        if "feature_key" in hdr_low and "valuenum" in hdr_low:
+            i_key = hdr_low.index("feature_key")
+            i_val = hdr_low.index("valuenum")
+            i_time = hdr_low.index("charttime_iso") if "charttime_iso" in hdr_low else 0
+            i_days = hdr_low.index("days_from_t0") if "days_from_t0" in hdr_low else -1
+            i_uom = hdr_low.index("valueuom") if "valueuom" in hdr_low else -1
+            i_flag = hdr_low.index("flag") if "flag" in hdr_low else -1
+
+            item_labels = _load_mimic_item_labels(path)
+            time_order: list[str] = []
+            time_to_idx: dict[str, int] = {}
+            time_days: dict[str, str] = {}
+            feat_order: list[str] = []
+            feat_to_idx: dict[str, int] = {}
+            feat_uom: dict[str, str] = {}
+            feat_has_abn: set[str] = set()
+            cells: list[tuple[int, int, float]] = []
+
+            for r in rows[1:]:
+                if len(r) <= max(i_key, i_val):
+                    continue
+                fkey = r[i_key].strip()
+                if not fkey:
+                    continue
+                t_raw = r[i_time].strip() if i_time < len(r) else ""
+                t_lbl = t_raw[:16] if len(t_raw) >= 16 else (t_raw or "t0")
+                if t_lbl not in time_to_idx:
+                    time_to_idx[t_lbl] = len(time_order)
+                    time_order.append(t_lbl)
+                    if i_days >= 0 and i_days < len(r) and r[i_days].strip():
+                        try:
+                            time_days[t_lbl] = f"d{float(r[i_days]):+.2f}"
+                        except ValueError:
+                            pass
+                if fkey not in feat_to_idx:
+                    feat_to_idx[fkey] = len(feat_order)
+                    feat_order.append(fkey)
+                if i_uom >= 0 and i_uom < len(r) and r[i_uom].strip() and fkey not in feat_uom:
+                    feat_uom[fkey] = r[i_uom].strip()
+                if i_flag >= 0 and i_flag < len(r) and "abn" in r[i_flag].strip().lower():
+                    feat_has_abn.add(fkey)
+                try:
+                    fv = float(r[i_val].strip())
+                    if np.isfinite(fv):
+                        cells.append((time_to_idx[t_lbl], feat_to_idx[fkey], fv))
+                except ValueError:
+                    pass
+
+            mat = np.zeros((len(time_order), len(feat_order)), dtype=np.float64)
+            msk = np.zeros_like(mat, dtype=bool)
+            for ti, fi, fv in cells:
+                mat[ti, fi] = fv
+                msk[ti, fi] = True
+
+            display_feats: list[str] = []
+            for fk in feat_order:
+                name = item_labels.get(fk, fk)
+                uom = f" [{feat_uom[fk]}]" if fk in feat_uom else ""
+                abn = " *" if fk in feat_has_abn else ""
+                display_feats.append(f"{name}{uom}{abn}")
+
+            v_lbls = [
+                f"{t} ({time_days[t]})" if t in time_days else t for t in time_order
+            ]
+            return TabularSubjectBundle(
+                title=sid,
+                source_label=f"Long Event CSV ({path.name})",
+                feature_names=display_feats,
+                values=mat,
+                obs_mask=msk,
+                visit_labels=v_lbls,
+                censoring=censoring,
+                covariates=covariates,
+            )
+
         num_cols = hdr[1:]
         v_lbls = []
         mat_rows: list[list[float]] = []
