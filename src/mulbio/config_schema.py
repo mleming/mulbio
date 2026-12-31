@@ -64,6 +64,9 @@ SECTION_KEYS: dict[str, frozenset[str]] = {
     "data": frozenset(
         {
             "allow_same_event",
+            "augment_device",
+            "augment_params",
+            "augment_preset",
             "body_part",
             "context_modalities",
             "crop_scale",

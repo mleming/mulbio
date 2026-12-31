@@ -294,30 +294,74 @@ def run_stage3a(
             else None
         )
 
+        from mulbio.data.image_augment import (
+            AugmentedVolumeDataset,
+            ImageAugmentConfig,
+            ImageAugmentor,
+        )
+        from mulbio.device import default_pin_memory
+
+        aug_block = b_cfg.get("augmentation", tr_cfg.get("augmentation", {}))
+        if not isinstance(aug_block, dict):
+            aug_block = {}
+        aug_preset = str(
+            b_cfg.get(
+                "augment_preset",
+                aug_block.get("preset", tr_cfg.get("augment_preset", "stage3a_ae")),
+            )
+        )
+        aug_dev_mode = str(
+            b_cfg.get(
+                "augment_device",
+                aug_block.get("device", tr_cfg.get("augment_device", "cpu")),
+            )
+        ).lower()
+        aug_cfg = ImageAugmentConfig.from_preset(
+            aug_preset,
+            device=aug_dev_mode,
+            downsample_factor=ae.downsample_factor,
+            overrides=aug_block.get("params") if isinstance(aug_block.get("params"), dict) else aug_block,
+        )
+        run_aug_on_cpu = aug_cfg.device == "cpu"
+        gpu_augmentor = ImageAugmentor(aug_cfg) if (aug_cfg.enabled and not run_aug_on_cpu) else None
+
+        num_workers = int(tr_cfg.get("num_workers", tr_cfg.get("_num_workers", 0)))
+        pin_mem = default_pin_memory(device)
+
         opt_ae = torch.optim.AdamW(ae.parameters(), lr=lr)
         opt_d = (
             torch.optim.AdamW(disc.parameters(), lr=lr) if disc is not None else None
         )
         loader = DataLoader(
-            TensorDataset(train_v),
+            AugmentedVolumeDataset(train_v, aug_cfg, run_on_cpu=run_aug_on_cpu),
             batch_size=min(batch_size, len(train_v)),
             shuffle=True,
+            num_workers=num_workers if (run_aug_on_cpu and len(train_v) > 1) else 0,
+            pin_memory=pin_mem,
+        )
+        print(
+            f"[STAGE3A:{branch_name}] Augmentation preset={aug_cfg.preset} "
+            f"exec_device={aug_cfg.device} (max_shift={aug_cfg.max_shift_voxels}, "
+            f"clean_target={aug_cfg.clean_photometric_target}, workers={loader.num_workers})"
         )
 
         for ep in range(1, epochs + 1):
             ae.train()
             ep_loss = 0.0
-            for (batch_v,) in loader:
-                v_dev = batch_v.to(device)
-                out = ae(v_dev)
-                sh = sharp_fn(out.reconstruction, v_dev)
+            for batch_in, batch_tgt in loader:
+                v_in = batch_in.to(device, non_blocking=pin_mem)
+                v_tgt = batch_tgt.to(device, non_blocking=pin_mem)
+                if gpu_augmentor is not None:
+                    v_in, v_tgt = gpu_augmentor.augment_batch_pair(v_in)
+                out = ae(v_in)
+                sh = sharp_fn(out.reconstruction, v_tgt)
                 g_loss = sh.loss + ae.kl_weight * out.kl_loss
 
                 if disc is not None and opt_d is not None and ep >= disc_start:
                     disc.train()
                     opt_d.zero_grad(set_to_none=True)
                     d_loss = hinge_d_loss(
-                        disc(v_dev), disc(out.reconstruction.detach())
+                        disc(v_tgt), disc(out.reconstruction.detach())
                     )
                     d_loss.backward()
                     opt_d.step()

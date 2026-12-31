@@ -693,6 +693,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         is_train: bool = True,
         weights_only: bool = True,
         resolved_index_source: str = "auto",
+        transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self.dataset = format_dataset_label(dataset)
         self.visit_window_days = float(visit_window_days)
@@ -700,6 +701,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
         self.is_train = is_train
         self.weights_only = weights_only
         self.resolved_index_source = resolved_index_source
+        self.transform = transform
 
         self.visit_buckets: list[
             tuple[str, str, float, tuple[TensorEventRecord, ...]]
@@ -811,7 +813,7 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
             )
             payload2 = payload1
 
-        return {
+        item: dict[str, Any] = {
             "dataset": recs[0].dataset if recs else self.dataset,
             "subject_id": sid,
             "modality": mod,
@@ -820,3 +822,6 @@ class VisitViewDataset(Dataset[dict[str, Any]]):
             "view1": payload1,
             "view2": payload2,
         }
+        if self.transform is not None:
+            item = self.transform(item)
+        return item

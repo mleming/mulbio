@@ -459,6 +459,18 @@ def build_dataloaders(
                             "vocab_size", max(4096, compiler.vocab_size + 16)
                         )
                         model_cfg["ntv3_dim"] = compiler.k_dim
+            if modality == "im":
+                from mulbio.data.image_augment import Stage1SubjectImageTransform
+
+                im_aug_cfg = _resolve_im_augment_config(model_cfg, data_cfg)
+                if im_aug_cfg.enabled and im_aug_cfg.device == "cpu":
+                    splits_ds["train"].transform = Stage1SubjectImageTransform(im_aug_cfg)
+                    logger.info(
+                        "Attached CPU worker image augmentation: preset=%s (max_shift=%d, rot=%.1f deg)",
+                        im_aug_cfg.preset,
+                        im_aug_cfg.max_shift_voxels,
+                        im_aug_cfg.max_rotation_deg,
+                    )
             collate_fn = collate_longitudinal_subjects
         elif mode == "pair":
             ctx_mods = tuple(data_cfg.get("context_modalities", tier_mods))
@@ -519,6 +531,18 @@ def build_dataloaders(
                 tr_v.num_good_view_visits,
                 len(tr_v.visit_buckets),
             )
+            if modality == "im":
+                from mulbio.data.image_augment import Stage1ViewImageTransform
+
+                im_aug_cfg = _resolve_im_augment_config(model_cfg, data_cfg)
+                if im_aug_cfg.enabled and im_aug_cfg.device == "cpu":
+                    splits_ds["train"].transform = Stage1ViewImageTransform(im_aug_cfg)
+                    logger.info(
+                        "Attached CPU worker view augmentation: preset=%s (max_shift=%d, rot=%.1f deg)",
+                        im_aug_cfg.preset,
+                        im_aug_cfg.max_shift_voxels,
+                        im_aug_cfg.max_rotation_deg,
+                    )
             collate_fn = collate_visit_views
         else:
             raise ValueError(
@@ -660,6 +684,24 @@ def _extract_modality_payload(modality: str, batch: dict[str, Any]) -> dict[str,
     return batch
 
 
+def _resolve_im_augment_config(
+    model_cfg: dict[str, Any], data_cfg: dict[str, Any]
+) -> Any:
+    """Resolve Stage-1 imaging augmentation preset (defaults to CPU DataLoader workers)."""
+    from mulbio.data.image_augment import ImageAugmentConfig
+
+    default_preset = "stage1_jepa" if str(data_cfg.get("mode", "")).lower() == "view" else "none"
+    preset = str(data_cfg.get("augment_preset", default_preset))
+    aug_dev = str(data_cfg.get("augment_device", "cpu"))
+    overrides = data_cfg.get("augment_params")
+    return ImageAugmentConfig.from_preset(
+        preset,
+        device=aug_dev,
+        patch_size=int(model_cfg.get("patch_size", 16)),
+        overrides=overrides if isinstance(overrides, dict) else None,
+    )
+
+
 def _volume_to_patches(
     volume: torch.Tensor,
     patch_size: int,
@@ -782,20 +824,28 @@ def forward_modality_batch(
             mp = int(data_cfg["max_patches"]) if data_cfg.get("max_patches") else 512
             raw_crop = data_cfg.get("crop_scale", [0.40, 0.90])
             crop_scale = (float(raw_crop[0]), float(raw_crop[1]))
-            x1 = (
-                p1["patches"].to(device, non_blocking=True).float()
-                if "patches" in p1
-                else _volume_to_patches(
-                    p1["volume"].to(device, non_blocking=True), ps, ch, mp
-                )
-            )
-            x2 = (
-                p2["patches"].to(device, non_blocking=True).float()
-                if "patches" in p2
-                else _volume_to_patches(
-                    p2["volume"].to(device, non_blocking=True), ps, ch, mp
-                )
-            )
+            im_aug_cfg = _resolve_im_augment_config(model_cfg, data_cfg)
+            gpu_aug = None
+            if model.training and im_aug_cfg.enabled and im_aug_cfg.device == "gpu":
+                from mulbio.data.image_augment import ImageAugmentor
+
+                gpu_aug = ImageAugmentor(im_aug_cfg)
+
+            if "patches" in p1 and gpu_aug is None:
+                x1 = p1["patches"].to(device, non_blocking=True).float()
+            else:
+                v1_dev = p1["volume"].to(device, non_blocking=True)
+                if gpu_aug is not None:
+                    v1_dev = gpu_aug.augment_batch(v1_dev)
+                x1 = _volume_to_patches(v1_dev, ps, ch, mp)
+
+            if "patches" in p2 and gpu_aug is None:
+                x2 = p2["patches"].to(device, non_blocking=True).float()
+            else:
+                v2_dev = p2["volume"].to(device, non_blocking=True)
+                if gpu_aug is not None:
+                    v2_dev = gpu_aug.augment_batch(v2_dev)
+                x2 = _volume_to_patches(v2_dev, ps, ch, mp)
             return jepa_call(
                 model,
                 "forward_views",
@@ -921,6 +971,11 @@ def forward_modality_batch(
             patches = payload["patches"].to(device, non_blocking=True).float()
         elif "volume" in payload:
             vol = payload["volume"].to(device, non_blocking=True)
+            im_aug_cfg = _resolve_im_augment_config(model_cfg, data_cfg)
+            if model.training and im_aug_cfg.enabled and im_aug_cfg.device == "gpu":
+                from mulbio.data.image_augment import ImageAugmentor
+
+                vol = ImageAugmentor(im_aug_cfg).augment_batch(vol)
             patches = _volume_to_patches(
                 vol,
                 patch_size=int(model_cfg.get("patch_size", 16)),

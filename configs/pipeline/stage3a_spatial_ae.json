@@ -28,7 +28,9 @@
         "min_psnr_db": 35.0,
         "min_retention_6mm": 0.9
       },
-      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_brain_3d.safetensors"
+      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_brain_3d.safetensors",
+      "augment_preset": "stage3a_ae",
+      "augment_device": "cpu"
     },
     "chest_2d": {
       "cohorts": "auto",
@@ -51,17 +53,21 @@
         "patch_gan_2d_weight": 0.05,
         "disc_start_epoch": 3
       },
-      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_chest_2d.safetensors"
+      "output_ckpt": "checkpoints/stage3_decoders/spatial_ae_chest_2d.safetensors",
+      "augment_preset": "stage3a_ae",
+      "augment_device": "cpu"
     }
   },
   "training": {
     "seed": 42,
     "epochs": 40,
     "batch_size": 4,
-    "_num_workers": 4,
     "lr": 0.0002,
     "_amp": true,
-    "_device": "auto"
+    "_device": "auto",
+    "num_workers": 2,
+    "augment_preset": "stage3a_ae",
+    "augment_device": "cpu"
   },
   "_mlflow": {
     "enabled": true,

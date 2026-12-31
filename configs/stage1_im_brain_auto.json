@@ -35,7 +35,9 @@
     ],
     "use_official_split": true,
     "split_file": "datasets/pooled_im_brain_splits_seed42.json",
-    "max_patches": 512
+    "max_patches": 512,
+    "augment_preset": "stage1_jepa",
+    "augment_device": "cpu"
   },
   "training": {
     "seed": 42,
