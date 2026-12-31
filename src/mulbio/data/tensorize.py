@@ -1932,8 +1932,8 @@ def _ensure_variant_annotations(
     from mulbio.data.variant_annotation import (
         annotate_catalog,
         build_variant_feature_lookup,
-        ensure_cadd_table,
         check_hit_rates,
+        ensure_cadd_table,
         load_source_specs,
         load_variant_catalog,
         standardize_features,
