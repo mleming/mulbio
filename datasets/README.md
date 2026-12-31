@@ -246,6 +246,7 @@ manifest.** That is the whole mechanism; nothing else detects the leak.
 | **`eicu`** | `ehr_tab/` | Functional | Credentialed [eICU-CRD v2.0](https://physionet.org/content/eicu-crd/), or `--demo` for the open [Demo v2.0.1](https://physionet.org/content/eicu-crd-demo/). |
 | **`ixi`** | `im/brain/` | Functional | Open CC BY-SA 3.0 HTTP tarballs (`T1`, `T2`, `PD`, `MRA`, `DTI`) + `IXI.xls` from [IXI Dataset](https://brain-development.org/ixi-dataset/) ([Imperial mirror](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/)). |
 | **`hgdp`** | `gen/` | Functional | Open GRCh38 WGS VCFs + 54-population metadata from [Sanger FTP](ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/) ([IGSR HGDP](https://www.internationalgenome.org/data-portal/data-collection/hgdp)), with gnomAD v3.1.2 GCS/S3 fallback. |
+| **`hirid`** | `ehr_tab/` | Functional | Credentialed [HiRID v1.1.1](https://physionet.org/content/hirid/) (`reference_data.tar.gz` + `raw_stage/` Parquet or CSV archives) via PhysioNet `~/.netrc` or `secrets.env`. |
 
 `mimic_iv` is the only cohort spanning three modalities, which makes it the one that
 exercises cross-modal alignment end-to-end. Chest radiographs stay as `.jpg` at Tier 2

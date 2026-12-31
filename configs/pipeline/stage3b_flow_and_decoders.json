@@ -8,6 +8,9 @@
     "abide",
     "adni",
     "eicu",
+    "hgdp",
+    "hirid",
+    "ixi",
     "mimic_iv",
     "oasis",
     "openneuro"

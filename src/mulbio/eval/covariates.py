@@ -30,7 +30,7 @@ DX_KEYS: tuple[str, ...] = ("diagnosis", "dx_group", "dx", "DX", "cdr_global", "
 
 # Cohorts whose age field is administratively capped; values at or above the cap
 # are not real ages and will flatten any brain-age regression that includes them.
-AGE_CAPS: dict[str, float] = {"mimic_iv": 91.0, "eicu": 90.0}
+AGE_CAPS: dict[str, float] = {"mimic_iv": 91.0, "eicu": 90.0, "hirid": 90.0}
 
 _MALE_TOKENS = {"m", "male", "1", "1.0"}
 _FEMALE_TOKENS = {"f", "female", "2", "2.0", "0", "0.0"}

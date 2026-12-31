@@ -121,9 +121,11 @@ def test_mixed_cohort_schemas_are_reported() -> None:
 # --- covariate normalization ------------------------------------------------
 
 def test_top_coded_ages_are_treated_as_missing() -> None:
-    """MIMIC top-codes to 91 and eICU to 90; keeping those drags any age fit."""
+    """MIMIC top-codes to 91 and eICU/HiRID to 90; keeping those drags any age fit."""
     assert parse_age({"anchor_age": 91}, "mimic_iv") is None
     assert parse_age({"age": 90.0}, "eicu") is None
+    assert parse_age({"age_years": 90.0}, "hirid") is None
+    assert parse_age({"age_years": 75.0}, "hirid") == 75.0
     assert parse_age({"anchor_age": 64}, "mimic_iv") == 64.0
 
 

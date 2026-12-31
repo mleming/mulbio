@@ -162,7 +162,7 @@ split, MulBio honours it **by default**.
 | | |
 | --- | --- |
 | Cohorts with a published split | `mimic_iv` — MIMIC-CXR-JPG `mimic-cxr-2.0.0-split.csv.gz`, already fetched by [`1_download.py`](datasets/mimic_iv/1_download.py) |
-| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `ixi`, `eicu`, `1000_genomes`, `hgdp` — unchanged stratified hash split |
+| Cohorts without one | `adni`, `oasis`, `abide`, `openneuro`, `ixi`, `eicu`, `hirid`, `1000_genomes`, `hgdp` — unchanged stratified hash split |
 | Turn it off | `"data": {"use_official_split": false}` |
 
 The published fold (`validate` is renamed `val`) is applied verbatim to every subject it names;
@@ -526,6 +526,7 @@ These have working ETL in this repository.
 | ⬜ | [OpenNeuro (BIDS)](https://openneuro.org/) | — | ✅ | — | — | Open CC0 (AWS S3 / DataLad) | 55,000+ across 1,000+ datasets | 5–100+ GB per collection | [`openneuro/`](datasets/openneuro) |
 | ⬜ | [IXI Dataset](https://brain-development.org/ixi-dataset/) | — | ✅ | — | — | Open CC BY-SA 3.0 ([Imperial](http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/)) | 581 healthy adults across 3 sites | 12–27 GB multi-contrast `.tar` | [`ixi/`](datasets/ixi) |
 | ⬜ | [HGDP (30x GRCh38)](https://www.internationalgenome.org/data-portal/data-collection/hgdp) | ✅ | — | — | — | Open ([Sanger FTP](ftp://ngs.sanger.ac.uk/production/hgdp/hgdp_wgs.20190516/) / gnomAD) | 929 across 54 populations (7 regions) | ~390 GB full chr1–22,X,Y `.vcf.gz` | [`hgdp/`](datasets/hgdp) |
+| ⬜ | [HiRID v1.1.1](https://physionet.org/content/hirid/) | — | — | ✅ | — | Credentialed (PhysioNet CITI + DUA) | 33,905 ICU admissions (Bern / Inselspital) | 7–14 GB Parquet / CSV `.tar.gz` | [`hirid/`](datasets/hirid) |
 
 [`datasets/mimic_iv/1_download.py`](datasets/mimic_iv/1_download.py) fetches MIMIC-IV, MIMIC-CXR-JPG,
 MIMIC-CXR reports, MIMIC-IV-Note and MIMIC-IV-ECG, and bounds the 550 GB image pull with
@@ -546,7 +547,7 @@ Targeted for future ETL. Roles are what each would contribute, not what is imple
 | ⬜ | [ROSMAP / AMP-AD](https://adknowledgeportal.synapse.org/) | ✅ | ✅ *subset MRI* | ✅ | — | Controlled DUA (Synapse) | 3,500+ enrolled, 1,200+ w/ WGS | 50–150 GB WGS + clinical | Paired WGS, cognitive trajectories, neuropathology outcomes |
 | ⬜ | [CheXpert Plus](https://aimi.stanford.edu/datasets/chexpert-plus) / [PadChest](https://bimcv.cipf.es/bimcv-projects/padchest/) / [NIH ChestX-ray14](https://nihcc.app.box.com/v/ChestXray-NIHCC) | — | ✅ | — | ✅ *reports* | Open / academic DUA | 64,540 / 67,000 / 30,805 patients (500k+ CXRs) | 11 GB to ~1 TB full-res | Large-scale radiograph ↔ report synthesis probing |
 | ⬜ | [MIMIC-IV-ED](https://physionet.org/content/mimic-iv-ed/) | — | — | ✅ *triage* | — | Credentialed (PhysioNet) | ~205k patients, 425k ED stays | 500–700 MB `.csv.gz` | ED triage vitals linked to inpatient trajectories |
-| ⬜ | [HiRID](https://physionet.org/content/hirid/) & [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (PhysioNet & EASY/DANS) | 33,905 HiRID + 20,109 Amsterdam | 5–10 GB + 7–12 GB | High-frequency European ICU series for cross-continent domain shift |
+| ⬜ | [AmsterdamUMCdb](https://amsterdammedicaldatascience.nl/amsterdamumcdb/) | — | — | ✅ | — | Credentialed (EASY/DANS + DUA) | 20,109 patients, 23,106 ICU admissions | 7–12 GB `.csv.gz` | European ICU series complementing MIMIC-IV, eICU & HiRID |
 | ⬜ | [Human Connectome Project](https://www.humanconnectome.org/study/hcp-young-adult) | — *(twin/SNP restricted)* | ✅ | — | — | Open w/ data use terms ([ConnectomeDB](https://balsa.wustl.edu/)) | 1,206 young adults (1,113 w/ 3T/7T) | 40–80 GB structural subset | High-resolution 3T/7T spatial representation learning |
 | ⬜ | [BraTS](https://www.synapse.org/brats) & [RSNA Intracranial Hemorrhage](https://www.kaggle.com/competitions/rsna-intracranial-hemorrhage-detection) | — | ✅ | — | — | Open competition / academic | 1,250–2,000+ BraTS; 25,000+ RSNA exams | 15–35 GB + ~180 GB | Neuro-oncology MRI and acute head CT linear-probe benchmarks |
 | ⬜ | [SGDP](https://www.internationalgenome.org/data-portal/data-collection/sgdp) | ✅ | — | — | — | Open (IGSR / EBI / Harvard) | 300 SGDP across 142 populations | 10–25 GB phased WGS | High-diversity global panel complementing 1000 Genomes & HGDP |

@@ -8,7 +8,8 @@
         "adni",
         "oasis",
         "abide",
-        "openneuro"
+        "openneuro",
+        "ixi"
       ],
       "modality": "im/brain",
       "spatial_dims": 3,

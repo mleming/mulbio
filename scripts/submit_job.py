@@ -72,6 +72,7 @@ DATASET_ESTIMATES: dict[str, str] = {
     "adni": "raw ~50–300 GB | T2/T3 ~20–100 GB | ~45–180 min",
     "eicu": "raw ~2–10 GB | T2/T3 ~1–5 GB | ~10–30 min",
     "hgdp": "raw ~5–390 GB (chr22 to full WGS) | T2/T3 ~2–10 GB | ~15–90 min",
+    "hirid": "raw ~7–14 GB (Parquet/CSV) | T2/T3 ~2–8 GB | ~15–45 min",
     "ixi": "raw ~12–27 GB (.tar) | T2/T3 ~4–10 GB | ~10–35 min",
     "mimic_iv": "raw ~10–600 GB (CXR) | T2/T3 ~15–120 GB | ~1–6 hr",
     "oasis": "raw ~15–80 GB | T2/T3 ~10–40 GB | ~20–90 min",

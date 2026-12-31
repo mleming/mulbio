@@ -284,7 +284,7 @@ def run_stage3b(cfg: dict[str, Any], device: torch.device, allow_synthetic: bool
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for branch_name, s_dims, default_down, modality, cohorts in (
-        ("brain_3d", 3, 4, "im/brain", ["adni", "oasis", "abide", "openneuro"]),
+        ("brain_3d", 3, 4, "im/brain", ["adni", "oasis", "abide", "openneuro", "ixi"]),
         ("chest_2d", 2, 8, "im/chest", ["mimic_iv"]),
     ):
         if branch_name not in rf_cfg:
