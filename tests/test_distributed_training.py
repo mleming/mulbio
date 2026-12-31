@@ -23,6 +23,7 @@ from __future__ import annotations
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,9 @@ WORKER = '''
 import os, sys, torch
 sys.path.insert(0, {src!r})
 from torch.nn.parallel import DistributedDataParallel
-from mulbio.distributed import JEPADispatch, init_distributed, shutdown_distributed, unwrap
+from mulbio.distributed import (
+    JEPADispatch, init_distributed, jepa_call, shutdown_distributed, unwrap,
+)
 
 WRAP = os.environ["WRAP_IN_DDP"] == "1"
 rank = int(os.environ["RANK"])
@@ -68,7 +71,9 @@ opt = torch.optim.SGD(model.parameters(), lr=0.5)
 torch.manual_seed(100 + rank)
 batch = torch.randn(8, 4)
 
-loss = trained("forward_jepa", batch) if WRAP else model.forward_jepa(batch)
+# Through `jepa_call`, because that is what `trainer.py` calls: testing
+# `trained(...)` directly would leave the routing itself unexercised.
+loss = jepa_call(trained, "forward_jepa", batch)
 opt.zero_grad(set_to_none=True)
 loss.backward()
 opt.step()
@@ -80,17 +85,24 @@ shutdown_distributed(ctx)
 
 
 def _free_port() -> int:
+    """A port that was free a moment ago. Nothing can reserve one for a child."""
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("", 0))
         return int(sock.getsockname()[1])
 
 
-def _run_two_ranks(tmp_path: Path, *, wrap: bool) -> tuple[torch.Tensor, torch.Tensor]:
-    script = tmp_path / "worker.py"
-    script.write_text(WORKER.format(src=str(REPO_ROOT / "src")), encoding="utf-8")
-    port = _free_port()
-    outs = [tmp_path / f"rank{r}.pt" for r in range(2)]
+# The rendezvous port has to be closed before the ranks can bind it, so another
+# process can take it in between. That is the environment, not the code under
+# test, so it is retried -- but only on that signature, or a real failure to
+# rendezvous would be retried away too.
+_PORT_RACE = ("address already in use", "connection refused", "connection reset")
+_ATTEMPTS = 3
 
+
+def _launch(tmp_path: Path, script: Path, *, wrap: bool, attempt: int) -> tuple[int, str, list[Path]]:
+    port = _free_port()
+    outs = [tmp_path / f"rank{r}_try{attempt}.pt" for r in range(2)]
     procs = []
     for rank in range(2):
         env = {
@@ -106,10 +118,34 @@ def _run_two_ranks(tmp_path: Path, *, wrap: bool) -> tuple[torch.Tensor, torch.T
         }
         procs.append(subprocess.Popen([sys.executable, str(script)], env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+    worst, errors = 0, []
     for rank, proc in enumerate(procs):
-        _, err = proc.communicate(timeout=180)
-        assert proc.returncode == 0, f"rank {rank} failed:\n{err}"
-    return torch.load(outs[0], weights_only=True), torch.load(outs[1], weights_only=True)
+        try:
+            _, err = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, err = proc.communicate()
+            err = (err or "") + "\n[rank timed out after 180s]"
+        if proc.returncode != 0:
+            worst = proc.returncode
+            errors.append(f"rank {rank} (exit {proc.returncode}):\n{err}")
+    return worst, "\n".join(errors), outs
+
+
+def _run_two_ranks(tmp_path: Path, *, wrap: bool) -> tuple[torch.Tensor, torch.Tensor]:
+    script = tmp_path / "worker.py"
+    script.write_text(WORKER.format(src=str(REPO_ROOT / "src")), encoding="utf-8")
+
+    last = ""
+    for attempt in range(_ATTEMPTS):
+        code, errors, outs = _launch(tmp_path, script, wrap=wrap, attempt=attempt)
+        if code == 0:
+            return torch.load(outs[0], weights_only=True), torch.load(outs[1], weights_only=True)
+        last = errors
+        if not any(sig in errors.lower() for sig in _PORT_RACE):
+            break
+        time.sleep(1.0 + attempt)
+    pytest.fail(f"two-rank launch failed after {_ATTEMPTS} attempts:\n{last}")
 
 
 def test_ddp_shares_gradients_across_ranks(tmp_path: Path) -> None:

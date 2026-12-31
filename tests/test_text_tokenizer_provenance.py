@@ -74,7 +74,7 @@ def test_missing_transformers_raises_instead_of_falling_back() -> None:
     Simulate the absence and require a hard failure that names the fix.
     """
     script = (
-        "import sys, importlib.util, builtins\n"
+        "import sys, builtins\n"
         "real = builtins.__import__\n"
         "def block(name, *a, **k):\n"
         "    if name == 'transformers' or name.startswith('transformers.'):\n"
@@ -82,8 +82,7 @@ def test_missing_transformers_raises_instead_of_falling_back() -> None:
         "    return real(name, *a, **k)\n"
         "builtins.__import__ = block\n"
         "sys.path.insert(0, 'src'); sys.path.insert(0, 'datasets')\n"
-        "spec = importlib.util.spec_from_file_location('t3', 'datasets/mimic_iv/3_tensorize.py')\n"
-        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "from mulbio.data import tensorize as m\n"
         "try:\n"
         "    m.build_text_tokenizer('emilyalsentzer/Bio_ClinicalBERT', 64)\n"
         "except RuntimeError as e:\n"
@@ -103,10 +102,9 @@ def test_byte_tokenizer_still_available_on_request() -> None:
     """Opting into bytes deliberately must keep working - that is the escape hatch
     the error message points at."""
     script = (
-        "import sys, importlib.util\n"
+        "import sys\n"
         "sys.path.insert(0, 'src'); sys.path.insert(0, 'datasets')\n"
-        "spec = importlib.util.spec_from_file_location('t3', 'datasets/mimic_iv/3_tensorize.py')\n"
-        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "from mulbio.data import tensorize as m\n"
         "fn, name = m.build_text_tokenizer('byte', 32)\n"
         "ids, attn = fn('acute kidney injury')\n"
         "assert name == 'utf8-byte-v1', name\n"

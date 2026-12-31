@@ -19,7 +19,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -364,7 +364,7 @@ def _load_nifti1_pure(nii_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[flo
     )
     if len(raw_bytes) < 352:
         raise ValueError(f"NIfTI-1 file shorter than 352 bytes: {nii_path}")
-    endian = "<" if struct.unpack_from("<i", raw_bytes, 0)[0] == 348 else ">"
+    endian: Literal["<", ">"] = "<" if struct.unpack_from("<i", raw_bytes, 0)[0] == 348 else ">"
     if struct.unpack_from(f"{endian}i", raw_bytes, 0)[0] != 348:
         require_nibabel(f"Non-NIfTI-1 volume {nii_path.name}")
 
@@ -591,6 +591,12 @@ def build_text_tokenizer(
 
             return _hf_encode, tokenizer_name
         except ImportError as err:
+            # Do NOT silently fall back. Byte ids and wordpiece ids are both
+            # `long [L]`, the trunk's embedding table is sized for the larger of
+            # the two, and nothing downstream compares them - so a quiet fallback
+            # produces a cohort whose notes are tokenized two incompatible ways
+            # with no error at any point. `--tokenizer byte` is how you ask for
+            # bytes deliberately.
             raise RuntimeError(
                 f"Tokenizer {tokenizer_name!r} needs `transformers`, which is not installed "
                 f"({err}).\n"
@@ -613,14 +619,29 @@ def build_text_tokenizer(
 
 
 def format_age_prefix(age_years: float | None) -> str:
+    """A short age preamble to prepend to a note before tokenization.
+
+    Clinical notes routinely open with the patient's age ("72 y/o M presenting
+    with..."), so a pretrained clinical encoder has seen age-in-text extensively.
+    Writing it in that idiom lets the trunk reuse that representation rather than
+    having to learn a new convention, which is the advantage of putting age in the
+    text over adding another numeric channel.
+
+    Returns "" when age is unknown, so a missing value produces no prefix rather
+    than a fabricated one.
+    """
     if age_years is None or not (0.0 <= age_years < 130.0):
         return ""
     if age_years >= AGE_TOP_CODE_YEARS:
+        # Bucketed rather than exact: the underlying value is censored.
         return f"[age {int(AGE_TOP_CODE_YEARS)}+ y] "
+    # Floor, not round: age is years completed, and rounding 89.9 up to 90 would
+    # also collide with the top-code bucket's own label.
     return f"[age {int(age_years)} y] "
 
 
 def age_at_note(baseline_age_years: float | None, days_from_t0: float) -> float | None:
+    """The subject's age when a note was written, from their baseline age at t0."""
     if baseline_age_years is None:
         return None
     return float(baseline_age_years) + float(days_from_t0) / DAYS_PER_YEAR
