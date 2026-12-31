@@ -482,48 +482,23 @@ def load_tabular_bundle(target_str: str) -> TabularSubjectBundle:
 
 
 def _humanize_visit_labels(labels: Sequence[str], max_width: int = 15) -> list[str]:
-    """Format ISO timestamps/dates compactly so column headers never truncate mid-minute."""
+    """Format ISO timestamps/dates as date, month, and year only (e.g. `Oct 24, 2128`)."""
     from datetime import datetime
     import re
 
-    iso_re = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?")
-    parsed: list[tuple[datetime | None, bool, str]] = []
-    years: set[int] = set()
-    dates_seen: set[tuple[int, int, int]] = set()
-
+    iso_re = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+    out: list[str] = []
     for raw in labels:
         s = raw.strip()
         m = iso_re.match(s)
         if m:
-            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            has_time = m.group(4) is not None
-            hh = int(m.group(4)) if has_time else 0
-            mm = int(m.group(5)) if has_time else 0
             try:
-                dt = datetime(y, mo, d, hh, mm)
-                years.add(y)
-                dates_seen.add((y, mo, d))
-                parsed.append((dt, has_time, s))
+                dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                out.append(dt.strftime("%b %d, %Y"))
                 continue
             except ValueError:
                 pass
-        parsed.append((None, False, s))
-
-    same_year = len(years) == 1
-    out: list[str] = []
-    for dt, has_time, raw in parsed:
-        if dt is None:
-            out.append(raw[:max_width])
-        elif has_time:
-            if same_year:
-                # e.g. "Oct 24, 05:15" (13 chars, fits cleanly in 15)
-                out.append(dt.strftime("%b %d, %H:%M"))
-            else:
-                # e.g. "28-10-24 05:15" (14 chars)
-                out.append(dt.strftime("%y-%m-%d %H:%M"))
-        else:
-            # Date-only: e.g. "Oct 24, 2128" (12 chars)
-            out.append(dt.strftime("%b %d, %Y"))
+        out.append(s[:max_width])
     return out
 
 
