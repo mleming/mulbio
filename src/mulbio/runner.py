@@ -74,6 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument(
         "--sample", type=str, default=None, help="Sample ID within a multi-sample VCF."
     )
+    src.add_argument(
+        "--grammar",
+        type=Path,
+        default=None,
+        help="Optional compiled Set-BPE grammar (`gen_grammar_compiled.pt`); auto-discovered when omitted.",
+    )
+    src.add_argument(
+        "--cadd",
+        type=Path,
+        default=None,
+        help="Optional CADD TSV table for rare/novel VCF variants (defaults to ~/.cache/mulbio/cadd/).",
+    )
 
     tgt = p.add_argument_group("output modality (choose one)")
     tgt.add_argument("--image", action="store_true", help="Decode a 3D volume.")
@@ -162,7 +174,7 @@ def _resolve_source(args: argparse.Namespace) -> tuple[str | None, Path | None]:
     if not present:
         return None, None
     modality, path = present[0]
-    if not path.is_file():
+    if not (path.is_file() or (modality == "gen" and path.is_dir())):
         raise SystemExit(f"error: input not found: {path}")
     return modality, path
 
@@ -250,7 +262,16 @@ def main(argv: list[str] | None = None) -> int:
         from mulbio import inputs as io_mod
 
         if source_mod == "gen":
-            payload = io_mod.read_genomics(source_path, sample=args.sample)  # type: ignore[arg-type]
+            gen_enc = models.encoders.get("gen")
+            enc_ntv3_dim = int(getattr(gen_enc, "ntv3_dim", 0) or 0) or None
+            payload = io_mod.read_genomics(
+                source_path,  # type: ignore[arg-type]
+                sample=args.sample,
+                grammar_path=args.grammar,
+                cadd_path=args.cadd,
+                weights_dir=args.weights,
+                ntv3_dim=enc_ntv3_dim,
+            )
         elif source_mod == "im":
             payload = io_mod.read_imaging(source_path, grid=args.grid)  # type: ignore[arg-type]
             affine = payload.get("affine")

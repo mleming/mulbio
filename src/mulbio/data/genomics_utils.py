@@ -1246,6 +1246,14 @@ def _save_compiled_grammar_pt(
         "observed_windows": obs_win_t,
         "merge_rules": rules_t,
         "base_ntv3_deltas": base_ntv3,
+        "base_token_hashes": (
+            torch.tensor(
+                [[int(vh_s), int(inf["token_id"])] for vh_s, inf in grammar["base_tokens"].items()],
+                dtype=torch.long,
+            )
+            if grammar.get("base_tokens")
+            else torch.zeros((0, 2), dtype=torch.long)
+        ),
     }
     save_tensor_atomic(compiled, out_pt_path, min_free_gb=min_free_gb)
 

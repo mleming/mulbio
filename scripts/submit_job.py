@@ -1780,12 +1780,41 @@ def _encode_im_payload(
     return _impl(enc_im, payload, patch_size, grid_size, device)
 
 
-def _encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
+def _build_cohort_gen_compilers(
+    records: Sequence[dict[str, Any]], enc_gen: Any | None
+) -> dict[str, Any]:
+    """Build one deterministic Set-BPE + CADD window compiler per cohort holding `gen_grammar_compiled.pt`."""
+    if enc_gen is None:
+        return {}
+    _ensure_src_path()
+    from mulbio.eval.real_data import build_gen_view_compiler
+
+    k_dim = int(getattr(enc_gen, "ntv3_dim", 64) or 64)
+    compilers: dict[str, Any] = {}
+    for rec in records:
+        cohort = str(rec.get("cohort") or "")
+        paths = (rec.get("files") or {}).get("gen") or []
+        if not cohort or cohort in compilers or not paths:
+            continue
+        g_pt = Path(paths[0]).parents[2] / "gen_grammar_compiled.pt"
+        comp = build_gen_view_compiler(g_pt, ntv3_dim=k_dim)
+        if comp is not None:
+            compilers[cohort] = comp
+    return compilers
+
+
+def _encode_gen_payload(
+    enc_gen: Any,
+    payload: Any,
+    seq_len: int,
+    device: Any,
+    compiler: Any | None = None,
+) -> Any:
     """See `mulbio.eval.real_data.encode_gen_payload`."""
     _ensure_src_path()
     from mulbio.eval.real_data import encode_gen_payload as _impl
 
-    return _impl(enc_gen, payload, seq_len, device)
+    return _impl(enc_gen, payload, seq_len, device, compiler=compiler)
 
 
 def _encode_ehr_payload(
@@ -1956,7 +1985,9 @@ def run_stage2_only(argv: list[str]) -> int:
                     depth=arch["depth"],
                     predictor_depth=arch["predictor_depth"],
                     vocab_size=arch["vocab_size"],
-                    ntv3_dim=16,
+                    ntv3_dim=arch.get("ntv3_dim", 16),
+                    num_window_set_queries=arch.get("num_window_set_queries", 4),
+                    num_global_set_tokens=arch.get("num_global_set_tokens", 8),
                 ).to(device)
             elif h in ("ehr_tab", "ehr_txt"):
                 enc = EHRJEPA(
@@ -2027,6 +2058,7 @@ def run_stage2_only(argv: list[str]) -> int:
 
     latent_dim = int(head_specs[active_heads[0]]["embed_dim"])
     im_grid = max(16, int(args.im_grid))
+    gen_compilers = _build_cohort_gen_compilers(usable_records, encoders.get("gen"))
 
     class Tier3Stage2SubjectDataset(Dataset):
         def __init__(self, subj_records: list[dict[str, Any]]) -> None:
@@ -2174,7 +2206,11 @@ def run_stage2_only(argv: list[str]) -> int:
                                     )
                             elif h == "gen":
                                 emb = _encode_gen_payload(
-                                    encoders["gen"], pay, int(args.gen_seq_len), device
+                                    encoders["gen"],
+                                    pay,
+                                    int(args.gen_seq_len),
+                                    device,
+                                    compiler=gen_compilers.get(str(item.get("cohort") or "")),
                                 )
                                 raw_embs["gen"].append((b_i, emb.detach()))
                             elif h in ("ehr_tab", "ehr_txt"):
@@ -2887,7 +2923,9 @@ def run_stage3_only(argv: list[str]) -> int:
                 depth=arch["depth"],
                 predictor_depth=arch["predictor_depth"],
                 vocab_size=arch["vocab_size"],
-                ntv3_dim=16,
+                ntv3_dim=arch.get("ntv3_dim", 16),
+                num_window_set_queries=arch.get("num_window_set_queries", 4),
+                num_global_set_tokens=arch.get("num_global_set_tokens", 8),
             ).to(device)
         else:
             enc = EHRJEPA(
@@ -2975,6 +3013,7 @@ def run_stage3_only(argv: list[str]) -> int:
     )
     gen_seq_len = int(args.gen_seq_len)
     ehr_seq_len = int(args.ehr_seq_len)
+    gen_compilers_s3 = _build_cohort_gen_compilers(usable_records, encoders.get("gen"))
 
     decoders = nn.ModuleDict()
     for h in active_dec_mods:
@@ -3126,15 +3165,16 @@ def run_stage3_only(argv: list[str]) -> int:
                                     im_targets.append((b_i, v_cvae))
 
                             elif h == "gen":
-                                t_dict, pos_t, dos_t = _prepare_gen_decoder_target(
+                                t_dict, _pos_t, _dos_t = _prepare_gen_decoder_target(
                                     pay, gen_seq_len, device
                                 )
-                                out_g = encoders["gen"].forward_jepa(
-                                    pos_t.unsqueeze(0),
-                                    dos_t.unsqueeze(0),
-                                    mask_ratio=0.0,
+                                emb = _encode_gen_payload(
+                                    encoders["gen"],
+                                    pay,
+                                    gen_seq_len,
+                                    device,
+                                    compiler=gen_compilers_s3.get(str(item.get("cohort") or "")),
                                 )
-                                emb = out_g.pooled_embedding.squeeze(0)
                                 if "gen" in adapters:
                                     emb = F.normalize(
                                         adapters["gen"](emb.unsqueeze(0)).squeeze(0),

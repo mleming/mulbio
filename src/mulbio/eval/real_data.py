@@ -163,6 +163,21 @@ def infer_jepa_arch_from_state_dict(
             vocab_size = int(v.shape[0])
             break
 
+    ntv3_dim = 16
+    num_window_set_queries = 4
+    num_global_set_tokens = 8
+    for k, v in sd.items():
+        if not hasattr(v, "shape"):
+            continue
+        if k.endswith("token_embedder.ntv3_proj.0.weight") and v.ndim == 1:
+            ntv3_dim = int(v.shape[0])
+        elif k.endswith("token_embedder.ntv3_proj.1.weight") and v.ndim == 2:
+            ntv3_dim = int(v.shape[1])
+        elif k.endswith(("window_pooler.window_set_queries", "context_encoder.window_set_queries")) and v.ndim >= 2:
+            num_window_set_queries = int(v.shape[-2])
+        elif k.endswith("context_encoder.global_set_tokens") and v.ndim >= 2:
+            num_global_set_tokens = int(v.shape[-2])
+
     num_heads = (
         8
         if (embed_dim >= 128 and embed_dim % 8 == 0)
@@ -176,6 +191,9 @@ def infer_jepa_arch_from_state_dict(
         "in_channels": in_channels,
         "vocab_size": vocab_size,
         "num_heads": num_heads,
+        "ntv3_dim": ntv3_dim,
+        "num_window_set_queries": num_window_set_queries,
+        "num_global_set_tokens": num_global_set_tokens,
     }
 
 
@@ -320,8 +338,6 @@ def load_trunks(
                 depth=arch["depth"],
             )
         elif head == "gen":
-            # block_size and ntv3_dim are not recoverable from the weights; these match
-            # what stage 2 uses, so a checkpoint loads identically in both places.
             enc = GenomicJEPA(
                 embed_dim=arch["embed_dim"],
                 block_size=16,
@@ -329,7 +345,9 @@ def load_trunks(
                 depth=arch["depth"],
                 predictor_depth=arch["predictor_depth"],
                 vocab_size=arch["vocab_size"],
-                ntv3_dim=16,
+                ntv3_dim=arch["ntv3_dim"],
+                num_window_set_queries=arch["num_window_set_queries"],
+                num_global_set_tokens=arch["num_global_set_tokens"],
             )
         elif head in ("ehr_tab", "ehr_txt"):
             enc = EHRJEPA(
@@ -627,8 +645,29 @@ def encode_im_payload(
     return pooled.squeeze(0), volume.to(device)
 
 
-def encode_gen_payload(enc_gen: Any, payload: Any, seq_len: int, device: Any) -> Any:
-    """Single-subject genomic encode. Returns pooled `[E]`."""
+def encode_gen_payload(
+    enc_gen: Any,
+    payload: Any,
+    seq_len: int,
+    device: Any,
+    compiler: Any | None = None,
+) -> Any:
+    """Single-subject genomic encode via compiled Set-BPE windows (+ CADD) when available."""
+    if isinstance(payload, Mapping) and "common_base_token_ids" in payload:
+        eff_comp = compiler
+        if eff_comp is None:
+            from mulbio.data.genomic_views import (
+                GenomicWindowViewConfig,
+                StochasticGenomicViewCompiler,
+            )
+
+            k_d = int(getattr(enc_gen, "ntv3_dim", 64) or 64)
+            eff_comp = StochasticGenomicViewCompiler(
+                None, cfg=GenomicWindowViewConfig(ntv3_dim=k_d), is_train=False
+            )
+        win_pack = prepare_gen_window_payload(payload, eff_comp)
+        batched = {k: win_pack[k].unsqueeze(0) for k in GEN_WINDOW_KEYS}
+        return encode_gen_window_batch(enc_gen, batched, device).squeeze(0)
     pos, dos = prepare_gen_payload(payload, seq_len)
     return encode_gen_batch(
         enc_gen, pos.unsqueeze(0), dos.unsqueeze(0), device

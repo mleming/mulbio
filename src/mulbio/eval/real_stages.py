@@ -367,24 +367,50 @@ def build_real_stage1(
                             patches.unsqueeze(0).to(device), mask_ratio=mask_ratio
                         )
                     elif mod == "gen":
-                        encode_gen_payload(enc, payload, gen_seq_len, device)
-                        positions = payload.get(
-                            "positions", payload.get("common_positions")
-                        )
-                        dosages = payload.get("dosages", payload.get("common_dosages"))
-                        pos = (
-                            positions.long()
-                            .view(-1)[:gen_seq_len]
-                            .unsqueeze(0)
-                            .to(device)
-                        )
-                        dos = (
-                            dosages.float()
-                            .view(-1)[:gen_seq_len]
-                            .unsqueeze(0)
-                            .to(device)
-                        )
-                        out = enc.forward_jepa(pos, dos, mask_ratio=mask_ratio)
+                        if isinstance(payload, dict) and "common_base_token_ids" in payload:
+                            from mulbio.eval.real_data import (
+                                GEN_WINDOW_KEYS,
+                                build_gen_view_compiler,
+                                prepare_gen_window_payload,
+                            )
+
+                            g_pt = Path(paths[0]).parents[2] / "gen_grammar_compiled.pt"
+                            k_d = int(getattr(enc, "ntv3_dim", 64) or 64)
+                            comp = build_gen_view_compiler(g_pt, ntv3_dim=k_d)
+                            if comp is None:
+                                from mulbio.data.genomic_views import (
+                                    GenomicWindowViewConfig,
+                                    StochasticGenomicViewCompiler,
+                                )
+
+                                comp = StochasticGenomicViewCompiler(
+                                    None, cfg=GenomicWindowViewConfig(ntv3_dim=k_d), is_train=False
+                                )
+                            wp = prepare_gen_window_payload(payload, comp)
+                            b_wp = {k: wp[k].unsqueeze(0).to(device) for k in GEN_WINDOW_KEYS}
+                            out = enc.forward_jepa_windows(
+                                window_coords=b_wp["window_coords"],
+                                window_valid_mask=b_wp["window_valid_mask"],
+                                student_token_ids=b_wp["token_ids"],
+                                student_dosages=b_wp["dosages"],
+                                student_ntv3_deltas=b_wp["ntv3_deltas"],
+                                student_is_ntv3_only=b_wp["is_ntv3_only"],
+                                student_token_mask=b_wp["token_mask"],
+                                teacher_token_ids=b_wp["token_ids"],
+                                teacher_dosages=b_wp["dosages"],
+                                teacher_ntv3_deltas=b_wp["ntv3_deltas"],
+                                teacher_is_ntv3_only=b_wp["is_ntv3_only"],
+                                teacher_token_mask=b_wp["token_mask"],
+                                mask_ratio=mask_ratio,
+                            )
+                        else:
+                            positions = payload.get(
+                                "positions", payload.get("common_positions")
+                            )
+                            dosages = payload.get("dosages", payload.get("common_dosages"))
+                            pos = positions.long().view(-1)[:gen_seq_len].unsqueeze(0).to(device)
+                            dos = dosages.float().view(-1)[:gen_seq_len].unsqueeze(0).to(device)
+                            out = enc.forward_jepa(pos, dos, mask_ratio=mask_ratio)
                     else:
                         codes, vals, times = _ehr_inputs(
                             payload,

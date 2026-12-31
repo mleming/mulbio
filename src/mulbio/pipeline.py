@@ -171,6 +171,7 @@ def infer_architecture(model_id: str, sd: dict[str, torch.Tensor]) -> dict[str, 
         if pd:
             kw["predictor_depth"] = pd
         for key, name in (
+            ("context_encoder.window_pooler.window_set_queries", "num_window_set_queries"),
             ("context_encoder.window_set_queries", "num_window_set_queries"),
             ("context_encoder.global_set_tokens", "num_global_set_tokens"),
         ):
@@ -412,6 +413,17 @@ def encode_modality(
     if modality == "im":
         return enc.encode(payload["patches"].to(dev))  # type: ignore[operator]
     if modality == "gen":
+        if "window_coords" in payload and "ntv3_deltas" in payload:
+            return enc.encode_windows(  # type: ignore[operator]
+                window_coords=payload["window_coords"].to(dev),
+                window_valid_mask=payload["window_valid_mask"].to(dev),
+                token_ids=payload["token_ids"].to(dev),
+                dosages=payload["dosages"].to(dev),
+                ntv3_deltas=payload["ntv3_deltas"].to(dev),
+                is_ntv3_only=payload["is_ntv3_only"].to(dev),
+                token_mask=payload["token_mask"].to(dev),
+                return_set_tokens=False,
+            )
         return enc.encode(payload["positions"].to(dev), payload["dosages"].to(dev))  # type: ignore[operator]
     return enc.encode(  # type: ignore[operator]
         payload["code_ids"].to(dev),
