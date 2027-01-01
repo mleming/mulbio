@@ -22,10 +22,10 @@ import torch
 import torch.nn as nn
 
 from mulbio.models.cvae_decoders import ImagingLatentCVAE
-from mulbio.models.text_decoder import LatentTextDecoder
 from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
+from mulbio.models.text_decoder import LatentTextDecoder
 
 MODELS_DIR = Path(__file__).resolve().parents[1] / "src" / "mulbio" / "models"
 

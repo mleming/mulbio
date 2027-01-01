@@ -18,12 +18,13 @@ Usage:
       --checkpoint checkpoints/latest.pt \
       --cvae-epochs 15
 """
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -40,7 +41,6 @@ from mulbio.device import (
     describe_device,
     resolve_device,
 )  # noqa: E402
-
 from mulbio.eval.leaderboard import (
     LeaderboardReport,
     evaluate_longitudinal_latent_predictions,

@@ -55,13 +55,10 @@ from __future__ import annotations
 
 import argparse
 import curses
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
@@ -69,7 +66,11 @@ import struct
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -516,7 +517,7 @@ def _build_sparkline(values: list[float], width: int = 28) -> str:
     lo, hi = min(positives), max(positives)
     span = max(hi - lo, 1e-6)
     chars: list[str] = []
-    for val, raw in zip(positives, binned):
+    for val, raw in zip(positives, binned, strict=True):
         if raw <= 1e-12:
             chars.append(SPARK_CHARS[0])
         else:
@@ -849,8 +850,9 @@ def _verify_module_roundtrip(
                 shared_dim=dim,
             )
         elif category == "spatial_ae":
-            from mulbio.models.spatial_autoencoder import ImagingSpatialAutoencoder
             from scripts.train_spatial_flow import _infer_spatial_ae_from_state_dict
+
+            from mulbio.models.spatial_autoencoder import ImagingSpatialAutoencoder
 
             _ = ImagingSpatialAutoencoder
             module = _infer_spatial_ae_from_state_dict(sd)

@@ -37,10 +37,10 @@ from mulbio.models.cvae_decoders import (
     TabularLatentCVAE,
 )
 from mulbio.models.ehr_jepa import EHRJEPA
-from mulbio.models.text_decoder import LatentTextDecoder, detokenize
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
 from mulbio.models.latent_space import SharedLatentSpace
+from mulbio.models.text_decoder import LatentTextDecoder, detokenize
 
 Modality = Literal["im", "gen", "ehr_tab", "ehr_txt"]
 MODALITIES: tuple[Modality, ...] = ("im", "gen", "ehr_tab", "ehr_txt")

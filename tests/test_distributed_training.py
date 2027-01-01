@@ -82,6 +82,14 @@ opt.step()
 
 assert unwrap(trained) is model, "unwrap did not return the bare trunk"
 torch.save(unwrap(trained).net.weight.detach().clone(), os.environ["OUT"])
+
+# Drop the DDP wrapper before tearing the process group down. Its reducer holds
+# Gloo references, and destroying the group underneath a live reducer leaves the
+# destructor to run at interpreter shutdown, where a raised C++ exception has
+# nowhere to go: the rank dies with SIGABRT and "terminate called without an
+# active exception". That is a shutdown race, so it only shows up under load --
+# roughly one run in four with a full suite alongside it.
+del trained
 shutdown_distributed(ctx)
 '''
 
@@ -98,7 +106,13 @@ def _free_port() -> int:
 # process can take it in between. That is the environment, not the code under
 # test, so it is retried -- but only on that signature, or a real failure to
 # rendezvous would be retried away too.
-_PORT_RACE = ("address already in use", "connection refused", "connection reset")
+_PORT_RACE = (
+    "address already in use",
+    "connection refused",
+    "connection reset",
+    # A rank aborting during teardown rather than failing the work itself.
+    "terminate called without an active exception",
+)
 _ATTEMPTS = 3
 
 

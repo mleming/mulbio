@@ -203,3 +203,104 @@ def test_the_check_can_be_skipped(env_value: str, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("MULBIO_SKIP_BGZF_VERIFY", env_value)
     source = gu.__file__
     assert "MULBIO_SKIP_BGZF_VERIFY" in Path(source).read_text(encoding="utf-8")
+
+
+# --- repairing what the skip path will not replace --------------------------
+
+
+def _load_downloader():
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parent.parent / "datasets" / "1000_genomes" / "1_download.py"
+    spec = importlib.util.spec_from_file_location("kgp_download", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["kgp_download"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_repair_removes_only_the_corrupt_archive(tmp_path: Path) -> None:
+    """`download_s3_object` skips any file whose byte count matches the S3
+    object, so a corrupt one is skipped on every re-run and never replaced.
+    Deleting it is the only thing that makes the next run fetch it."""
+    dl = _load_downloader()
+    good = tmp_path / "chr1.vcf.gz"
+    _write_bgzf(good)
+    bad = tmp_path / "chr13.vcf.gz"
+    offsets = _write_bgzf(bad)
+    data = bytearray(bad.read_bytes())
+    data[offsets[4] + 40 : offsets[4] + 60] = b"\x00" * 20
+    bad.write_bytes(bytes(data))
+
+    removed = dl.remove_corrupt_archives([good, bad])
+    assert removed == {"chr13.vcf.gz"}
+    assert not bad.exists(), "the corrupt archive was not removed, so it stays skipped"
+    assert good.exists(), "a readable archive was deleted; that costs a needless re-download"
+
+
+def test_repair_also_clears_the_cached_pass(tmp_path: Path) -> None:
+    """A stale `.bgzf_ok` next to a deleted file would let a later check trust an
+    archive that is no longer there."""
+    dl = _load_downloader()
+    bad = tmp_path / "chr13.vcf.gz"
+    offsets = _write_bgzf(bad)
+    marker = bad.with_suffix(bad.suffix + ".bgzf_ok")
+    marker.write_text("stale")
+    data = bytearray(bad.read_bytes())
+    data[offsets[4] + 40 : offsets[4] + 60] = b"\x00" * 20
+    bad.write_bytes(bytes(data))
+
+    dl.remove_corrupt_archives([bad])
+    assert not marker.exists(), "the cached pass outlived the file it described"
+
+
+def test_repair_leaves_a_clean_release_untouched(tmp_path: Path) -> None:
+    dl = _load_downloader()
+    paths = []
+    for name in ("chr1.vcf.gz", "chr2.vcf.gz"):
+        p = tmp_path / name
+        _write_bgzf(p)
+        paths.append(p)
+    assert dl.remove_corrupt_archives(paths) == set()
+    assert all(p.exists() for p in paths)
+
+
+def test_repair_ignores_non_archives(tmp_path: Path) -> None:
+    """Index and metadata files sit alongside the VCFs and are not BGZF members
+    worth inflating here."""
+    dl = _load_downloader()
+    panel = tmp_path / "samples.panel"
+    panel.write_text("sample\tpop\n")
+    assert dl.remove_corrupt_archives([panel]) == set()
+    assert panel.exists()
+
+
+def test_repair_does_not_trust_a_cached_pass(tmp_path: Path) -> None:
+    """`--repair` is the mode for "I no longer trust these files", so it must
+    re-inflate even an archive whose `.bgzf_ok` marker still matches.
+
+    The marker is keyed on size and mtime, and corruption that preserves both --
+    a bad sector, an in-place write, a restored mtime -- would otherwise be
+    skipped by the very pass meant to find it.
+    """
+    import os
+
+    dl = _load_downloader()
+    path = tmp_path / "chr13.vcf.gz"
+    offsets = _write_bgzf(path)
+    assert verify_bgzf_sources([path]) == []
+    marker = path.with_suffix(path.suffix + ".bgzf_ok")
+    assert marker.is_file()
+    before = path.stat()
+
+    data = bytearray(path.read_bytes())
+    data[offsets[4] + 40 : offsets[4] + 60] = b"\x00" * 20
+    path.write_bytes(bytes(data))
+    os.utime(path, (before.st_atime, before.st_mtime))  # marker still matches
+    assert verify_bgzf_sources([path]) == [], "fixture failed: the cache should pass here"
+
+    assert dl.remove_corrupt_archives([path]) == {"chr13.vcf.gz"}, (
+        "--repair honoured the cached pass and left a corrupt archive in place"
+    )

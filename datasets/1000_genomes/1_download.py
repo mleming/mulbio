@@ -12,12 +12,9 @@ standalone on any VM or transfer node.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -25,6 +22,9 @@ import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:
@@ -45,6 +45,8 @@ except ImportError:
 S3_BUCKET = "1000genomes"
 S3_REGION = "us-east-1"
 S3_HTTPS_BASE = f"https://{S3_BUCKET}.s3.{S3_REGION}.amazonaws.com"
+from mulbio.data.genomics_utils import verify_bgzf_sources
+
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
 # BGZF files (used by tabix-indexed .vcf.gz and .tbi) end with a standard 28-byte empty EOF block
@@ -378,6 +380,45 @@ def compute_md5(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def remove_corrupt_archives(present: list[Path]) -> set[str]:
+    """Delete every archive holding a corrupt block so it will be re-downloaded.
+
+    `download_s3_object` skips a file whose byte count matches the S3 object,
+    checking only the size and the trailing BGZF marker. Corruption inside a
+    block changes neither, so such a file is skipped on every re-run and no
+    amount of re-running replaces it. Deleting it is what makes the next run
+    fetch it again.
+
+    The cached `.bgzf_ok` marker goes too: leaving it would let a later
+    verification pass trust a file that is no longer there.
+
+    Args:
+        present: Files already on disk. Non-`.gz` entries are ignored.
+
+    Returns:
+        The filenames removed, empty when everything inflated cleanly.
+    """
+    archives = [p for p in present if p.suffix == ".gz"]
+    print(
+        f"[1_download] --repair: inflating {len(archives)} present archive(s) to "
+        "find corrupt blocks..."
+    )
+    corrupt = verify_bgzf_sources(archives, use_cache=False)
+    if not corrupt:
+        print("[1_download] --repair: every present archive is readable.")
+        return set()
+    removed: set[str] = set()
+    for bad_path, bad_offset in corrupt:
+        print(
+            f"[1_download] --repair: {bad_path.name} is corrupt at byte "
+            f"{bad_offset:,}; removing so it is re-downloaded."
+        )
+        bad_path.unlink(missing_ok=True)
+        bad_path.with_suffix(bad_path.suffix + ".bgzf_ok").unlink(missing_ok=True)
+        removed.add(bad_path.name)
+    return removed
+
+
 def load_manifest_md5s(raw_dir: Path) -> dict[str, str]:
     """Parse any `.manifest` or `.md5` files downloaded into `raw_dir` for checksum verification."""
     md5_map: dict[str, str] = {}
@@ -585,6 +626,16 @@ def main(argv: list[str] | None = None) -> int:
         help="List resolved S3 keys and sizes without downloading.",
     )
     parser.add_argument(
+        "--repair",
+        action="store_true",
+        help=(
+            "Inflate every already-present archive and re-download only the ones "
+            "holding a corrupt block. Unlike --force this re-fetches nothing that "
+            "is readable, so a single bad chromosome costs one file rather than "
+            "the whole release."
+        ),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Re-download files even if already present and verified.",
@@ -648,6 +699,12 @@ def main(argv: list[str] | None = None) -> int:
         raw_dir, required_bytes=bytes_remaining, min_free_gb=args.min_free_gb
     )
 
+    repair_targets: set[str] = set()
+    if args.repair:
+        repair_targets = remove_corrupt_archives(
+            [raw_dir / o.filename for o in plan if (raw_dir / o.filename).is_file()]
+        )
+
     downloaded_count = 0
     for item in plan:
         dest_file = raw_dir / item.filename
@@ -663,9 +720,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_verify_md5:
         manifest_md5s = load_manifest_md5s(raw_dir)
         checked_md5 = 0
+        unchecked: list[str] = []
         for item in plan:
             expected_md5 = manifest_md5s.get(item.filename)
             if not expected_md5:
+                unchecked.append(item.filename)
                 continue
             local_file = raw_dir / item.filename
             if local_file.is_file():
@@ -675,6 +734,13 @@ def main(argv: list[str] | None = None) -> int:
                         f"Manifest MD5 mismatch on {item.filename}: expected {expected_md5}, got {actual_md5}"
                     )
                 checked_md5 += 1
+        if unchecked:
+            print(
+                f"[1_download] NOTE: {len(unchecked)} file(s) have no entry in any "
+                "MD5 manifest, so only their byte count and trailing BGZF marker "
+                "were checked. Neither sees a corrupt block in the middle of a "
+                "file. Run with --repair to inflate them and find out."
+            )
         if checked_md5:
             print(
                 f"[1_download] Verified {checked_md5} file(s) against upstream MD5 manifest."
