@@ -38,7 +38,7 @@ All Stage-1 trunks learn without pixel/token reconstruction or negative-pair con
 1. **Online Student & EMA Teacher:** Each trunk maintains a trainable `context_encoder` and a stop-gradient `target_encoder` initialized via `clone_as_ema_target()`. After every optimizer step, `step_ema(momentum)` updates the teacher via exponential moving average (cosine-annealed from `0.996` to `1.0`).
 2. **Narrow `LatentPredictor`:** A 2-layer pre-norm Transformer operating at bottleneck width `predictor_dim = embed_dim // 2`. It projects visible context tokens, concatenates learnable `mask_token` vectors tagged with target positional embeddings, and predicts the teacher's latent representations at the masked positions.
 3. **Anti-Collapse Regularization:**
-   * Masked prediction optimizes $\mathcal{L}_{\text{SmoothL1}}(\hat{y}, y_{\text{EMA}}) + 0.05 \cdot \mathcal{L}_{\text{var}}(z_{\text{pooled}})$, where `vicreg_variance_floor` applies a per-dimension standard-deviation hinge $\text{mean}(\text{ReLU}(\gamma - \sigma_d))$.
+   * Masked prediction optimizes $`\mathcal{L}_{\text{SmoothL1}}(\hat{y}, y_{\text{EMA}}) + 0.05 \cdot \mathcal{L}_{\text{var}}(z_{\text{pooled}})`$, where `vicreg_variance_floor` applies a per-dimension standard-deviation hinge $`\text{mean}(\text{ReLU}(\gamma - \sigma_d))`$.
    * Multi-view invariance uses `GoodViewHead`, which projects two views through a 2-layer MLP in `fp32` and combines symmetric MSE invariance with a **64-entry FIFO queue-augmented VICReg variance + off-diagonal covariance penalty** (with backward gradients rescaled by `n_total / batch_size` so small mini-batches still estimate full-rank covariance accurately).
 
 ---
@@ -74,7 +74,11 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
 A single temporal Transformer architecture (`_TemporalEHREncoder`, 3 pre-norm layers, `dropout=0.1`) backs both **structured tabular EHR (`ehr_tab`)** and **clinical notes (`ehr_txt`)** as separate trained trunks.
 
 * **Event Representation:** Every event is a triple `(code_id, value, timestamp)` embedded additively:
-  $$h_i = \text{Embed}(\text{code}_i) + W_{\text{val}} \cdot \text{value}_i + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))$$
+
+  \`\`\`math
+  h_i = \text{Embed}(\text{code}_i) + W_{\text{val}} \cdot \text{value}_i + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))
+  \`\`\`
+
   Token ID `0` is strictly reserved for padding (`padding_idx=0`). `_ensure_at_least_one_valid()` guards against all-padded rows producing NaNs in multi-head attention, and `encode()` computes a mask-aware mean over valid tokens so short stays are never diluted by padding.
 * **Continuous Raw Scalar Projection (No Binning):** `value_proj` is a direct `nn.Linear(1, embed_dim)` on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
 * **Temporal Forecasting Objective (`forward_jepa`):** Unlike spatial masking in imaging, `EHRJEPA` splits each patient's valid timeline chronologically into an earlier context prefix and a later target suffix (final 25% of events) and predicts the EMA teacher's latents for the future events from the past context.
@@ -160,7 +164,7 @@ Tier-3 `ehr_tab` files store dense binned matrices (`values [N, T, F]`, `obs_mas
 
 ### `SharedLatentSpace` (`latent_space.py`)
 * Maps unimodal JEPA outputs onto a unit-hypersphere manifold $Z \subset \mathbb{R}^{D}$ via per-modality 2-layer L2-normalized `_ModalityAdapter` MLPs.
-* Supports arbitrary 1-to-$M$ missing-modality subsets via learned softmax `modality_gates`, provides a lightweight residual `world_dynamics` step, and stores running `manifold_mean` and `manifold_precision` buffers for Mahalanobis out-of-distribution checks ($D_M(z) \le \tau$).
+* Supports arbitrary 1-to-$M$` missing-modality subsets via learned softmax `modality_gates`, provides a lightweight residual `world_dynamics` step, and stores running `manifold_mean` and `manifold_precision` buffers for Mahalanobis out-of-distribution checks (`$D_M(z) \le \tau$).
 
 ### `ModalityFusionBlock` (`fusion.py`)
 * Pools any available subset of `("im", "ehr_tab", "note", "gen")` latents into `z_fused` via **PMA-style multi-head cross-attention** with a learned query token, per-modality learned embeddings (`mod_emb`), and optional inverse-variance precision scaling from `log_vars`.
@@ -173,7 +177,7 @@ Tier-3 `ehr_tab` files store dense binned matrices (`values [N, T, F]`, `obs_mas
 * `sample_input_masks(dropout)` randomly drops input modalities while still requiring reconstruction of *all* modalities (always rescuing at least one modality per sample), forcing `z_fused` to infer missing modalities from present ones.
 
 ### `ContinuousTimePredictor` (`predictor.py`)
-* Integrates a learned latent velocity field $\frac{dz}{dt} = v_\theta(z, t, \Delta t, c)$ from `t_in` to `t_out` (in years) using multi-step **midpoint (RK2) ODE integration** (`ode_steps=8`).
+* Integrates a learned latent velocity field $`\frac{dz}{dt} = v_\theta(z, t, \Delta t, c)`$ from `t_in` to `t_out` (in years) using multi-step **midpoint (RK2) ODE integration** (`ode_steps=8`).
 * Optional `FiLMConditioner` modulates the normalized latent using masked static covariates `(static_values, static_mask)` initialized to identity (`gamma=0, beta=0`).
 * **Exact `age + 0` Identity:** Both the final velocity layer (zero-initialized) and an explicit `|t_out - t_in| < 1e-8` short-circuit guarantee `z_out == z_in` when $\Delta t = 0$.
 
@@ -192,13 +196,13 @@ Each decoder inherits `BaseLatentCVAE` and separates predictable patient state (
 
 ### Two-Stage High-Resolution 3D Imaging (`spatial_autoencoder.py`, `spatial_flow_decoder.py`)
 Because a vector-bottleneck CVAE compresses a $128^3$ MRI by ~7,282:1 (blurring fine anatomy as cohort size grows), sharp 3D synthesis is split into two stages:
-1. **Stage 3A — `ImagingSpatialAutoencoder`:** Unconditioned 3D/2D spatial VAE compressing $128^3$ volumes by `downsample_factor=4` into a $4 \times 32^3$ spatial latent (16:1 compression), trained with `SpatialSharpnessLoss` (L1/MSE + 2.5D multi-scale slice perceptual loss + 3D edge gradients + frequency-band amplitude loss) and a spectral-normalized `SpatialPatchDiscriminator` (PatchGAN).
-2. **Stage 3B — `SpatialLatentRectifiedFlow`:** Freezes Stage 3A (pinned to `.eval()`) and trains a `RectifiedFlowUNet` (AdaGN FiLM blocks + spatial self-attention + cross-attention onto projected `z_jepa` tokens, with classifier-free guidance dropout) to match the straight-line velocity $x_1 - x_0$ transporting Gaussian noise $x_0$ to spatial latents $x_1 = \text{Enc}_{\text{AE}}(V)$.
+1. **Stage 3A — `ImagingSpatialAutoencoder`:** Unconditioned 3D/2D spatial VAE compressing $128^3$` volumes by `downsample_factor=4` into a `$4 \times 32^3$ spatial latent (16:1 compression), trained with `SpatialSharpnessLoss` (L1/MSE + 2.5D multi-scale slice perceptual loss + 3D edge gradients + frequency-band amplitude loss) and a spectral-normalized `SpatialPatchDiscriminator` (PatchGAN).
+2. **Stage 3B — `SpatialLatentRectifiedFlow`:** Freezes Stage 3A (pinned to `.eval()`) and trains a `RectifiedFlowUNet` (AdaGN FiLM blocks + spatial self-attention + cross-attention onto projected `z_jepa` tokens, with classifier-free guidance dropout) to match the straight-line velocity $`x_1 - x_0`$ transporting Gaussian noise $`x_0`$ to spatial latents $`x_1 = \text{Enc}_{\text{AE}}(V)`$.
 
 ### Autoregressive Clinical Note Decoder (`text_decoder.py`)
 * **`LatentTextDecoder`:** Causal Transformer that injects `z_fused` and explicit target age features as prefix tokens (so every generated token attends directly to patient state and age without washout).
 * **`detokenize`:** Requires the explicit `tokenizer` identifier recorded in Tier-3 `ehr_txt` payloads (refusing unknown tokenizers rather than guessing), supporting dependency-free `utf8-byte-v1` round-trips as well as matching Hugging Face tokenizers.
 
 ### Outcome Heads (`heads.py`)
-* **`CensoredSurvivalHead`:** Predicts discrete-time conditional interval hazards $h(t_k \mid z) = \sigma(f_k(z))$ across `num_bins` follow-up intervals, computes cumulative survival $S(t_k \mid z) = \prod_{j \le k}(1 - h_j)$ in log-space for stability, and optimizes right-censored negative log-likelihood without proportional-hazards assumptions.
+* **`CensoredSurvivalHead`:** Predicts discrete-time conditional interval hazards $`h(t_k \mid z) = \sigma(f_k(z))`$ across `num_bins` follow-up intervals, computes cumulative survival $`S(t_k \mid z) = \prod_{j \le k}(1 - h_j)`$ in log-space for stability, and optimizes right-censored negative log-likelihood without proportional-hazards assumptions.
 * **`PhenotypeProbeHead`:** `LayerNorm` + linear projection returning unnormalized logits for binary, multi-label, or continuous clinical readouts.
