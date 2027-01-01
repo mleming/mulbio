@@ -26,14 +26,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     dl = sub.add_parser(
-        "download", help="Download a pretrained MulBio checkpoint from Hugging Face."
+        "download", help="Download pretrained MulBio checkpoints from Hugging Face (all by default)."
+    )
+    dl.add_argument(
+        "models",
+        nargs="*",
+        default=[],
+        metavar="MODEL",
+        help="Optional model ID(s) to download. Omit to download all registered models.",
     )
     dl.add_argument(
         "--model",
+        dest="model_flag",
         type=str,
-        required=True,
+        required=False,
+        default=None,
         choices=list(MODEL_REGISTRY.keys()),
-        help="Registered MulBio model identifier.",
+        help="Optional single model ID (positional args also work).",
     )
     dl.add_argument(
         "--cache-dir",
@@ -127,18 +136,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cohorts = ", ".join(spec.training_datasets) or "—"
                 print(f"  {reg_id:<28} hf://{spec.repo_id:<28} [{spec.modality}]")
                 print(f"  {'':<28} trained on: {cohorts}")
-        print("\nDownload one:  mulbio download --model <id> [--cache-dir DIR]")
+        print("\nDownload all:  mulbio download [--cache-dir DIR]")
+        print("Download one:  mulbio download <id> [--cache-dir DIR]")
         print("Run inference: mulbio --help")
         return 0
 
     if args.command == "download":
-        selected_model: ModelID = args.model
-        path = download_weights(
-            model_id=selected_model,
-            revision=args.revision,
-            cache_dir=args.cache_dir,
-        )
-        print(f"Downloaded {selected_model} checkpoint to: {path}")
+        targets: list[str] = list(args.models or [])
+        if args.model_flag and args.model_flag not in targets:
+            targets.append(args.model_flag)
+        valid_choices = list(MODEL_REGISTRY.keys())
+        invalid = [m for m in targets if m not in valid_choices]
+        if invalid:
+            raise SystemExit(
+                f"Unknown model(s): {', '.join(invalid)}. "
+                f"Choose from: {', '.join(valid_choices)}"
+            )
+        if not targets:
+            targets = valid_choices
+        for model_id in targets:
+            selected_model: ModelID = model_id  # type: ignore[assignment]
+            path = download_weights(
+                model_id=selected_model,
+                revision=args.revision,
+                cache_dir=args.cache_dir,
+            )
+            print(f"Downloaded {selected_model} checkpoint to: {path}")
         return 0
 
     if args.command == "run":

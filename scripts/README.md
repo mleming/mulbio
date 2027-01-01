@@ -2,6 +2,25 @@
 
 Interactive terminal launchers, data viewers, and offline enrichment utilities for the MulBio multimodal clinical + genomic JEPA repository. All interactive tools use Python's built-in `curses` and ANSI terminal rendering so they work natively over headless SSH sessions (`ml-training-vm`) without requiring X11 forwarding.
 
+Training itself is not here: it lives in the package as `mulbio-train` (`python -m mulbio.training.trainer`). These are the things around it.
+
+| Script | What it is for | Section |
+| :--- | :--- | :--- |
+| `submit_job.py` | Launch and track detached pipeline and training jobs | [1](#1-mulbio-submit-scriptssubmit_jobpy--detached-nohup-job-launcher--live-tracker) |
+| `view_medical.py` | Look at a volume or radiograph in the terminal | [2](#2-view_medicalpy--in-shell--gui-medical-image-slice-viewer) |
+| `view_genomics.py` | Browse VCFs, LD windows and live JEPA views | [3](#3-view_genomicspy--vcf-ld-window--live-set-bpe-jepa-view-explorer) |
+| `upload_hf.py` | Audit and publish checkpoints to the Hugging Face Hub | [4](#4-upload_hfpy--hugging-face-hub-model-publisher--pre-flight-auditor) |
+| `annotate_variants.py` | Fill the per-variant functional slot the rare-variant stream reads | [5](#5-annotate_variantspy--the-per-variant-functional-slot) |
+| `probe_genomic_streams.py` | Measure which genomic input stream actually carries signal | [6](#6-probe_genomic_streamspy--which-stream-carries-the-signal) |
+| `measure_stage_a.py` | Decide whether a spatial latent is worth a diffusion head | [7](#7-measure_stage_apy--the-stage-a-gate) |
+| `train_spatial_flow.py` | Train the spatial autoencoder and rectified-flow stages | [8](#8-train_spatial_flowpy--stage-3a--3b-trainer) |
+| `train_text_decoder.py` | Train the latent-to-text decoder on real notes | [9](#9-train_text_decoderpy--latent-to-text-decoder) |
+| `run_stage4_eval.py` | Run the evaluation batteries on held-out data | [10](#10-run_stage4_evalpy--stage-4-evaluation-batteries) |
+| `run_leaderboard_eval.py` | Score a frozen checkpoint on the leaderboard tasks | [11](#11-run_leaderboard_evalpy--two-stage-leaderboard-runner) |
+| `run_ablation.py` | Controlled ablations against known generative factors | [12](#12-run_ablationpy--controlled-ablations-on-a-simulated-cohort) |
+| `build_pages_assets.py` | Render the GitHub Pages data root | [13](#13-build_pages_assetspy--github-pages-data-root) |
+| `export_mlflow_public.py` | Export a DUA-safe MLflow run feed for the site | [14](#14-export_mlflow_publicpy--sanitized-mlflow-feed) |
+
 ---
 
 ## 1. `mulbio-submit` (`scripts/submit_job.py`) — Detached `nohup` Job Launcher & Live Tracker
@@ -154,6 +173,117 @@ python3 scripts/annotate_variants.py --dataset adni \
 A sidecar `ntv3_deltas.json` records the build, the feature names, per-source hit rates and the scaling statistics. It is written beside the tensor rather than inside it: the grammar compiler reads `k_dim` from the first value of the mapping, so a metadata entry sharing that dict would be read as a variant's feature vector.
 
 **On NTv3 itself.** The file keeps its name for compatibility with the loader. Model-derived deltas ($\Delta f(v) = \text{NTv3}(S_{\text{alt}}) - \text{NTv3}(S_{\text{ref}})$) would fill the same slot, but need a reference genome and two forward passes per variant, and the variants that most need a vector are the rare, cohort-specific ones that cannot be amortised across cohorts. Annotation tables are precomputed genome-wide and cost a lookup. Measure with `probe_genomic_streams.py` before paying for inference.
+
+---
+
+## 6. `probe_genomic_streams.py` — which stream carries the signal
+
+The genomic trunk sums three per-element channels — Set-BPE token ids, NTv3 functional deltas and dosage — plus a fourth implicit one, set occupancy. This asks which of them the pooled embedding actually depends on, by planting a signal in one channel at a time and measuring what survives to the output.
+
+```bash
+python3 scripts/probe_genomic_streams.py --steps 200 --seeds 3
+```
+
+**Why it matters.** It is the measurement to run before paying for model-derived deltas, and the one that showed a zeroed functional vector collapses every rare variant onto a single point — maximum pairwise distance across four distinct rare variants of `0.000e+00`, against `1.112` with real deltas.
+
+---
+
+## 7. `measure_stage_a.py` — the Stage-A gate
+
+Answers one question before any diffusion work starts: is a spatial latent worth building a head on? `ImagingLatentCVAE` compresses a volume to a vector — 288 numbers at the defaults, 7,282:1 at 128³ — and a head built on that cannot recover spatial detail no matter how good the sampler is.
+
+```bash
+python3 scripts/measure_stage_a.py --grid 64 --steps 2000 --min-psnr 22 --min-retention 0.6
+```
+
+`--min-psnr` and `--min-retention` are the gate: the script reports pass or fail against them rather than leaving the judgement to a plot.
+
+---
+
+## 8. `train_spatial_flow.py` — Stage-3A / 3B trainer
+
+Config-driven trainer for the spatial autoencoder with its sharpness gate (3A) and the rectified-flow model on top of it (3B).
+
+```bash
+python3 scripts/train_spatial_flow.py --stage 3a --config configs/pipeline/stage3a_spatial_ae.json
+python3 scripts/train_spatial_flow.py --stage 3b --config configs/pipeline/stage3b_rectified_flow.json
+```
+
+`--allow-synthetic-smoke` runs the stage on generated data for a wiring check; leave it off for anything whose numbers you intend to report.
+
+---
+
+## 9. `train_text_decoder.py` — latent to text decoder
+
+The step between a latent and a note. `TextEmbeddingLatentCVAE` decodes a latent to a text *embedding*, and an embedding is not text; this trains the decoder that closes that gap on real Tier-3 clinical notes.
+
+```bash
+python3 scripts/train_text_decoder.py --head-ckpt checkpoints/ehr_txt.pt \
+    --cohorts mimic_iv --epochs 10
+```
+
+---
+
+## 10. `run_stage4_eval.py` — Stage-4 evaluation batteries
+
+Loads trained checkpoints and the real Tier-3 test sets, runs every battery the available data can support, and writes one results folder. Batteries whose data is absent are skipped rather than silently scored on substitutes.
+
+```bash
+python3 scripts/run_stage4_eval.py --head-ckpts checkpoints/ \
+    --fusion-ckpt checkpoints/fusion.pt --cohorts mimic_iv,eicu
+```
+
+The results folder is what `build_pages_assets.py` renders, so the two are meant to run in that order.
+
+---
+
+## 11. `run_leaderboard_eval.py` — two-stage leaderboard runner
+
+Freezes every JEPA parameter in a trained checkpoint, then scores the leaderboard tasks on top of it — longitudinal latent prediction against a persistence baseline, direction cosine, and future reconstruction.
+
+```bash
+python3 scripts/run_leaderboard_eval.py --config configs/stage1_im_brain_auto.json \
+    --checkpoint checkpoints/im.pt --out-json results/leaderboard.json
+```
+
+Freezing is the point: a number that moved because the trunk kept training is not a leaderboard number.
+
+---
+
+## 12. `run_ablation.py` — controlled ablations on a simulated cohort
+
+The instrument real data cannot replace. Asking whether fusion preserves the genomic signal needs a quantity to score against, and no real cohort publishes its generative factors; this one does, because it made them.
+
+```bash
+python3 scripts/run_ablation.py --name fusion_retains_genomic --n 512 --seed 42
+```
+
+`--allow-simulated-ckpts` exists because checkpoints trained on simulated data are refused by default — provenance is stamped at save time precisely so a simulated run cannot be reported as a real one.
+
+---
+
+## 13. `build_pages_assets.py` — GitHub Pages data root
+
+Deterministically renders `web/data/`: one `metrics.json` plus a small set of figures per pipeline stage, indexed by a single `manifest.json`. Everything it writes is derived from a results folder, so the site never holds a number that no run produced.
+
+```bash
+python3 scripts/build_pages_assets.py --results results/ --out web/data
+python3 scripts/build_pages_assets.py --validate-only   # what CI runs
+```
+
+`--validate-only` checks the existing tree without rewriting it, which is how the publish workflow fails fast on a malformed manifest.
+
+---
+
+## 14. `export_mlflow_public.py` — sanitized MLflow feed
+
+Queries the authenticated Cloud Run MLflow server and writes a DUA-safe static JSON payload for the site (`web/data/runs.json`). This feed is *enrichment*: the published site renders from the committed assets, so a failed or empty export degrades the page rather than breaking it.
+
+```bash
+python3 scripts/export_mlflow_public.py --out web/data/runs.json --allow-empty
+```
+
+`--allow-empty` is what the workflow passes, so a site build does not fail when the tracking server is unreachable.
 
 ---
 

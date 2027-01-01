@@ -2,8 +2,8 @@
 """Step 3 (`2_preprocessed` -> `3_tensor`) via `mulbio.data.tensorize`."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
