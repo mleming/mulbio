@@ -70,6 +70,7 @@ CXR_METADATA_FILES: tuple[str, ...] = (
 )
 VALID_CXR_PARTITIONS = {f"p{i}" for i in range(10, 20)}
 FULL_CXR_ESTIMATED_GB = 575.0
+DEFAULT_CXR_MAX_SUBJECTS = 100
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
 
@@ -497,6 +498,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Restrict CXR JPEGs to specific PhysioNet prefix buckets (`p10` .. `p19`, ~57 GB each).",
     )
     parser.add_argument(
+        "--full-cxr",
+        action="store_true",
+        help="Download the full MIMIC-CXR-JPG v2.1.0 archive (~570 GB) instead of the default minimal subset.",
+    )
+    parser.add_argument(
         "--cxr-metadata-only",
         action="store_true",
         help="Download only MIMIC-CXR-JPG metadata/CheXpert/NegBio CSVs and IMAGE_FILENAMES without JPEGs.",
@@ -512,6 +518,14 @@ def main(argv: list[str] | None = None) -> int:
         "--no-verify", action="store_true", help="Skip SHA256SUMS.txt verification."
     )
     args = parser.parse_args(argv)
+    if (
+        not args.full_cxr
+        and args.cxr_max_subjects is None
+        and args.cxr_max_images is None
+        and not args.cxr_subjects
+        and not args.cxr_partitions
+    ):
+        args.cxr_max_subjects = DEFAULT_CXR_MAX_SUBJECTS
 
     if args.notes_only and args.cxr_only:
         raise SystemExit("Pass either --notes-only or --cxr-only, not both.")
