@@ -521,6 +521,21 @@ def roll_to_age(
 
 
 @torch.no_grad()
+def check_mahalanobis(
+    models: LoadedModels, z: torch.Tensor, threshold: float = 18.0
+) -> dict[str, Any] | None:
+    """Evaluate Mahalanobis OOD distance on the shared manifold, if loaded."""
+    if models.shared is None:
+        return None
+    res = models.shared.mahalanobis_check(z, threshold=float(threshold))
+    return {
+        "distance": round(float(res.distance.mean().item()), 4),
+        "threshold": float(threshold),
+        "in_distribution": bool(res.is_in_distribution.all().item()),
+    }
+
+
+@torch.no_grad()
 def decode_modality(
     models: LoadedModels,
     modality: str,

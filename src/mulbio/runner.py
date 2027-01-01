@@ -32,6 +32,7 @@ from mulbio.inputs import NIFTI_SUFFIXES, MissingImagingDependency, require_niba
 from mulbio.pipeline import (
     DECODER_IDS,
     LoadedModels,
+    check_mahalanobis,
     decode_modality,
     encode_modality,
     load_models,
@@ -111,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-age", type=float, default=None, help="Target age, in years.")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument(
+        "--mahalanobis-threshold",
+        type=float,
+        default=18.0,
+        help="Maximum in-distribution Mahalanobis distance before warning (default: 18.0).",
+    )
 
     w = p.add_argument_group("weights")
     w.add_argument(
@@ -292,12 +299,23 @@ def main(argv: list[str] | None = None) -> int:
 
     z = roll_to_age(models, z, from_age=args.age, to_age=args.out_age)
 
+    maha = check_mahalanobis(models, z, threshold=args.mahalanobis_threshold)
+    if maha is not None and not maha["in_distribution"]:
+        print(
+            f"WARNING: latent is out-of-distribution "
+            f"(Mahalanobis distance {maha['distance']:.4f} > threshold {maha['threshold']:.4f}).",
+            file=sys.stderr,
+        )
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     trained = "PRETRAINED" if status.fully_pretrained else "UNTRAINED-WEIGHTS"
     descrip = f"MulBio {trained} {target} seed={args.seed} age={args.out_age}"
 
     if target == "latent":
-        torch.save({"z": z.cpu(), "provenance": status.as_dict()}, args.output)
+        torch.save(
+            {"z": z.cpu(), "mahalanobis": maha, "provenance": status.as_dict()},
+            args.output,
+        )
     elif target == "im":
         out = decode_modality(
             models, "im", z, seed=args.seed, temperature=args.temperature
@@ -313,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(v, torch.Tensor)
         }
         payload_out["_provenance"] = _provenance(
-            args, target, provenance_source, status
+            args, target, provenance_source, status, mahalanobis=maha
         )
         args.output.write_text(
             json.dumps(payload_out, indent=2) + "\n", encoding="utf-8"
@@ -329,20 +347,26 @@ def main(argv: list[str] | None = None) -> int:
                 payload_txt: dict[str, Any] = {
                     "text": out["text"][0],
                     "token_ids": out["token_ids"].squeeze(0).tolist(),
-                    "_provenance": _provenance(args, target, provenance_source, status),
+                    "_provenance": _provenance(
+                        args, target, provenance_source, status, mahalanobis=maha
+                    ),
                 }
                 args.output.write_text(
                     json.dumps(payload_txt, indent=2) + "\n", encoding="utf-8"
                 )
         else:
             torch.save(
-                {"embedding": out.cpu(), "provenance": status.as_dict()}, args.output
+                {"embedding": out.cpu(), "mahalanobis": maha, "provenance": status.as_dict()},
+                args.output,
             )
 
     if args.json_meta or target == "im":
         meta_path = Path(str(args.output) + ".meta.json")
         meta_path.write_text(
-            json.dumps(_provenance(args, target, provenance_source, status), indent=2)
+            json.dumps(
+                _provenance(args, target, provenance_source, status, mahalanobis=maha),
+                indent=2,
+            )
             + "\n",
             encoding="utf-8",
         )
@@ -353,8 +377,24 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _provenance(
-    args: argparse.Namespace, target: str, source: str, status: Any
+    args: argparse.Namespace,
+    target: str,
+    source: str,
+    status: Any,
+    *,
+    mahalanobis: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    warnings: list[str] = []
+    if not status.fully_pretrained:
+        warnings.append(
+            "One or more components were randomly initialised. This output is not a "
+            "meaningful prediction and must not be interpreted as patient data."
+        )
+    if mahalanobis is not None and not mahalanobis["in_distribution"]:
+        warnings.append(
+            f"Latent is out-of-distribution (Mahalanobis distance "
+            f"{mahalanobis['distance']:.4f} > threshold {mahalanobis['threshold']:.4f})."
+        )
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "target_modality": target,
@@ -364,15 +404,9 @@ def _provenance(
         "age_in_years": args.age,
         "age_out_years": args.out_age,
         "is_real_prediction": bool(status.fully_pretrained),
+        "mahalanobis": mahalanobis,
         "weights": status.as_dict(),
-        "warning": (
-            None
-            if status.fully_pretrained
-            else (
-                "One or more components were randomly initialised. This output is not a "
-                "meaningful prediction and must not be interpreted as patient data."
-            )
-        ),
+        "warning": " ".join(warnings) if warnings else None,
     }
 
 
