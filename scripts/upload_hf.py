@@ -715,7 +715,68 @@ def _sanitize_config_dict(raw_cfg: dict[str, Any]) -> tuple[dict[str, Any], list
     return cleaned, sorted(set(dropped_notes))
 
 
+_SAFE_NUMERIC_AUDIT_KEYS: frozenset[str] = frozenset(
+    {
+        "num_parameters",
+        "total_parameters",
+        "trainable_parameters",
+        "param_count",
+        "parameter_count",
+        "n_params",
+        "num_params",
+        "file_size",
+        "file_size_bytes",
+        "size_bytes",
+        "num_bytes",
+        "checkpoint_bytes",
+        "vocab_size",
+        "num_tokens",
+        "num_samples",
+        "global_step",
+        "step",
+        "seed",
+    }
+)
+
+
+def _strip_safe_numeric_json_fields(text: str) -> str:
+    """Return a copy of JSON `text` with safe integer/float metadata fields redacted
+    before running the 7-digit UKB EID regex scanner (prevents false positives on
+    parameter counts and byte sizes while still auditing all strings/paths/IDs)."""
+    try:
+        obj = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return text
+
+    def _scrub(node: object) -> object:
+        if isinstance(node, dict):
+            out: dict[object, object] = {}
+            for k, v in node.items():
+                ks = str(k).strip().lower()
+                if (
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and (
+                        ks in _SAFE_NUMERIC_AUDIT_KEYS
+                        or ks.endswith(("_params", "_parameters", "_bytes", "_size_bytes", "_param_count"))
+                    )
+                ):
+                    continue
+                out[k] = _scrub(v)
+            return out
+        if isinstance(node, list):
+            return [_scrub(x) for x in node]
+        return node
+
+    try:
+        return json.dumps(_scrub(obj))
+    except Exception:  # noqa: BLE001
+        return text
+
+
 def _scan_text_for_id_leaks(text: str) -> list[str]:
+    if isinstance(text, str) and text.lstrip().startswith(('{', '[')):
+        text = _strip_safe_numeric_json_fields(text)
     hits: list[str] = []
     eids = SEVEN_DIGIT_EID_RE.findall(text)
     if eids:
