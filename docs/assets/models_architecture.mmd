@@ -1,0 +1,71 @@
+flowchart LR
+    subgraph S0 ["Shared JEPA Primitives"]
+        direction TB
+        BASE["<b>base.py</b><br/>LatentPredictor, EMA Teacher,<br/>vicreg_variance_floor"]:::shared
+        GV["<b>good_views.py</b><br/>GoodViewHead (64-Queue VICReg)"]:::shared
+    end
+
+    subgraph S1 ["Stage 1: Modality-Specific JEPA Trunks"]
+        direction TB
+        GEN["<b>genomic_jepa.py</b><br/>GenomicJEPA, TypedSetTokenEmbedder,<br/>WindowSetPooler, _LocusCoordEmbedder"]:::encoder
+        IMG["<b>imaging_jepa.py</b><br/>ImagingJEPA, _ViTPatchEncoder<br/>(3D/2D Masked Patches &amp; Dual Crops)"]:::encoder
+        TXT_ENC["<b>text_encoder.py</b><br/>PretrainedTextEmbedder<br/>(Opt-in Frozen HF ClinicalBERT)"]:::input
+        EHR["<b>ehr_jepa.py</b><br/>EHRJEPA, _TemporalEHREncoder<br/>(ehr_tab Harmonized Vocab + ehr_txt)"]:::encoder
+
+        TXT_ENC -. "optional token_embeds" .-> EHR
+    end
+
+    subgraph S2 ["Stage 2: Shared Latent Space, Fusion &amp; Dynamics"]
+        direction TB
+        LS["<b>latent_space.py</b><br/>SharedLatentSpace, _ModalityAdapter,<br/>MahalanobisCheckResult"]:::stage2
+        FUS["<b>fusion.py</b><br/>ModalityFusionBlock<br/>(Mask-Aware PMA Attention → z_fused)"]:::fusion
+        FOBJ["<b>fusion_objective.py</b><br/>FusionObjective<br/>(Per-Modality Recon + VICReg + Dropout)"]:::shared
+        PRED["<b>predictor.py</b><br/>ContinuousTimePredictor, FiLMConditioner<br/>(RK2 ODE Rollout, Exact age+0 Identity)"]:::stage2
+
+        LS --> FUS
+        FUS --> PRED
+        FOBJ -. "trains" .-> FUS
+    end
+
+    subgraph S3 ["Stage 3: Frozen-Latent Decoders &amp; Outcome Heads"]
+        direction TB
+        CVAE["<b>cvae_decoders.py</b><br/>Tabular / Imaging / GenomicWindow /<br/>TextEmbedding LatentCVAEs"]:::decoder
+        SAE["<b>spatial_autoencoder.py</b><br/>ImagingSpatialAutoencoder (16:1),<br/>SpatialSharpnessLoss, PatchGAN"]:::decoder
+        FLOW["<b>spatial_flow_decoder.py</b><br/>SpatialLatentRectifiedFlow,<br/>RectifiedFlowUNet (AdaGN + CFG)"]:::decoder
+        TDEC["<b>text_decoder.py</b><br/>LatentTextDecoder, detokenize<br/>(Autoregressive Clinical Notes)"]:::decoder
+        HEADS["<b>heads.py</b><br/>CensoredSurvivalHead,<br/>PhenotypeProbeHead"]:::head
+
+        SAE -- "frozen 4×32³ spatial latent" --> FLOW
+    end
+
+    BASE -.-> GEN
+    BASE -.-> IMG
+    BASE -.-> EHR
+    GV -.-> GEN
+    GV -.-> IMG
+    GV -.-> EHR
+
+    GEN --> LS
+    IMG --> LS
+    EHR --> LS
+
+    FUS -- "z_fused (detached)" --> CVAE
+    FUS -- "z_fused (detached)" --> FLOW
+    FUS -- "z_fused (detached)" --> TDEC
+    PRED -- "z(t+Δt)" --> FLOW
+    PRED -- "z(t+Δt)" --> TDEC
+    PRED -- "z(t+Δt)" --> HEADS
+    FUS --> HEADS
+
+    classDef shared fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharray:4 3,color:#334155,rx:8,ry:8;
+    classDef input fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a,rx:8,ry:8;
+    classDef encoder fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a,rx:8,ry:8;
+    classDef stage2 fill:#eef2ff,stroke:#6366f1,stroke-width:1.5px,color:#312e81,rx:8,ry:8;
+    classDef fusion fill:#e0e7ff,stroke:#4f46e5,stroke-width:2px,color:#1e1b4b,rx:8,ry:8;
+    classDef decoder fill:#ecfdf5,stroke:#10b981,stroke-width:1.5px,color:#064e3b,rx:8,ry:8;
+    classDef head fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#14532d,rx:8,ry:8;
+
+    style S0 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#475569
+    style S1 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#334155
+    style S2 fill:#f5f3ff,stroke:#c4b5fd,stroke-width:1.5px,color:#312e81
+    style S3 fill:#f0fdf4,stroke:#bbf7d0,stroke-width:1.5px,color:#065f46
