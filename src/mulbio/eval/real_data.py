@@ -698,6 +698,7 @@ def load_stage2(
 
     from mulbio.models.fusion import ModalityFusionBlock
     from mulbio.models.latent_space import SharedLatentSpace
+    from mulbio.models.procrustes_align import ProcrustesPreAlign
 
     path = Path(path)
     if not path.is_file():
@@ -742,6 +743,24 @@ def load_stage2(
 
     if obj.get("adapters"):
         load_state_dict_lenient(adapters, obj["adapters"], f"stage2 adapters <- {path}")
+
+    pre_align: ProcrustesPreAlign | None = None
+    if isinstance(obj.get("procrustes_align"), dict):
+        pre_align = (
+            ProcrustesPreAlign.from_state_dict(
+                obj["procrustes_align"],
+                anchor=obj.get("procrustes_anchor"),
+            )
+            .to(device)
+            .eval()
+        )
+        for head in modalities:
+            if head in pre_align.modalities and head in adapters:
+                adapters[head] = nn.Sequential(
+                    pre_align.as_modality_layer(head).to(device),
+                    adapters[head],
+                )
+
     load_state_dict_lenient(fusion, obj["fusion"], f"stage2 fusion <- {path}")
     if obj.get("latent_space"):
         load_state_dict_lenient(
@@ -755,6 +774,7 @@ def load_stage2(
 
     return {
         "adapters": adapters,
+        "procrustes_align": pre_align,
         "fusion": fusion,
         "latent_space": latent_space,
         "modalities": modalities,

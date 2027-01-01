@@ -2001,6 +2001,24 @@ def run_stage2_only(argv: list[str]) -> int:
     )
     parser.add_argument("--no-pages", action="store_true")
     parser.add_argument(
+        "--procrustes-rotations",
+        type=Path,
+        default=None,
+        help=(
+            "Optional Stage 1.5 Procrustes rotation checkpoint (.pt) fitted on "
+            "frozen Stage-1 trunks; applied before Stage-2 adapters/fusion."
+        ),
+    )
+    parser.add_argument(
+        "--fit-procrustes",
+        action="store_true",
+        help=(
+            "Fit Stage 1.5 Generalized Orthogonal Procrustes rotations on "
+            "multi-modal subjects in the loaded Stage-2 dataset before training "
+            "and save to <out_dir>/procrustes_rotations.pt."
+        ),
+    )
+    parser.add_argument(
         "--config",
         type=Path,
         default=None,
@@ -2025,6 +2043,10 @@ def run_stage2_only(argv: list[str]) -> int:
     from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
+    from mulbio.models.procrustes_align import (
+        ProcrustesPreAlign,
+        fit_generalized_procrustes,
+    )
 
     _ensure_src_path()
     from mulbio.device import configure_backend, resolve_device
@@ -2214,6 +2236,66 @@ def run_stage2_only(argv: list[str]) -> int:
         drop_last=False,
     )
 
+    # 2.5 Optional Stage 1.5 Generalized Orthogonal Procrustes pre-alignment
+    pre_align: ProcrustesPreAlign | None = None
+    if args.procrustes_rotations is not None:
+        pre_align = ProcrustesPreAlign.from_checkpoint(
+            args.procrustes_rotations, map_location=device
+        ).to(device)
+        pre_align.eval()
+        print(
+            f"[STAGE1.5] Loaded Procrustes pre-alignment from {args.procrustes_rotations} "
+            f"(anchor={pre_align.anchor}, modalities={list(pre_align.modalities)})"
+        )
+    elif args.fit_procrustes:
+        print("[STAGE1.5] Fitting Generalized Orthogonal Procrustes on Stage-2 dataset...")
+        mod_embs: dict[str, dict[str, Any]] = {h: {} for h in active_heads}
+        with torch.no_grad():
+            for rec_idx in range(len(dataset)):
+                item = dataset[rec_idx]
+                s_key = f"{item.get('cohort', '')}/{item['subject_id']}"
+                for h in active_heads:
+                    if not item["present"].get(h, False):
+                        continue
+                    pay = item["payloads"][h]
+                    try:
+                        if h == "im":
+                            p_sz = head_specs["im"]["patch_size"]
+                            g_sz = max(p_sz * 2, (im_grid // p_sz) * p_sz)
+                            emb, _ = _encode_im_payload(
+                                encoders["im"], pay, p_sz, g_sz, device
+                            )
+                        elif h == "gen":
+                            emb = _encode_gen_payload(
+                                encoders["gen"],
+                                pay,
+                                int(args.gen_seq_len),
+                                device,
+                                compiler=gen_compilers.get(str(item.get("cohort") or "")),
+                            )
+                        elif h in ("ehr_tab", "ehr_txt"):
+                            emb = _encode_ehr_payload(
+                                encoders[h],
+                                pay,
+                                head_specs[h]["vocab_size"],
+                                64,
+                                device,
+                            )
+                        else:
+                            continue
+                        mod_embs[h][s_key] = emb.detach().float().cpu().reshape(-1)
+                    except Exception:
+                        continue
+        fit_res = fit_generalized_procrustes(mod_embs)
+        rot_out = out_dir / "procrustes_rotations.pt"
+        fit_res.save(rot_out)
+        pre_align = ProcrustesPreAlign(fit_res).to(device)
+        pre_align.eval()
+        print(
+            f"[STAGE1.5] Saved Procrustes rotations -> {rot_out} "
+            f"(anchor={fit_res.anchor}, pairs={fit_res.pair_counts})"
+        )
+
     # 3. Trainable per-modality residual adapters + ModalityFusionBlock + SharedLatentSpace
     adapters = nn.ModuleDict()
     for h in active_heads:
@@ -2333,6 +2415,8 @@ def run_stage2_only(argv: list[str]) -> int:
                 if raw_embs[h]:
                     idxs = [idx for idx, _ in raw_embs[h]]
                     stacked = torch.stack([e for _, e in raw_embs[h]], dim=0)
+                    if pre_align is not None:
+                        stacked = pre_align.align_one(h, stacked)
                     proj_out = F.normalize(adapters[h](stacked), p=2, dim=-1)
                     for k_i, b_i in enumerate(idxs):
                         h_tensor[b_i] = proj_out[k_i]
@@ -2406,8 +2490,11 @@ def run_stage2_only(argv: list[str]) -> int:
             # Longitudinal continuous-time dynamics loss on real follow-up scans (when present)
             dyn_terms: list[Any] = []
             for b_i, raw_next, dt_m in next_im_embs:
+                next_in = raw_next.unsqueeze(0)
+                if pre_align is not None:
+                    next_in = pre_align.align_one("im", next_in)
                 z_next_target = F.normalize(
-                    adapters["im"](raw_next.unsqueeze(0)), p=2, dim=-1
+                    adapters["im"](next_in), p=2, dim=-1
                 )
                 z_pred_next = latent_space.rollout_trajectory(
                     z_fused[b_i : b_i + 1], horizon_months=float(dt_m)
@@ -2460,6 +2547,12 @@ def run_stage2_only(argv: list[str]) -> int:
             "head_specs": head_specs,
             "loaded_sources": loaded_sources,
             "cohort_subjects": cohort_breakdown,
+            "procrustes_align": (
+                pre_align.state_dict() if pre_align is not None else None
+            ),
+            "procrustes_anchor": (
+                pre_align.anchor if pre_align is not None else None
+            ),
             "adapters": adapters.state_dict(),
             "fusion": fusion.state_dict(),
             "latent_space": latent_space.state_dict(),
@@ -2909,6 +3002,7 @@ def run_stage3_only(argv: list[str]) -> int:
     from mulbio.models.genomic_jepa import GenomicJEPA
     from mulbio.models.imaging_jepa import ImagingJEPA
     from mulbio.models.latent_space import SharedLatentSpace
+    from mulbio.models.procrustes_align import ProcrustesPreAlign
 
     if not args.fusion_ckpt.is_file():
         raise FileNotFoundError(
@@ -2939,6 +3033,22 @@ def run_stage3_only(argv: list[str]) -> int:
     if not target_mods:
         raise ValueError(
             f"No valid modalities selected for Stage 3 decoding (got {args.modalities})."
+        )
+
+    # 0.5 Restore optional Stage 1.5 Procrustes pre-alignment stored in Stage 2 bundle
+    pre_align_s3: ProcrustesPreAlign | None = None
+    if isinstance(bundle.get("procrustes_align"), dict):
+        pre_align_s3 = (
+            ProcrustesPreAlign.from_state_dict(
+                bundle["procrustes_align"],
+                anchor=bundle.get("procrustes_anchor"),
+            )
+            .to(device)
+            .eval()
+        )
+        print(
+            f"[STAGE3] Restored Stage 1.5 Procrustes pre-alignment from {args.fusion_ckpt} "
+            f"(anchor={pre_align_s3.anchor}, modalities={list(pre_align_s3.modalities)})"
         )
 
     # 1. Restore frozen Stage 2 Fusion + Continuous-Time SharedLatentSpace
@@ -3057,7 +3167,14 @@ def run_stage3_only(argv: list[str]) -> int:
             ad.eval()
             for p in ad.parameters():
                 p.requires_grad_(False)
-            adapters[h] = ad
+            if pre_align_s3 is not None and h in pre_align_s3.modalities:
+                wrapped = nn.Sequential(
+                    pre_align_s3.as_modality_layer(h).to(device), ad
+                )
+                wrapped.eval()
+                adapters[h] = wrapped
+            else:
+                adapters[h] = ad
 
     # 3. Index real Tier-3 subjects across datasets/*/3_tensor
     max_subj = int(args.max_subjects_per_cohort) or int(args.max_volumes)

@@ -120,6 +120,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Local directory of <model-id>.safetensors.",
     )
     w.add_argument(
+        "--procrustes",
+        type=Path,
+        default=None,
+        help="Optional Stage 1.5 Procrustes rotation checkpoint (.pt or .safetensors); auto-discovered in --weights when omitted.",
+    )
+    w.add_argument(
         "--cache-dir", type=Path, default=None, help="Hugging Face cache directory."
     )
     w.add_argument("--offline", action="store_true", help="Never reach the network.")
@@ -231,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         latent_dim=args.latent_dim,
         im_grid=args.grid,
         offline=args.offline,
+        procrustes_path=args.procrustes,
     )
     status = models.status
 

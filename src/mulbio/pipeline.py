@@ -40,6 +40,7 @@ from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
 from mulbio.models.latent_space import SharedLatentSpace
+from mulbio.models.procrustes_align import ProcrustesPreAlign
 from mulbio.models.text_decoder import LatentTextDecoder, detokenize
 
 Modality = Literal["im", "gen", "ehr_tab", "ehr_txt"]
@@ -290,6 +291,7 @@ class LoadedModels:
     encoders: dict[str, nn.Module] = field(default_factory=dict)
     decoders: dict[str, nn.Module] = field(default_factory=dict)
     shared: SharedLatentSpace | None = None
+    procrustes_align: ProcrustesPreAlign | None = None
     device: torch.device = field(default_factory=lambda: torch.device("cpu"))
 
 
@@ -303,6 +305,7 @@ def load_models(
     im_grid: int = 64,
     n_features: int = 128,
     offline: bool = False,
+    procrustes_path: Path | None = None,
 ) -> LoadedModels:
     """Build the requested components, loading pretrained weights where available."""
     cfg = MulbioConfig(
@@ -386,6 +389,48 @@ def load_models(
             out.decoders[slot.split(":", 1)[1]] = module
     shared = built.get("shared")
     out.shared = shared if isinstance(shared, SharedLatentSpace) else None
+
+    # Optional Stage 1.5 Procrustes pre-alignment: explicit path, weights_dir
+    # sidecar, or embedded inside a local shared-latent `.pt` bundle.
+    resolved_proc: Path | None = procrustes_path
+    if resolved_proc is None and weights_dir is not None:
+        for fname in ("procrustes_rotations.pt", "procrustes_align.safetensors"):
+            cand = Path(weights_dir) / fname
+            if cand.is_file():
+                resolved_proc = cand
+                break
+    if resolved_proc is not None and resolved_proc.is_file():
+        try:
+            out.procrustes_align = (
+                ProcrustesPreAlign.from_checkpoint(resolved_proc, map_location=dev)
+                .to(dev)
+                .eval()
+            )
+            status.loaded["procrustes_align"] = str(resolved_proc)
+        except Exception as exc:  # noqa: BLE001
+            status.errors["procrustes_align"] = (
+                f"unreadable procrustes checkpoint {resolved_proc}: "
+                f"{type(exc).__name__}: {exc}"
+            )
+    elif "shared" in status.loaded:
+        shared_src = Path(status.loaded["shared"].split(" (", 1)[0])
+        if shared_src.is_file() and shared_src.suffix == ".pt":
+            try:
+                raw_shared = torch.load(shared_src, map_location=dev, weights_only=False)
+                if isinstance(raw_shared, dict) and isinstance(
+                    raw_shared.get("procrustes_align"), dict
+                ):
+                    out.procrustes_align = (
+                        ProcrustesPreAlign.from_state_dict(
+                            raw_shared["procrustes_align"],
+                            anchor=raw_shared.get("procrustes_anchor"),
+                        )
+                        .to(dev)
+                        .eval()
+                    )
+                    status.loaded["procrustes_align"] = f"{shared_src}#procrustes_align"
+            except Exception:  # noqa: BLE001
+                pass
     return out
 
 
@@ -450,6 +495,8 @@ def project_to_shared(
     models: LoadedModels, modality: str, z_mod: torch.Tensor
 ) -> torch.Tensor:
     """Map a modality latent onto the shared manifold `Z`."""
+    if models.procrustes_align is not None:
+        z_mod = models.procrustes_align.align_one(modality, z_mod)
     if models.shared is None:
         return F.normalize(z_mod, p=2, dim=-1)
     kwargs: dict[str, torch.Tensor] = {}

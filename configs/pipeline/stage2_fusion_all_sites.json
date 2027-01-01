@@ -24,6 +24,7 @@
   "num_workers": 4,
   "lr": 0.0005,
   "device": "auto",
+  "fit_procrustes": false,
   "out_dir": "checkpoints/stage2_fusion_all_sites",
   "pages_out": "docs/mlflow_metrics.json"
 }
