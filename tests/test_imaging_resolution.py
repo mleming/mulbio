@@ -94,7 +94,10 @@ def test_stage3_cli_defaults_to_native_resolution() -> None:
     import ast
     import pathlib
 
-    src = pathlib.Path("scripts/submit_job.py").read_text()
+    # Resolved from this file, not the working directory: the old relative path
+    # silently read nothing whenever pytest ran from anywhere but the repo root.
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    src = (repo_root / "scripts" / "submit_job.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     found: list[int] = []
     for node in ast.walk(tree):

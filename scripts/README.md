@@ -6,20 +6,20 @@ Training itself is not here: it lives in the package as `mulbio-train` (`python 
 
 | Script | What it is for | Section |
 | :--- | :--- | :--- |
-| `submit_job.py` | Launch and track detached pipeline and training jobs | [1](#1-mulbio-submit-scriptssubmit_jobpy--detached-nohup-job-launcher--live-tracker) |
-| `view_medical.py` | Look at a volume or radiograph in the terminal | [2](#2-view_medicalpy--in-shell--gui-medical-image-slice-viewer) |
-| `view_genomics.py` | Browse VCFs, LD windows and live JEPA views | [3](#3-view_genomicspy--vcf-ld-window--live-set-bpe-jepa-view-explorer) |
-| `upload_hf.py` | Audit and publish checkpoints to the Hugging Face Hub | [4](#4-upload_hfpy--hugging-face-hub-model-publisher--pre-flight-auditor) |
-| `annotate_variants.py` | Fill the per-variant functional slot the rare-variant stream reads | [5](#5-annotate_variantspy--the-per-variant-functional-slot) |
-| `probe_genomic_streams.py` | Measure which genomic input stream actually carries signal | [6](#6-probe_genomic_streamspy--which-stream-carries-the-signal) |
-| `measure_stage_a.py` | Decide whether a spatial latent is worth a diffusion head | [7](#7-measure_stage_apy--the-stage-a-gate) |
-| `train_spatial_flow.py` | Train the spatial autoencoder and rectified-flow stages | [8](#8-train_spatial_flowpy--stage-3a--3b-trainer) |
-| `train_text_decoder.py` | Train the latent-to-text decoder on real notes | [9](#9-train_text_decoderpy--latent-to-text-decoder) |
-| `run_stage4_eval.py` | Run the evaluation batteries on held-out data | [10](#10-run_stage4_evalpy--stage-4-evaluation-batteries) |
-| `run_leaderboard_eval.py` | Score a frozen checkpoint on the leaderboard tasks | [11](#11-run_leaderboard_evalpy--two-stage-leaderboard-runner) |
-| `run_ablation.py` | Controlled ablations against known generative factors | [12](#12-run_ablationpy--controlled-ablations-on-a-simulated-cohort) |
-| `build_pages_assets.py` | Render the GitHub Pages data root | [13](#13-build_pages_assetspy--github-pages-data-root) |
-| `export_mlflow_public.py` | Export a DUA-safe MLflow run feed for the site | [14](#14-export_mlflow_publicpy--sanitized-mlflow-feed) |
+| `submit_job.py` | Launch and track detached pipeline and training jobs | [1](#1-mulbio-submit-scriptssubmit_jobpy-detached-nohup-job-launcher-live-tracker) |
+| `mulbio-view im` | Look at a volume or radiograph in the terminal | [2](#2-mulbio-view-im-in-shell-gui-medical-image-slice-viewer) |
+| `mulbio-view gen` | Browse VCFs, LD windows and live JEPA views | [3](#3-mulbio-view-gen-vcf-ld-window-live-set-bpe-jepa-view-explorer) |
+| `upload_hf.py` | Audit and publish checkpoints to the Hugging Face Hub | [4](#4-upload_hfpy-hugging-face-hub-model-publisher-pre-flight-auditor) |
+| `annotate_variants.py` | Fill the per-variant functional slot the rare-variant stream reads | [5](#5-annotate_variantspy-the-per-variant-functional-slot) |
+| `probe_genomic_streams.py` | Measure which genomic input stream actually carries signal | [6](#6-probe_genomic_streamspy-which-stream-carries-the-signal) |
+| `measure_stage_a.py` | Decide whether a spatial latent is worth a diffusion head | [7](#7-measure_stage_apy-the-stage-a-gate) |
+| `train_spatial_flow.py` | Train the spatial autoencoder and rectified-flow stages | [8](#8-train_spatial_flowpy-stage-3a-3b-trainer) |
+| `train_text_decoder.py` | Train the latent-to-text decoder on real notes | [9](#9-train_text_decoderpy-latent-to-text-decoder) |
+| `run_stage4_eval.py` | Run the evaluation batteries on held-out data | [10](#10-run_stage4_evalpy-stage-4-evaluation-batteries) |
+| `run_leaderboard_eval.py` | Score a frozen checkpoint on the leaderboard tasks | [11](#11-run_leaderboard_evalpy-two-stage-leaderboard-runner) |
+| `run_ablation.py` | Controlled ablations against known generative factors | [12](#12-run_ablationpy-controlled-ablations-on-a-simulated-cohort) |
+| `build_pages_assets.py` | Render the GitHub Pages data root | [13](#13-build_pages_assetspy-github-pages-data-root) |
+| `export_mlflow_public.py` | Export a DUA-safe MLflow run feed for the site | [14](#14-export_mlflow_publicpy-sanitized-mlflow-feed) |
 
 ---
 
@@ -42,7 +42,7 @@ submit_job.py
 
 ---
 
-## 2. `view_medical.py` — In-Shell & GUI Medical Image Slice Viewer
+## 2. `mulbio-view im` — In-Shell & GUI Medical Image Slice Viewer
 
 Interactive 2D/3D medical image explorer supporting NIfTI (`.nii`, `.nii.gz`), MulBio Tier-3 PyTorch tensors (`.pt`), DICOM files or slice directories (`.dcm`), 2D radiographs (`.jpg`, `.png`), and NumPy arrays (`.npy`, `.npz`).
 
@@ -50,18 +50,18 @@ Interactive 2D/3D medical image explorer supporting NIfTI (`.nii`, `.nii.gz`), M
 
 ```bash
 # View a Tier-3 resampled 3D MRI tensor directly inside the SSH terminal
-view_medical.py data/adni/3_tensor/002_S_0413/im/brain/*.pt
+mulbio-view im data/adni/3_tensor/002_S_0413/im/brain/*.pt
 
 # View a raw NIfTI scan or a directory of DICOM slices
-view_medical.py data/adni/2_preprocessed/002_S_0413/im/brain/2006-05-02_d+00000_MPRAGE.nii.gz
-view_medical.py data/adni/1_raw/002_S_0413/MPRAGE_dir/
+mulbio-view im data/adni/2_preprocessed/002_S_0413/im/brain/2006-05-02_d+00000_MPRAGE.nii.gz
+mulbio-view im data/adni/1_raw/002_S_0413/MPRAGE_dir/
 
 # Overlay two aligned grayscale scans into Red/Green channels
-view_medical.py baseline.nii.gz followup.nii.gz --rg
+mulbio-view im baseline.nii.gz followup.nii.gz --rg
 
 # View a 2D MIMIC-CXR radiograph (or add --gui on a local desktop with a display)
-view_medical.py cxr_scan.jpg
-view_medical.py scan.nii.gz --gui
+mulbio-view im cxr_scan.jpg
+mulbio-view im scan.nii.gz --gui
 ```
 
 ### Controls
@@ -78,7 +78,7 @@ view_medical.py scan.nii.gz --gui
 
 ---
 
-## 3. `view_genomics.py` — VCF, LD-Window & Live Set-BPE JEPA View Explorer
+## 3. `mulbio-view gen` — VCF, LD-Window & Live Set-BPE JEPA View Explorer
 
 Interactive TUI for inspecting genomic variants across Tier-1 raw VCFs (`.vcf.gz` / `.vcf`), Tier-2 sparse calls (`static_variants.npz`), and Tier-3 tensors (`static_gen.pt`), including live Student vs. EMA Teacher Set-BPE haplotype re-rolling.
 
@@ -86,18 +86,18 @@ Interactive TUI for inspecting genomic variants across Tier-1 raw VCFs (`.vcf.gz
 
 ```bash
 # Browse a Tier-3 subject's 50 kb LD windows and re-roll Student/Teacher JEPA views
-view_genomics.py data/1000_genomes/3_tensor/HG00096
+mulbio-view gen data/1000_genomes/3_tensor/HG00096
 
 # Inspect a Tier-2 sparse variant archive
-view_genomics.py data/1000_genomes/2_preprocessed/HG00096/gen/static_variants.npz
+mulbio-view gen data/1000_genomes/2_preprocessed/HG00096/gen/static_variants.npz
 
 # Inspect a specific sample and locus (e.g., APOE on chr19) inside a multi-sample VCF
-view_genomics.py data/1000_genomes/1_raw/ALL.chr19.vcf.gz \
+mulbio-view gen data/1000_genomes/1_raw/ALL.chr19.vcf.gz \
   --sample HG00096 \
   --region chr19:44850000-44950000
 
 # Print a non-interactive chromosome sparkline + densest-window snapshot to stdout
-view_genomics.py data/1000_genomes/3_tensor/HG00096 --summary
+mulbio-view gen data/1000_genomes/3_tensor/HG00096 --summary
 ```
 
 ### Controls
