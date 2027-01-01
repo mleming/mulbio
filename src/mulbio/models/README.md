@@ -81,7 +81,7 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
   ```
 
   Token ID `0` is strictly reserved for padding (`padding_idx=0`). `_ensure_at_least_one_valid()` guards against all-padded rows producing NaNs in multi-head attention, and `encode()` computes a mask-aware mean over valid tokens so short stays are never diluted by padding.
-* **Continuous Raw Scalar Projection (No Binning):** `value_proj` is a direct `nn.Linear(1, embed_dim)` on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
+* **Continuous Scalar FFN (STraTS-Style, No Binning):** `value_proj` is a 2-layer `Linear(1, embed_dim) -> Tanh -> Linear(embed_dim, embed_dim)` FFN (following STraTS) on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
 * **Temporal Forecasting Objective (`forward_jepa`):** Unlike spatial masking in imaging, `EHRJEPA` splits each patient's valid timeline chronologically into an earlier context prefix and a later target suffix (final 25% of events) and predicts the EMA teacher's latents for the future events from the past context.
 
 ### 4. Clinical Text (`ehr_txt`) — `EHRJEPA` + `PretrainedTextEmbedder` (`ehr_jepa.py`, `text_encoder.py`)

@@ -38,7 +38,12 @@ class _TemporalEHREncoder(nn.Module):
     ) -> None:
         super().__init__()
         self.code_embed = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
-        self.value_proj = nn.Linear(1, embed_dim)
+        # STraTS-style one-to-many continuous value FFN (Tipirneni & Reddy, 2022)
+        self.value_proj = nn.Sequential(
+            nn.Linear(1, embed_dim),
+            nn.Tanh(),
+            nn.Linear(embed_dim, embed_dim),
+        )
         self.time_mlp = nn.Sequential(
             nn.Linear(1, embed_dim),
             nn.SiLU(),
