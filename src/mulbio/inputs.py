@@ -208,12 +208,12 @@ def _resolve_rare_cadd_vectors(
                     cadd_tsvs.append(cand)
 
     if not cadd_tsvs and os.environ.get("MULBIO_CADD_HF_DISABLE", "").strip().lower() not in ("1", "true", "yes"):
-        needed_chroms = sorted({c_id for vh, c_id, _, _, _ in rare_alleles if vh not in precomputed and c_id > 0})
-        if needed_chroms:
+        hf_needed_chroms = sorted({c_id for vh, c_id, _, _, _ in rare_alleles if vh not in precomputed and c_id > 0})
+        if hf_needed_chroms:
             from mulbio.hub import download_cadd_chrom_from_hf
 
             hf_spec = os.environ.get("MULBIO_CADD_HF_SPEC", "hf")
-            for c_id in needed_chroms:
+            for c_id in hf_needed_chroms:
                 try:
                     gz_path, _ = download_cadd_chrom_from_hf(c_id, spec=hf_spec)
                     cadd_tsvs.append(gz_path)
