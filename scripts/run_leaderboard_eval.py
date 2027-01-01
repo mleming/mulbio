@@ -25,7 +25,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -73,7 +73,7 @@ def build_cvae_for_modality(
             if isinstance(sample_payload, dict)
             else sample_payload
         )
-        s_dims = 3 if vol.ndim == 5 else 2
+        s_dims: Literal[2, 3] = 3 if vol.ndim == 5 else 2
         return ImagingLatentCVAE(spatial_dims=s_dims, jepa_dim=jepa_dim)
     if modality == "gen":
         n_win = (

@@ -850,12 +850,11 @@ def _verify_module_roundtrip(
                 shared_dim=dim,
             )
         elif category == "spatial_ae":
-            from scripts.train_spatial_flow import _infer_spatial_ae_from_state_dict
+            from mulbio.models.spatial_autoencoder import (
+                infer_spatial_autoencoder_from_state_dict,
+            )
 
-            from mulbio.models.spatial_autoencoder import ImagingSpatialAutoencoder
-
-            _ = ImagingSpatialAutoencoder
-            module = _infer_spatial_ae_from_state_dict(sd)
+            module = infer_spatial_autoencoder_from_state_dict(sd)
         elif category == "imaging_decoder":
             from mulbio.models.cvae_decoders import ImagingLatentCVAE
 
@@ -2357,7 +2356,7 @@ def run_uploader_tui(state: UploaderTUIState) -> int:
                     continue
 
                 pushed = 0
-                err_msg = ""
+                upload_exc: BaseException | None = None
                 for idx_t, item in enumerate(targets, start=1):
                     bar_w = 20
                     filled = int(round(((idx_t - 1) / len(targets)) * bar_w))
@@ -2385,12 +2384,14 @@ def run_uploader_tui(state: UploaderTUIState) -> int:
                         )
                         pushed += 1
                     except Exception as exc:
-                        err_msg = str(exc).splitlines()[0]
+                        # Keep the exception itself: _format_hf_error reads .response
+                        # for the HTTP status, which a flattened string cannot carry.
+                        upload_exc = exc
                         break
 
-                if err_msg:
+                if upload_exc is not None:
                     state.status_line = (
-                        f"Uploaded {pushed}/{len(targets)} | Error: {_format_hf_error(err_msg)}"
+                        f"Uploaded {pushed}/{len(targets)} | Error: {_format_hf_error(upload_exc)}"
                     )
                 else:
                     state.status_line = f"Uploaded {pushed}/{len(targets)} model(s) to {state.namespace}/* (logged to logs/hf_uploads.jsonl)."

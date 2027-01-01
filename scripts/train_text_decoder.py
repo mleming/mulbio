@@ -68,8 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     import torch
     import torch.nn.functional as F
 
-    from mulbio.eval.real_data import index_tier3_subjects, load_trunks
     from mulbio.device import configure_backend, resolve_device
+    from mulbio.eval.real_data import index_tier3_subjects, load_trunks
     from mulbio.models.text_decoder import (
         BYTE_VOCAB_SIZE,
         LatentTextDecoder,

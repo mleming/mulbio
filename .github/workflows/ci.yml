@@ -39,10 +39,10 @@ jobs:
           pip install -e ".[dev,api]"
 
       - name: Lint with Ruff
-        run: ruff check src/ tests/ cloud_api/
+        run: ruff check src/ tests/ cloud_api/ scripts/
 
       - name: Type-check annotations with Mypy
-        run: mypy src/mulbio
+        run: mypy src/mulbio scripts/
 
       - name: Run unit test suite
         run: pytest

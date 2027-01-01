@@ -106,7 +106,10 @@ class Provenance:
     device: str
     torch_version: str
     mulbio_version: str
-    tier3_cohorts: dict[str, int] = field(default_factory=dict)
+    # A sorted list of cohort names. Declared as dict[str, int] until it was
+    # type-checked, though the only assignment is `sorted(...)`; that made the
+    # published provenance JSON `{}` on one path and a list on the other.
+    tier3_cohorts: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -243,13 +246,13 @@ def headline_for(stage_id: str, metrics: dict[str, Any]) -> list[dict[str, Any]]
         # The real cohort scores whatever its ETL recorded, so there is no fixed set of
         # readouts to name here the way the simulated cohort has.
         probes = metrics.get("probes", {}).get(metrics.get("probe_space"), {})
-        scored = {k: v for k, v in probes.items() if v.get("available")}
+        scored_readouts = {k: v for k, v in probes.items() if v.get("available")}
         head = [
             {"label": "held-out subjects", "value": metrics["availability"]["n_test"]},
-            {"label": "readouts scored", "value": len(scored)},
+            {"label": "readouts scored", "value": len(scored_readouts)},
         ]
-        if scored:
-            best = max(scored.items(), key=lambda kv: kv[1]["r2"])
+        if scored_readouts:
+            best = max(scored_readouts.items(), key=lambda kv: kv[1]["r2"])
             head.append(
                 {"label": f"best readout R2 ({best[0]})", "value": best[1]["r2"]}
             )
@@ -362,6 +365,9 @@ def _tabular_inventory() -> dict[str, Any]:
                 continue
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
             if not isinstance(target, ast.Name) or not target.id.isupper():
+                continue
+            if node.value is None:
+                # A bare annotation (`NAME: type`) carries no value to read.
                 continue
             try:
                 value = ast.literal_eval(node.value)

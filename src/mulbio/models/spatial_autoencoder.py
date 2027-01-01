@@ -60,6 +60,7 @@ __all__ = [
     "SpatialPatchDiscriminator",
     "SpatialSharpnessLoss",
     "hinge_d_loss",
+    "infer_spatial_autoencoder_from_state_dict",
     "hinge_g_loss",
     "spatial_gradient_loss",
 ]
@@ -240,6 +241,63 @@ class ImagingSpatialAutoencoder(nn.Module):
             mu=mu,
             logvar=logvar,
         )
+
+
+def infer_spatial_autoencoder_from_state_dict(
+    sd: dict[str, torch.Tensor],
+) -> ImagingSpatialAutoencoder:
+    """Reconstruct exact `ImagingSpatialAutoencoder` geometry from its `state_dict`.
+
+    A Stage-3A checkpoint stores tensors but not the constructor arguments that
+    shaped them, so the geometry has to be read back off the tensors themselves.
+    Lives beside the class rather than in a script because two separate callers
+    need it: the Stage-3B trainer, which reloads a frozen autoencoder, and the
+    Hub uploader, which rebuilds one to audit a checkpoint.
+
+    Args:
+        sd: A state dict produced by `ImagingSpatialAutoencoder.state_dict()`.
+            Must contain `encoder.0.weight` and `decoder.0.weight`; the stride-2
+            downsampling convolutions are identified by their kernel size of 4.
+
+    Returns:
+        An `ImagingSpatialAutoencoder` with `spatial_dims`, `in_channels`,
+        `latent_channels`, `downsample_factor`, `base_ch` and `ch_mult` matching
+        the checkpoint, with randomly initialised weights. Load `sd` into it with
+        `load_state_dict(sd, strict=True)`.
+
+    Raises:
+        KeyError: If `encoder.0.weight` or `decoder.0.weight` is absent, which
+            means the state dict did not come from this class.
+    """
+    w0 = sd["encoder.0.weight"]
+    spatial_dims = w0.dim() - 2
+    base_ch = int(w0.shape[0])
+    in_channels = int(w0.shape[1])
+
+    # Stride-2 downsampling convs have kernel_size=4 at indices encoder.2, encoder.4, ...
+    stride_indices = sorted(
+        int(k.split(".")[1])
+        for k, t in sd.items()
+        if k.startswith("encoder.")
+        and k.endswith(".weight")
+        and t.dim() >= 4
+        and int(t.shape[-1]) == 4
+    )
+    ch_mult = tuple(
+        int(sd[f"encoder.{idx}.weight"].shape[0]) // base_ch for idx in stride_indices
+    )
+    downsample_factor = 2 ** len(ch_mult)
+
+    dec0 = sd["decoder.0.weight"]
+    latent_channels = int(dec0.shape[1])
+    return ImagingSpatialAutoencoder(
+        spatial_dims=spatial_dims,
+        in_channels=in_channels,
+        latent_channels=latent_channels,
+        downsample_factor=downsample_factor,
+        base_ch=base_ch,
+        ch_mult=ch_mult,
+    )
 
 
 def spatial_gradient_loss(recon: torch.Tensor, target: torch.Tensor) -> torch.Tensor:

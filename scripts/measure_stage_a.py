@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import torch
 
@@ -150,10 +151,10 @@ def run(
                 nuisance_dim=nuisance_dim,
                 base_ch=base_ch,
             ),
-            step=lambda m, v: m.forward_elbo(v, z_train).loss,
-            reconstruct=lambda m, v: m.forward_elbo(v, z_test).reconstruction.view_as(
-                v
-            ),
+            step=lambda m, v: cast(Any, m).forward_elbo(v, z_train).loss,
+            reconstruct=lambda m, v: cast(Any, m)
+            .forward_elbo(v, z_test)
+            .reconstruction.view_as(v),
             train_vols=train,
             test_vols=test,
             label="vector bottleneck (ImagingLatentCVAE)",

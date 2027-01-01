@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 def _extract_help_options(script_path: Path) -> list[str]:
@@ -976,7 +976,7 @@ def _is_stub_download_script(script_path: Path) -> bool:
         for n in tree.body
         if not (
             isinstance(n, ast.Expr)
-            and isinstance(getattr(n, "value", None), ast.Constant)
+            and isinstance(n.value, ast.Constant)
             and isinstance(n.value.value, str)
         )
         and not isinstance(n, ast.Pass)
@@ -2073,6 +2073,9 @@ def run_stage2_only(argv: list[str]) -> int:
 
     # 1. Load each selected JEPA head checkpoint with auto-inferred architecture
     encoders: dict[str, nn.Module] = {}
+    # Rebound per trunk (ImagingJEPA / GenomicJEPA / EHRJEPA), so the base type
+    # is declared up front rather than inferred from whichever branch came first.
+    enc: nn.Module
     head_specs: dict[str, dict[str, int]] = {}
     loaded_sources: dict[str, list[str]] = {h: [] for h in requested_heads}
 
@@ -3081,6 +3084,9 @@ def run_stage3_only(argv: list[str]) -> int:
 
     discovered_heads = discover_trained_jepa_heads(CHECKPOINTS_DIR)
     encoders: dict[str, nn.Module] = {}
+    # Rebound per trunk (ImagingJEPA / GenomicJEPA / EHRJEPA), so the base type
+    # is declared up front rather than inferred from whichever branch came first.
+    enc: nn.Module
     head_specs: dict[str, dict[str, int]] = {}
     adapters = nn.ModuleDict()
     resolved_ckpts: dict[str, str] = {}
@@ -3402,7 +3408,7 @@ def run_stage3_only(argv: list[str]) -> int:
                                 t_dict, c_t, v_t, tm_t = _prepare_ehr_decoder_target(
                                     pay, v_sz, ehr_seq_len, device
                                 )
-                                out_e = encoders[h].forward_jepa(
+                                out_e = cast(Any, encoders[h]).forward_jepa(
                                     c_t.unsqueeze(0),
                                     v_t.unsqueeze(0),
                                     tm_t.unsqueeze(0),
@@ -3433,7 +3439,7 @@ def run_stage3_only(argv: list[str]) -> int:
             if "im" in decoders and im_targets:
                 idxs = [i for i, _ in im_targets]
                 v_stack = torch.stack([v for _, v in im_targets], dim=0)
-                c_out = decoders["im"].forward_elbo(v_stack, z_fused[idxs])
+                c_out = cast(Any, decoders["im"]).forward_elbo(v_stack, z_fused[idxs])
                 batch_losses.append(c_out.loss)
                 mod_loss_sums["im"] += float(c_out.loss.detach().cpu().item())
                 mod_step_counts["im"] += 1
@@ -3444,7 +3450,7 @@ def run_stage3_only(argv: list[str]) -> int:
                     k: torch.stack([td[k] for _, td in gen_targets], dim=0)
                     for k in ("pos_norm", "dosages")
                 }
-                g_out = decoders["gen"].forward_elbo(g_stack, z_fused[idxs])
+                g_out = cast(Any, decoders["gen"]).forward_elbo(g_stack, z_fused[idxs])
                 batch_losses.append(g_out.loss)
                 mod_loss_sums["gen"] += float(g_out.loss.detach().cpu().item())
                 mod_step_counts["gen"] += 1
@@ -3456,7 +3462,7 @@ def run_stage3_only(argv: list[str]) -> int:
                         k: torch.stack([td[k] for _, td in ehr_targets[eh]], dim=0)
                         for k in ("codes", "values", "times_norm")
                     }
-                    e_out = decoders[eh].forward_elbo(e_stack, z_fused[idxs])
+                    e_out = cast(Any, decoders[eh]).forward_elbo(e_stack, z_fused[idxs])
                     batch_losses.append(e_out.loss)
                     mod_loss_sums[eh] += float(e_out.loss.detach().cpu().item())
                     mod_step_counts[eh] += 1
@@ -3495,8 +3501,8 @@ def run_stage3_only(argv: list[str]) -> int:
         u_fixed = torch.zeros(z_base.shape[0], 16, device=device)
 
         for h in active_dec_mods:
-            recon_t0 = decoders[h].sample(z_base, u=u_fixed)
-            recon_age0 = decoders[h].sample(z_age0, u=u_fixed)
+            recon_t0 = cast(Any, decoders[h]).sample(z_base, u=u_fixed)
+            recon_age0 = cast(Any, decoders[h]).sample(z_age0, u=u_fixed)
             age0_mse_by_mod[h] = float(F.mse_loss(recon_age0, recon_t0).cpu().item())
             # Save individual per-modality decoder artifact (`cvae_<head>.pt`)
             single_path = out_dir / f"cvae_{h}.pt"

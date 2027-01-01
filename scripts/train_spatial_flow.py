@@ -13,7 +13,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn.functional as F
@@ -24,12 +24,11 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.device import (
+from mulbio.device import (  # noqa: E402
     configure_backend,
     describe_device,
     resolve_device,
-)  # noqa: E402
-
+)
 from mulbio.eval.reconstruction import detail_retention, psnr  # noqa: E402
 from mulbio.models.spatial_autoencoder import (  # noqa: E402
     ImagingSpatialAutoencoder,
@@ -37,6 +36,7 @@ from mulbio.models.spatial_autoencoder import (  # noqa: E402
     SpatialSharpnessLoss,
     hinge_d_loss,
     hinge_g_loss,
+    infer_spatial_autoencoder_from_state_dict,
 )
 from mulbio.models.spatial_flow_decoder import SpatialLatentRectifiedFlow  # noqa: E402
 
@@ -81,41 +81,6 @@ def _load_weights(ckpt_path: Path, device: torch.device) -> dict[str, torch.Tens
     ):
         return raw["state_dict"]
     return raw
-
-
-def _infer_spatial_ae_from_state_dict(
-    sd: dict[str, torch.Tensor],
-) -> ImagingSpatialAutoencoder:
-    """Reconstruct exact `ImagingSpatialAutoencoder` geometry from its `state_dict` tensors."""
-    w0 = sd["encoder.0.weight"]
-    spatial_dims = w0.dim() - 2
-    base_ch = int(w0.shape[0])
-    in_channels = int(w0.shape[1])
-
-    # Stride-2 downsampling convs have kernel_size=4 at indices encoder.2, encoder.4, ...
-    stride_indices = sorted(
-        int(k.split(".")[1])
-        for k, t in sd.items()
-        if k.startswith("encoder.")
-        and k.endswith(".weight")
-        and t.dim() >= 4
-        and int(t.shape[-1]) == 4
-    )
-    ch_mult = tuple(
-        int(sd[f"encoder.{idx}.weight"].shape[0]) // base_ch for idx in stride_indices
-    )
-    downsample_factor = 2 ** len(ch_mult)
-
-    dec0 = sd["decoder.0.weight"]
-    latent_channels = int(dec0.shape[1])
-    return ImagingSpatialAutoencoder(
-        spatial_dims=spatial_dims,
-        in_channels=in_channels,
-        latent_channels=latent_channels,
-        downsample_factor=downsample_factor,
-        base_ch=base_ch,
-        ch_mult=ch_mult,
-    )
 
 
 def _discover_tier3_volumes(
@@ -189,9 +154,14 @@ def _synthetic_volumes(
     vols: list[torch.Tensor] = []
     for k in range(n):
         g = torch.Generator().manual_seed(seed * 10007 + k)
+        # `sum` of an empty generator is int 0, which torch.sqrt rejects; a 0-dim
+        # zero start leaves the arithmetic identical and keeps the type a Tensor.
         r2 = sum(
-            (c * (1.0 + 0.15 * float(torch.rand(1, generator=g)) - 0.075)) ** 2
-            for c in coords
+            (
+                (c * (1.0 + 0.15 * float(torch.rand(1, generator=g)) - 0.075)) ** 2
+                for c in coords
+            ),
+            start=torch.zeros(()),
         )
         r = torch.sqrt(r2)
         body = torch.sigmoid((0.80 - r) * 8.0)
@@ -236,7 +206,14 @@ def run_stage3a(
     torch.manual_seed(seed)
 
     for branch_name, b_cfg in cfg.get("branches", {}).items():
-        s_dims = int(b_cfg.get("spatial_dims", 3))
+        # The models accept 2D or 3D only; a config naming anything else used to
+        # travel all the way into the constructor and fail somewhere obscure.
+        s_dims_cfg = int(b_cfg.get("spatial_dims", 3))
+        if s_dims_cfg not in (2, 3):
+            raise ValueError(
+                f"{branch_name}: spatial_dims must be 2 or 3, got {s_dims_cfg}"
+            )
+        s_dims: Literal[2, 3] = 2 if s_dims_cfg == 2 else 3
         grid = int(grid_override or b_cfg.get("base_grid", 128 if s_dims == 3 else 512))
         from mulbio.data.discovery import discover_cohorts, is_auto
 
@@ -416,10 +393,11 @@ def run_stage3b(
 
     from mulbio.data.discovery import discover_cohorts, is_auto
 
-    for branch_name, s_dims, default_down, modality in (
+    branches: tuple[tuple[str, Literal[2, 3], int, str], ...] = (
         ("brain_3d", 3, 4, "im/brain"),
         ("chest_2d", 2, 8, "im/chest"),
-    ):
+    )
+    for branch_name, s_dims, default_down, modality in branches:
         if branch_name not in rf_cfg:
             continue
         b_cfg = rf_cfg[branch_name]
@@ -433,7 +411,7 @@ def run_stage3b(
 
         try:
             sd = _load_weights(ae_ckpt, device)
-            ae = _infer_spatial_ae_from_state_dict(sd).to(device)
+            ae = infer_spatial_autoencoder_from_state_dict(sd).to(device)
             ae.load_state_dict(sd, strict=True)
             print(
                 f"[STAGE3B:{branch_name}] Loaded frozen Stage-3A Spatial AE <- {ae_ckpt}"

@@ -33,19 +33,19 @@ if str(REPO_SRC) not in sys.path:  # allow running without an editable install
 
 import torch  # noqa: E402
 
+from mulbio.device import (  # noqa: E402
+    configure_backend,
+    describe_device,
+    resolve_device,
+)
 from mulbio.eval.genomic_streams import (  # noqa: E402
     STREAMS,
-    build_controlled_cohort,
     attribution,
+    build_controlled_cohort,
     decompose_losses,
     fit_trunk,
     stochastic_views,
 )
-from mulbio.device import (
-    configure_backend,
-    describe_device,
-    resolve_device,
-)  # noqa: E402
 from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
 
 STREAM_LABELS = {"ids": "token IDs", "ntv3": "NTv3 deltas", "dosage": "dosage"}

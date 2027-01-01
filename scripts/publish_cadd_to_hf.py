@@ -253,11 +253,23 @@ def upload_to_hf(
 
     api = HfApi(token=_load_hf_token(token))
     api.create_repo(repo_id=repo_id, repo_type="dataset", private=private, exist_ok=True)
-    api.upload_large_folder(
-        repo_id=repo_id,
-        repo_type="dataset",
-        folder_path=str(folder_path),
-    )
+    # `upload_large_folder` is resumable and commits in batches, which is what a
+    # tens-of-GB CADD tree needs -- but it does not exist in huggingface_hub 2.x,
+    # and this project declares `huggingface-hub>=0.24` with no upper bound, so on
+    # a current install the attribute access alone raised AttributeError.
+    upload_large = getattr(api, "upload_large_folder", None)
+    if callable(upload_large):
+        upload_large(
+            repo_id=repo_id,
+            repo_type="dataset",
+            folder_path=str(folder_path),
+        )
+    else:
+        api.upload_folder(
+            repo_id=repo_id,
+            repo_type="dataset",
+            folder_path=str(folder_path),
+        )
     print(f"  [OK] Uploaded CADD dataset to https://huggingface.co/datasets/{repo_id}")
 
 

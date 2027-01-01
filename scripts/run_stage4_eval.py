@@ -41,8 +41,8 @@ for _p in (REPO_ROOT / "src", REPO_ROOT):
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mulbio.stage_config import StageConfigError, apply_stage_config  # noqa: E402
 from mulbio.device import configure_backend, resolve_device  # noqa: E402
+from mulbio.stage_config import StageConfigError, apply_stage_config  # noqa: E402
 
 #: Bumped when the layout of a results folder changes in a way stage 5 must notice.
 RESULTS_SCHEMA_VERSION = "1.0"
@@ -150,7 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import torch
 
     from mulbio.eval.real_cohort import load_evaluation_cohort
     from mulbio.eval.real_data import index_tier3_subjects, load_stage2, load_trunks
