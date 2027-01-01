@@ -75,9 +75,9 @@ A single temporal Transformer architecture (`_TemporalEHREncoder`, 3 pre-norm la
 
 * **Event Representation:** Every event is a triple `(code_id, value, timestamp)` embedded additively:
 
-  \`\`\`math
+  ```math
   h_i = \text{Embed}(\text{code}_i) + W_{\text{val}} \cdot \text{value}_i + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))
-  \`\`\`
+  ```
 
   Token ID `0` is strictly reserved for padding (`padding_idx=0`). `_ensure_at_least_one_valid()` guards against all-padded rows producing NaNs in multi-head attention, and `encode()` computes a mask-aware mean over valid tokens so short stays are never diluted by padding.
 * **Continuous Raw Scalar Projection (No Binning):** `value_proj` is a direct `nn.Linear(1, embed_dim)` on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
