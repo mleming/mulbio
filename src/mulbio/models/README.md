@@ -17,13 +17,13 @@ This directory implements MulBio's three-stage multimodal patient world model: m
 | **Shared** | `good_views.py` | `GoodViewHead` | 2-layer MLP projector + symmetric MSE invariance + 64-entry FIFO queue-stabilized VICReg regularizer |
 | **Stage 1** | `imaging_jepa.py` | `ImagingJEPA`, `_ViTPatchEncoder` | 3D/2D Vision Transformer trunk for brain MRI & radiology volumes (`im`) |
 | **Stage 1** | `genomic_jepa.py` | `GenomicJEPA`, `TypedSetTokenEmbedder`, `WindowSetPooler`, `_LocusCoordEmbedder` | Hierarchical 50 kb set-token trunk for Set-BPE common variants + rare/NTv3/CADD deltas (`gen`) |
-| **Stage 1** | `ehr_jepa.py` | `EHRJEPA`, `_TemporalEHREncoder` | Continuous-time clinical event Transformer backing both `ehr_tab` and `ehr_txt` |
+| **Stage 1** | `ehr_jepa.py` | `EHRJEPA`, `_TemporalEHREncoder` | Continuous-time clinical event Transformer instantiated as two separate trunks (`ehr_tab` and `ehr_txt`) |
 | **Stage 1** | `text_encoder.py` | `PretrainedTextEmbedder`, `load_hf_backbone` | Opt-in frozen/trainable Hugging Face clinical language backbone for `ehr_txt` |
 | **Stage 2** | `latent_space.py` | `SharedLatentSpace`, `_ModalityAdapter`, `MahalanobisCheckResult` | L2-normalized per-modality projection adapters, gated fusion, residual rollout, Mahalanobis OOD check |
 | **Stage 2** | `fusion.py` | `ModalityFusionBlock` | Mask-aware PMA cross-modal attention pooling into `z_fused` with optional precision weighting |
 | **Stage 2** | `fusion_objective.py` | `FusionObjective`, `FusionObjectiveOutput` | Per-modality latent reconstruction heads + VICReg floor + input modality dropout |
 | **Stage 2** | `predictor.py` | `ContinuousTimePredictor`, `FiLMConditioner` | RK2 midpoint ODE integrator for longitudinal rollouts with exact `age + 0` identity |
-| **Stage 3** | `cvae_decoders.py` | `TabularLatentCVAE`, `ImagingLatentCVAE`, `GenomicWindowLatentCVAE`, `TextEmbeddingLatentCVAE` | Post-hoc CVAEs conditioned on detached `z_jepa` + variational nuisance `u ~ N(0, I)` |
+| **Stage 3** | `cvae_decoders.py` | `TabularLatentCVAE`, `ImagingLatentCVAE`, `GenomicWindowLatentCVAE` | Post-hoc CVAEs conditioned on detached `z_jepa` + variational nuisance `u ~ N(0, I)` |
 | **Stage 3** | `spatial_autoencoder.py` | `ImagingSpatialAutoencoder`, `SpatialSharpnessLoss`, `SpatialPatchDiscriminator` | Stage-3A 16:1 spatial compressor (`4×32³` latent) with 2.5D perceptual, edge, and PatchGAN sharpening |
 | **Stage 3** | `spatial_flow_decoder.py` | `SpatialLatentRectifiedFlow`, `RectifiedFlowUNet` | Stage-3B conditional Rectified Flow velocity U-Net over frozen Stage-3A spatial latents |
 | **Stage 3** | `text_decoder.py` | `LatentTextDecoder`, `detokenize` | Autoregressive causal Transformer decoding `(z_fused, age)` into clinical note text |
@@ -69,11 +69,11 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
   2. `_GenomicSetEncoder`: Inter-window Transformer conditioned on locus coordinates, aggregating window latents into learned global set-summary register tokens.
 * **Pretext Objectives:** Combines three signals: (1) cross-locus masked 50 kb window prediction via `_GenomicSetPredictor` against the EMA teacher, (2) same-locus cross-granularity set-decomposition alignment (matching shattered/NTv3 student windows to intact Variant-BPE macro-haplotype teacher windows), and (3) chromosomal span-trimmed good-view invariance via `GoodViewHead`.
 
-### 3. Longitudinal EHR — `EHRJEPA` (`ehr_jepa.py`, `text_encoder.py`)
+### 3. Structured Tabular EHR (`ehr_tab`) — `EHRJEPA` (`ehr_jepa.py`)
 
-A single temporal Transformer architecture (`_TemporalEHREncoder`, 3 pre-norm layers, `dropout=0.1`) backs both **structured tabular EHR (`ehr_tab`)** and **clinical notes (`ehr_txt`)** as separate trained trunks.
+`ehr_tab` is trained as its own standalone `EHRJEPA` trunk (`vocab_size=16384`, 3-layer pre-norm `_TemporalEHREncoder`, `dropout=0.1`) over longitudinal labs, vitals, demographics, and diagnosis codes.
 
-* **Event Representation:** Every event is a triple `(code_id, value, timestamp)` embedded additively:
+* **Event Representation:** Every observed measurement is a triple `(code_id, value, timestamp)` embedded additively:
 
   ```math
   h_i = \text{Embed}(\text{code}_i) + W_{\text{val}} \cdot \text{value}_i + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))
@@ -82,10 +82,14 @@ A single temporal Transformer architecture (`_TemporalEHREncoder`, 3 pre-norm la
   Token ID `0` is strictly reserved for padding (`padding_idx=0`). `_ensure_at_least_one_valid()` guards against all-padded rows producing NaNs in multi-head attention, and `encode()` computes a mask-aware mean over valid tokens so short stays are never diluted by padding.
 * **Continuous Raw Scalar Projection (No Binning):** `value_proj` is a direct `nn.Linear(1, embed_dim)` on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
 * **Temporal Forecasting Objective (`forward_jepa`):** Unlike spatial masking in imaging, `EHRJEPA` splits each patient's valid timeline chronologically into an earlier context prefix and a later target suffix (final 25% of events) and predicts the EMA teacher's latents for the future events from the past context.
-* **Clinical Text Trunk (`ehr_txt`) & `PretrainedTextEmbedder`:**
-  * By default, `ehr_txt` trains `nn.Embedding(32768, embed_dim)` from scratch over Tier-3 token IDs (with patient age prepended during tensorization as `[age N y] `).
-  * Because Tier-3 note payloads record their exact Hugging Face `tokenizer` (default `emilyalsentzer/Bio_ClinicalBERT`), setting `model.text_encoder` swaps the lookup table for `PretrainedTextEmbedder`, which runs the frozen (or optionally fine-tuned) HF backbone and projects `hidden_size -> embed_dim`.
-  * **Memory & Compute Optimization:** `text_embedder` is owned by `EHRJEPA` rather than `context_encoder`, so `clone_as_ema_target()` deep-copies only the lightweight temporal stack instead of duplicating a ~110M-parameter language model. During `forward_jepa`, `_embed_text()` runs once on the full span and slices `full_embeds[:, :max_ctx]` for the context view.
+
+### 4. Clinical Text (`ehr_txt`) — `EHRJEPA` + `PretrainedTextEmbedder` (`ehr_jepa.py`, `text_encoder.py`)
+
+`ehr_txt` is a **separate, independently trained trunk** with its own weights, tokenizer space, and checkpoint—it shares the `EHRJEPA` temporal Transformer class with `ehr_tab`, but does **not** share parameters or vocabulary with it.
+
+* **From-Scratch Token Embedding (Default):** By default, `ehr_txt` trains `nn.Embedding(32768, embed_dim)` from scratch over Tier-3 clinical note token IDs (with patient age prepended during tensorization as `[age N y] `) and optimizes the same chronological suffix-forecasting JEPA objective over note trajectories.
+* **Opt-In Pretrained Language Backbone (`PretrainedTextEmbedder`):** Because Tier-3 note payloads record their exact Hugging Face `tokenizer` (default `emilyalsentzer/Bio_ClinicalBERT`), setting `model.text_encoder` swaps the lookup table for `PretrainedTextEmbedder`, which runs the frozen (or optionally fine-tuned) HF backbone and projects `hidden_size -> embed_dim`.
+* **Memory & Compute Optimization:** `text_embedder` is owned by `EHRJEPA` rather than `context_encoder`, so `clone_as_ema_target()` deep-copies only the lightweight temporal stack instead of duplicating a ~110M-parameter language model. During `forward_jepa`, `_embed_text()` runs once on the full span and slices `full_embeds[:, :max_ctx]` for the context view.
 
 ---
 
@@ -102,15 +106,15 @@ Every tabular feature across all cohorts is mapped into a single global `EHRJEPA
 | Token ID Range | Constant / Purpose | Behavior |
 | :--- | :--- | :--- |
 | `0` | Padding (`padding_idx=0`) | Never emitted for any real feature; automatically masked out during attention and pooling. |
-| `1 .. 511` | Canonical Cross-Cohort Concepts (`CANONICAL_ID_LIMIT = 512`) | Fixed global IDs for shared clinical concepts (`CANONICAL_EHR_CONCEPTS`, currently **78** concepts) so identical labs, vitals, demographics, and oncology indicators share exact embedding rows across MIMIC-IV, eICU, HiRID, CPTAC, and ADNI. |
+| `1 .. 511` | Canonical Cross-Cohort Concepts (`CANONICAL_ID_LIMIT = 512`) | Fixed global IDs for shared clinical concepts (`CANONICAL_EHR_CONCEPTS`, currently **77** concepts) so identical labs, vitals, demographics, and oncology indicators share exact embedding rows across MIMIC-IV, eICU, HiRID, CPTAC, and ADNI. |
 | `512 .. 16383` | Cohort-Specific Deterministic Hashes | Features without a canonical mapping are hashed via 8-byte little-endian **BLAKE2b** (`lo + int.from_bytes(blake2b(namespaced_key), "little") % span`). Keys without an explicit `:` namespace are prefixed with `<dataset>:` so unrelated columns from different cohorts never collide with canonical IDs or each other. |
 
 *(Edge-case safeguard: if a custom config sets `vocab_size <= 512`, the canonical/hashed split cannot be preserved, so hashing automatically falls back across `[1, vocab_size - 1]` instead of clamping all cohort-specific features onto a single boundary ID.)*
 
 ### 2. Canonical Concept Coverage (`CANONICAL_EHR_CONCEPTS`)
 
-The 78 shared concepts in `1..511` cover five clinical groups:
-* **Demographics & Anthropometrics (9):** `age_years`, `sex_male`, `gender_female`, `gender_male`, `gender_other_unknown`, `admission_height_cm`, `admission_weight_kg`, `bmi_kg_m2`, `pack_years_smoked`
+The 77 shared concepts in `1..511` cover five clinical groups:
+* **Demographics & Anthropometrics (8):** `age_years`, `sex_male`, `sex_female`, `sex_other_unknown`, `admission_height_cm`, `admission_weight_kg`, `bmi_kg_m2`, `pack_years_smoked` (`gender_*` keys alias onto `sex_*`)
 * **Vitals (12):** `vital_heartrate`, `vital_respiration`, `vital_sao2`, `vital_temperature_c`, invasive & non-invasive `sbp`/`dbp`/`map`, `vital_cvp`, `vital_etco2`
 * **Core Labs & Blood Gases (40):** Chemistry (`lab_glucose`, `lab_sodium`, `lab_potassium`, `lab_chloride`, `lab_bicarbonate`, `lab_bun`, `lab_creatinine`, `lab_egfr`, `lab_calcium`, `lab_ionized_calcium`, `lab_magnesium`, `lab_phosphate`), blood gases (`lab_lactate`, `lab_ph`, `lab_pao2`, `lab_paco2`, `lab_fio2`, `lab_base_excess`), CBC (`lab_wbc`, `lab_rbc`, `lab_hemoglobin`, `lab_hematocrit`, `lab_platelets`, `lab_mch`, `lab_mchc`, `lab_mcv`, `lab_rdw`), hepatic/coag/cardiac (`lab_bilirubin_total`, `lab_ast`, `lab_alt`, `lab_alk_phos`, `lab_albumin`, `lab_inr`, `lab_pt`, `lab_ptt`, `lab_fibrinogen`, `lab_lipase`, `lab_crp`, `lab_troponin_i`, `lab_troponin_ng_l`)
 * **Broad Diagnosis Domains (8):** `dx_cardiovascular`, `dx_pulmonary`, `dx_renal`, `dx_neurologic`, `dx_gastrointestinal`, `dx_infectious`, `dx_endocrine`, `dx_hematology_oncology`
@@ -123,7 +127,7 @@ When `resolve_ehr_feature_token_id(feature_key, dataset=..., label=...)` resolve
 1. **Exact canonical match:** `feature_key` is already in `CONCEPT_TO_TOKEN_ID` (e.g., `lab_creatinine`, `vital_heartrate`).
 2. **Case-insensitive canonical match:** `feature_key.lower()` matches `CONCEPT_TO_TOKEN_ID`.
 3. **MIMIC-IV ItemID lookup (`MIMIC_KEY_TO_CONCEPT`, 59 mappings):** Translates MIMIC-IV `lab:<itemid>` and `icu:<itemid>` keys directly to canonical names—collapsing redundant blood-gas and chemistry itemids onto one concept (e.g., both `lab:50931` and `lab:50809` → `lab_glucose`; both `lab:50983` and `lab:50824` → `lab_sodium`; `icu:220045` → `vital_heartrate`; `icu:223835` → `lab_fio2`).
-4. **Normalized human-readable label alias (`_LABEL_ALIASES`, 48 aliases):** Strips punctuation/whitespace and lowercases an optional `label` (or `feature_key` itself) to match common clinical synonyms (e.g., `"Urea Nitrogen"` → `lab_bun`, `"O2 saturation pulseoxymetry"` → `vital_sao2`, `"Calculated Bicarbonate, Whole Blood"` → `lab_bicarbonate`).
+4. **Normalized human-readable label alias (`_LABEL_ALIASES`, 51 aliases):** Strips punctuation/whitespace and lowercases an optional `label` (or `feature_key` itself) to match common clinical synonyms (e.g., `"Urea Nitrogen"` → `lab_bun`, `"O2 saturation pulseoxymetry"` → `vital_sao2`, `"Calculated Bicarbonate, Whole Blood"` → `lab_bicarbonate`).
 5. **Cohort-namespaced BLAKE2b hash:** Anything unmatched is hashed deterministically into `[512, vocab_size - 1]`.
 
 ### 4. ICD-9-CM → ICD-10-CM Diagnosis Harmonization (`normalize_icd_to_icd10_cat3`)
@@ -192,7 +196,6 @@ Each decoder inherits `BaseLatentCVAE` and separates predictable patient state (
 * **`TabularLatentCVAE`:** Jointly synthesizes z-scored feature values `[B, F]` and binary observation probabilities `[B, F]` to preserve realistic clinical missingness.
 * **`ImagingLatentCVAE`:** 2D/3D convolutional CVAE for fast anatomical previews and subtraction maps.
 * **`GenomicWindowLatentCVAE`:** Decodes dominant Set-BPE macro-token logits, continuous allele dosage burden, and net NTv3 functional perturbation vectors across 50 kb windows.
-* **`TextEmbeddingLatentCVAE`:** Decodes clinical note chunk embeddings `[B, S, D_txt]` for retrieval or TSTR probing.
 
 ### Two-Stage High-Resolution 3D Imaging (`spatial_autoencoder.py`, `spatial_flow_decoder.py`)
 Because a vector-bottleneck CVAE compresses a $128^3$ MRI by ~7,282:1 (blurring fine anatomy as cohort size grows), sharp 3D synthesis is split into two stages:

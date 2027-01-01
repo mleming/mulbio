@@ -30,9 +30,8 @@ CANONICAL_EHR_CONCEPTS: tuple[str, ...] = (
     # Demographics & anthropometrics (1..15)
     "age_years",
     "sex_male",
-    "gender_female",
-    "gender_male",
-    "gender_other_unknown",
+    "sex_female",
+    "sex_other_unknown",
     "admission_height_cm",
     "admission_weight_kg",
     "bmi_kg_m2",
@@ -183,6 +182,9 @@ MIMIC_KEY_TO_CONCEPT: dict[str, str] = {
 
 #: Normalized human-readable label aliases -> canonical concept name.
 _LABEL_ALIASES: dict[str, str] = {
+    "gender male": "sex_male",
+    "gender female": "sex_female",
+    "gender other unknown": "sex_other_unknown",
     "creatinine": "lab_creatinine",
     "glucose": "lab_glucose",
     "sodium": "lab_sodium",
