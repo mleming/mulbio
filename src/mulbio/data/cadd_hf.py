@@ -29,7 +29,20 @@ class VariantKey:
 
 
 class HFCaddLookup:
-    """Lazy, per-chromosome CADD PHRED score lookup backed by a Hugging Face Dataset."""
+    """Lazy, per-chromosome CADD PHRED score lookup backed by a Hugging Face Dataset.
+
+    Shards are fetched on first use and cached, so a cohort touching three
+    chromosomes pays for three shards rather than the ~81.5 GB whole-genome
+    release.
+
+    Args:
+        repo_id: Dataset repository holding the per-chromosome shards.
+        revision: Git revision -- a branch, tag or commit. Pin a commit for a
+            reproducible annotation run; `main` can move underneath a cohort
+            annotated earlier, changing scores without any input changing.
+        cache_dir: Where shards are cached. None uses the Hub's own cache.
+        token: Hub access token for a private repository. None uses ambient
+            credentials."""
 
     def __init__(
         self,
@@ -49,7 +62,15 @@ class HFCaddLookup:
         self._tabix_handles: dict[str, object] = {}
 
     def ensure_chromosome(self, chrom: str) -> tuple[Path, Path | None]:
-        """Download (or retrieve from HF cache) the shard for a single chromosome."""
+        """Download (or retrieve from HF cache) the shard for a single chromosome.
+
+        Args:
+            chrom: Chromosome name. Normalised, so `1`, `"1"` and `"chr1"` all
+                resolve to the same shard.
+
+        Returns:
+            Path to the cached shard.
+        """
         c = _norm_chrom(chrom)
         if c in self._shard_paths:
             return self._shard_paths[c]
@@ -102,7 +123,20 @@ class HFCaddLookup:
         return handle
 
     def score_variant(self, chrom: str, pos: int, ref: str, alt: str) -> float:
-        """Return the CADD PHRED score for a single SNV (downloading its chromosome on demand)."""
+        """Return the CADD PHRED score for a single SNV (downloading its chromosome on demand).
+
+        Args:
+            chrom: Chromosome of the variant.
+            pos: 1-based position.
+            ref: Reference allele, matched case-insensitively.
+            alt: Alternate allele, matched case-insensitively.
+
+        Returns:
+            The PHRED score, or None when the variant is absent from the shard.
+            None means "not scored", which is distinct from a genuine score of
+            zero -- the annotation layer records presence separately for exactly
+            this reason.
+        """
         return self.score_batch([(chrom, pos, ref, alt)])[0]
 
     def score_batch(
@@ -110,6 +144,14 @@ class HFCaddLookup:
         variants: Sequence[tuple[str, int, str, str]],
     ) -> list[float]:
         """Score a batch of `(chrom, pos, ref, alt)` tuples.
+
+        Args:
+            variants: The variants to score. Grouped by chromosome internally,
+                so an unsorted batch costs no extra shard fetches.
+
+        Returns:
+            One optional score per input variant, in the input order.
+
 
         Groups queries by chromosome so each needed shard is downloaded at most once.
         Uses `pysam.TabixFile` for O(log N) random access when available, falling back

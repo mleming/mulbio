@@ -153,8 +153,28 @@ def _resolve_rare_cadd_vectors(
     deltas_pt: Path | None,
     cadd_path: Path | None,
     ntv3_dim: int | None,
+    offline: bool = False,
 ) -> torch.Tensor | None:
-    """Resolve standardized functional vectors `[N_rare, K]` for `(allele_hash, chrom_id, pos, ref, alt)`."""
+    """Resolve standardized functional vectors `[N_rare, K]` for each rare allele.
+
+    Tried in order: vectors precomputed into `deltas_pt`, then a local CADD
+    table, then a per-chromosome shard from the Hugging Face Hub.
+
+    Args:
+        rare_alleles: `(allele_hash, chrom_id, pos, ref, alt)` per rare variant.
+        deltas_pt: A `ntv3_deltas.pt` mapping allele hashes to vectors, if one
+            was built for this cohort.
+        cadd_path: A local CADD table to read scores from.
+        ntv3_dim: Width to emit. None infers it from the precomputed vectors or
+            the sidecar's feature names.
+        offline: Resolve only from local files. The Hub fetch below runs by
+            default, so a caller that must not touch the network has to say so
+            -- `read_genomics(offline=True)` previously did not reach here, and
+            the fetch happened anyway.
+
+    Returns:
+        `[N_rare, K]` vectors, or None when there are no rare alleles.
+    """
     if not rare_alleles:
         return None
 
@@ -216,7 +236,9 @@ def _resolve_rare_cadd_vectors(
             hf_spec = os.environ.get("MULBIO_CADD_HF_SPEC", "hf")
             for c_id in hf_needed_chroms:
                 try:
-                    gz_path, tbi_path = download_cadd_chrom_from_hf(c_id, spec=hf_spec)
+                    gz_path, tbi_path = download_cadd_chrom_from_hf(
+                        c_id, spec=hf_spec, local_files_only=offline
+                    )
                     cadd_tsvs.append(gz_path)
                     if tbi_path is not None:
                         cadd_tbi_map[gz_path] = tbi_path
@@ -382,6 +404,7 @@ def _compile_alleles_to_window_pack(
     ntv3_dim: int | None,
     num_windows: int = 256,
     max_tokens_per_window: int = 16,
+    offline: bool = False,
 ) -> dict[str, torch.Tensor] | None:
     """Compile `(chrom_id, pos, allele_hash, dosage, ref, alt)` records into `encode_windows` tensors."""
     hash_to_tok, win_bp = _load_hash_to_base_tok(comp_pt, gram_json)
@@ -409,6 +432,7 @@ def _compile_alleles_to_window_pack(
         deltas_pt=deltas_pt,
         cadd_path=cadd_path,
         ntv3_dim=ntv3_dim,
+        offline=offline,
     )
 
     has_grammar = comp_pt is not None and comp_pt.is_file()
@@ -650,6 +674,7 @@ def read_genomics(
             ntv3_dim=ntv3_dim,
             num_windows=num_windows,
             max_tokens_per_window=max_tokens_per_window,
+            offline=offline,
         )
 
     if pos.numel() == 0:

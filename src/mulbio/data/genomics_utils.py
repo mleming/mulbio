@@ -1234,6 +1234,11 @@ def unpack_base_token_hash(signed: int) -> int:
     return int(signed) & 0xFFFF_FFFF_FFFF_FFFF
 
 
+# Mirrors `variant_annotation.DEFAULT_MIN_HIT_RATE`: below this share of base
+# tokens carrying a functional vector, the ID-free stream is mostly empty.
+_MIN_NTV3_JOIN_RATE = 0.05
+
+
 def _save_compiled_grammar_pt(
     grammar: dict[str, Any],
     out_pt_path: Path,
@@ -1257,6 +1262,7 @@ def _save_compiled_grammar_pt(
     )
     base_ntv3 = torch.zeros((num_base, k_dim), dtype=torch.float16)
     has_ntv3 = False
+    matched = 0
     if ntv3_lookup:
         for vh_str, info in grammar["base_tokens"].items():
             vh_int = int(vh_str)
@@ -1264,6 +1270,34 @@ def _save_compiled_grammar_pt(
             if vh_int in ntv3_lookup and tok_id < num_base:
                 base_ntv3[tok_id] = ntv3_lookup[vh_int].to(torch.float16)
                 has_ntv3 = True
+                matched += 1
+
+        # `check_hit_rates` guards the annotation step -- whether the source
+        # table matched the variant catalog. Nothing guarded this join, which is
+        # a separate way to end up with no functional vectors: a
+        # `ntv3_deltas.pt` built from another cohort's catalog has perfectly
+        # good contents and simply shares no allele hashes with this grammar.
+        # The result is `has_ntv3=False` and an all-zero table, which collapses
+        # every ID-free variant onto one embedding and raises nothing.
+        n_tokens = len(grammar["base_tokens"])
+        rate = matched / max(1, n_tokens)
+        if matched == 0:
+            raise ValueError(
+                f"The functional-vector lookup holds {len(ntv3_lookup):,} variants "
+                f"but matched none of this grammar's {n_tokens:,} base tokens. The "
+                "allele hashes share no overlap, so the file was almost certainly "
+                "built from another cohort's `unique_variants.tsv.gz`, or against "
+                "a different genome build. Re-run `annotate_variants.py` for this "
+                "cohort."
+            )
+        if rate < _MIN_NTV3_JOIN_RATE:
+            print(
+                f"  [WARN:grammar] Functional vectors matched only {matched:,} of "
+                f"{n_tokens:,} base tokens ({rate:.2%}). Variants without a vector "
+                "fall back to a shared rare token and are not distinguishable "
+                "from one another.",
+                file=sys.stderr,
+            )
 
     compiled = {
         "window_bp": int(grammar["window_bp"]),

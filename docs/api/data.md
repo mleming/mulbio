@@ -76,6 +76,12 @@ The per-variant functional slot, including CADD acquisition.
 
 ::: mulbio.data.variant_annotation
 
+### `cadd_hf`
+
+Pre-cached CADD lookups fetched from the Hugging Face Hub, sharded by chromosome to avoid the ~81.5 GB whole-genome download.
+
+::: mulbio.data.cadd_hf
+
 ### `image_augment`
 
 ::: mulbio.data.image_augment
