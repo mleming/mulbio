@@ -298,7 +298,7 @@ def load_safetensors_file(path: Path) -> tuple[dict[str, torch.Tensor], dict[str
             arr_u16 = np.frombuffer(buf, dtype=np.int16).copy()
             t = torch.from_numpy(arr_u16).view(torch.bfloat16).reshape(shape)
         else:
-            arr = np.frombuffer(buf, dtype=np_dtype_map[st_dt]).copy()
+            arr: np.ndarray[Any, Any] = np.frombuffer(buf, dtype=np_dtype_map[st_dt]).copy()
             t = torch.from_numpy(arr).to(_ST_TO_TORCH_DTYPE[st_dt]).reshape(shape)
         tensors[name] = t
     return tensors, meta
