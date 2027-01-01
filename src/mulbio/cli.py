@@ -153,7 +153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"Choose from: {', '.join(valid_choices)}"
             )
         if not targets:
-            targets = valid_choices
+            targets.extend(valid_choices)
         for model_id in targets:
             selected_model: ModelID = model_id  # type: ignore[assignment]
             path = download_weights(
