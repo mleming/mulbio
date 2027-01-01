@@ -6,9 +6,8 @@ needed for the variants being scored during inference, caching them locally via
 """
 from __future__ import annotations
 
-
-import os
 import gzip
+import os
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
