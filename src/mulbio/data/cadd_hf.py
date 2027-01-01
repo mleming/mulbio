@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import gzip
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 
 DEFAULT_CADD_REPO_ID = "mulbio/cadd-grch38-v1.7"
 

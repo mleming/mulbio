@@ -192,6 +192,7 @@ def _resolve_rare_cadd_vectors(
     k_dim = int(ntv3_dim) if (ntv3_dim and ntv3_dim > 0) else inferred_k
 
     cadd_tsvs: list[Path] = []
+    cadd_tbi_map: dict[Path, Path] = {}
     if cadd_path is not None and Path(cadd_path).is_file():
         cadd_tsvs.append(Path(cadd_path))
     else:
@@ -215,8 +216,10 @@ def _resolve_rare_cadd_vectors(
             hf_spec = os.environ.get("MULBIO_CADD_HF_SPEC", "hf")
             for c_id in hf_needed_chroms:
                 try:
-                    gz_path, _ = download_cadd_chrom_from_hf(c_id, spec=hf_spec)
+                    gz_path, tbi_path = download_cadd_chrom_from_hf(c_id, spec=hf_spec)
                     cadd_tsvs.append(gz_path)
+                    if tbi_path is not None:
+                        cadd_tbi_map[gz_path] = tbi_path
                 except Exception:  # noqa: BLE001
                     continue
 
@@ -248,6 +251,49 @@ def _resolve_rare_cadd_vectors(
                     continue
             except OSError:
                 continue
+            tbi_p = cadd_tbi_map.get(tsv_p)
+            if tbi_p is None:
+                cand_tbi = Path(f"{tsv_p}.tbi")
+                if cand_tbi.is_file():
+                    tbi_p = cand_tbi
+
+            if tbi_p is not None and tbi_p.is_file():
+                try:
+                    import pysam  # type: ignore[import-untyped]
+
+                    with pysam.TabixFile(str(tsv_p), index=str(tbi_p)) as tbx:
+                        contigs = set(tbx.contigs)
+                        for (c_norm, p_val), wanted_vhs in missing_by_chrom_pos.items():
+                            if wanted_vhs.issubset(cadd_matched.keys()):
+                                continue
+                            c_str = "X" if c_norm == 23 else ("Y" if c_norm == 24 else str(c_norm))
+                            contig = (
+                                c_str
+                                if c_str in contigs
+                                else (f"chr{c_str}" if f"chr{c_str}" in contigs else None)
+                            )
+                            if contig is None:
+                                continue
+                            try:
+                                for row in tbx.fetch(contig, p_val - 1, p_val):
+                                    cols = row.rstrip("\r\n").split("\t")
+                                    if len(cols) < 6:
+                                        continue
+                                    ref_u, alt_u = cols[2].strip().upper(), cols[3].strip().upper()
+                                    vh_cand = hash_variant_id(c_norm, p_val, ref_u, alt_u)
+                                    if vh_cand in wanted_vhs:
+                                        try:
+                                            raw_f = float(cols[4])
+                                            phr_f = float(cols[5])
+                                            cadd_matched[vh_cand] = (phr_f, raw_f)
+                                        except ValueError:
+                                            continue
+                            except ValueError:
+                                continue
+                    continue
+                except Exception:  # noqa: BLE001
+                    pass
+
             opener = gzip.open if tsv_p.name.endswith((".gz", ".bgz")) else open
             try:
                 with opener(tsv_p, "rt", encoding="utf-8", errors="replace") as fh:  # type: ignore[operator]
