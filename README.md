@@ -34,7 +34,7 @@ Patient health records rarely come in a single format. One hospital visit might 
 1. **Cross-modal generation & imputation.** Estimate what an unmeasured modality looks like from the records you *do* have — for example, generating synthetic brain scans or expected lab values conditioned on a patient's genome and clinical history, or building privacy-safe synthetic cohorts.
 2. **Forecasting over time.** Step a patient's representation forward across elapsed time ($\Delta t$) to model aging, disease progression, or right-censored survival, with built-in distance checks (Mahalanobis drift) that flag when a simulated trajectory strays outside realistic training data.
 
-MulBio distributes code and pretrained model weights only. No real patient records are included in this repository or pip package; see [`datasets/README.md`](datasets/README.md) if you have access to clinical cohorts and want to run the data pipelines yourself.
+MulBio distributes code and pretrained model weights only. No real patient records are included in this repository or pip package; see [`datasets`](datasets) if you have access to clinical cohorts and want to run the data pipelines yourself.
 
 ---
 

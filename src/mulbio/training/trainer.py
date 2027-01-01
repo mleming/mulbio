@@ -90,6 +90,20 @@ def save_checkpoint(
 ) -> Path:
     """Save model weights as `.safetensors` when installed, falling back to `.pt`.
 
+    Args:
+        model: The trunk whose `state_dict` is written. A DDP-wrapped model
+            should be unwrapped first, or every key carries a `module.` prefix.
+        stem_path: Destination without a suffix; the suffix reflects which
+            format was used.
+        provenance: What the weights were trained on. Stamped into the payload so
+            a checkpoint trained on simulated data cannot later be reported as a
+            real result -- the evaluation scripts refuse one unless explicitly
+            allowed.
+
+    Returns:
+        The path actually written, suffix included.
+
+
     `provenance` records what the weights were trained on and travels with the file, so
     a loader can refuse a simulated checkpoint on a real-data path. Without it the two
     are indistinguishable apart from the weights themselves, which is how a smoke run's
@@ -133,7 +147,17 @@ VALID_TRAINER_MODALITIES: set[str] = {"gen", "im", "ehr", "ehr_tab", "ehr_txt"}
 
 
 def setup_logger(log_file: Path | None = None) -> logging.Logger:
-    """Configure console (and optional file) logging."""
+    """Configure console (and optional file) logging.
+
+    Args:
+        log_file: Path to mirror console output into. None logs to the console
+            only, which is what an interactive run wants; a detached run should
+            pass one, since its console output is not retained.
+
+    Returns:
+        The configured logger, which the rest of the run threads through rather
+        than reaching for the root logger.
+    """
     logger = logging.getLogger("mulbio.trainer")
     logger.setLevel(logging.INFO)
     logger.handlers.clear()
@@ -155,7 +179,17 @@ def setup_logger(log_file: Path | None = None) -> logging.Logger:
 
 
 def seed_everything(seed: int) -> None:
-    """Seed Python, NumPy, and PyTorch RNGs for reproducible runs."""
+    """Seed Python, NumPy, and PyTorch RNGs for reproducible runs.
+
+    Seeding all three matters because the pipeline draws from each: Python's
+    `random` for split assignment, NumPy inside the tensorizer, and torch for
+    initialization and augmentation.
+
+    Args:
+        seed: The seed applied to every generator. Note that this alone does not
+            make a CUDA run bit-reproducible -- non-deterministic kernels remain
+            so unless torch's deterministic algorithms are also enabled.
+    """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -170,12 +204,31 @@ def resolve_device(requested: str = "auto") -> torch.device:
     implementation lives in `mulbio.device`, which every other entry point now
     calls too. It used to live here and have one caller, which is how `mps`
     ended up unreachable from every path but this one.
+
+    Args:
+        requested: `"auto"` to probe, or an explicit device string to use as
+            given. An explicit device that is unavailable is an error rather
+            than a silent fall back to CPU, because a run that quietly drops to
+            CPU looks like a very slow GPU run.
+
+    Returns:
+        The resolved device.
     """
     return _resolve_device(requested)
 
 
 def flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested JSON config keys (`model.embed_dim`, `training.lr`) for MLflow param logging."""
+    """Flatten nested JSON config keys for MLflow param logging.
+
+    Args:
+        d: The nested config.
+        prefix: Prefix for the current level, used by the recursion. Callers
+            pass nothing.
+
+    Returns:
+        A flat mapping with dotted keys, such as `model.embed_dim` and
+        `training.lr`.
+    """
     flat: dict[str, Any] = {}
     for k, v in d.items():
         if k in {"split_file", "tier_root", "preprocessed_root"}:
@@ -191,7 +244,23 @@ def flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
 
 
 def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
-    """Instantiate GenomicJEPA, ImagingJEPA, or EHRJEPA from the `model` JSON section."""
+    """Instantiate GenomicJEPA, ImagingJEPA, or EHRJEPA from the `model` JSON section.
+
+    Args:
+        modality: Which trunk to build -- `gen`, `im`, `ehr_tab` or `ehr_txt`.
+            The two EHR modalities share `EHRJEPA` and differ in what their ids
+            mean, not in the class.
+        model_cfg: The config's `model` section. Keys it does not recognise are
+            ignored here and reported by `warn_misplaced_config_keys`, so a
+            misspelled hyperparameter is visible rather than silently inert.
+
+    Returns:
+        The constructed trunk, on CPU; moving it to the device is the caller's
+        job.
+
+    Raises:
+        ValueError: If `modality` names no known trunk.
+    """
     embed_dim = int(model_cfg.get("embed_dim", 256))
     num_heads = int(model_cfg.get("num_heads", 4))
     depth = int(model_cfg.get("depth", 3))
@@ -332,6 +401,28 @@ def build_dataloaders(
     Build `{"train": DataLoader, "val": DataLoader, "test": DataLoader}` from Tier-3
     longitudinal tensors (`LongitudinalSubjectDataset` or `LongitudinalPairDataset`),
     falling back to the legacy `PreprocessedDirectoryDataset`.
+
+    Under `torchrun` each split is given a `DistributedSampler`, without which
+    every rank would iterate the whole epoch and the effective batch size would
+    be a multiple of what the config says.
+
+    Args:
+        modality: Which trunk the loaders feed.
+        data_cfg: The `data` config section -- cohorts, tier root, split policy,
+            event budget. `dataset: "auto"` discovers every populated cohort.
+        model_cfg: The `model` section, read where a loader's shape depends on
+            the trunk.
+        train_cfg: The `training` section, read for batch size and workers.
+        seed: Seed for the split assignment, so the same config reproduces the
+            same subject-level splits.
+        device: Target device, used to decide pinning.
+        logger: Where cohort resolution and split sizes are reported.
+
+    Returns:
+        A `(loaders, assignment)` pair. `loaders` maps split name to loader; a
+        split with no subjects maps to an empty loader rather than being
+        omitted. `assignment` records which subject went to which split, or
+        None on the legacy path.
     """
     loader_sub = (
         data_cfg.get("loader", {}) if isinstance(data_cfg.get("loader"), dict) else {}
@@ -857,7 +948,26 @@ def forward_modality_batch(
     model_cfg: dict[str, Any],
     data_cfg: dict[str, Any],
 ) -> Any:
-    """Route Tier-3 collated or legacy batches into the matching JEPA `forward_jepa` signature."""
+    """Route Tier-3 collated or legacy batches into the matching JEPA `forward_jepa` signature.
+
+    Each trunk takes different arguments -- imaging a volume, EHR three parallel
+    event tensors, genomics seven window-set tensors -- so this is where a
+    collated batch is unpacked into the call the trunk expects.
+
+    Args:
+        modality: Which trunk `model` is, selecting the unpacking.
+        model: The trunk, already on `device`.
+        batch: One collated batch, either Tier-3 or legacy-preprocessed.
+        device: Where to place the batch's tensors.
+        mask_ratio: Fraction held out as prediction targets, passed through to
+            the trunk's own masking.
+        model_cfg: The `model` config section, read for trunk-specific options.
+        data_cfg: The `data` config section, read for layout options such as the
+            event budget.
+
+    Returns:
+        The trunk's `JEPAForwardOutput` for this batch.
+    """
     if "view1_by_modality" in batch and "view2_by_modality" in batch:
         candidates = ("ehr_tab", "ehr_txt") if modality == "ehr" else (modality,)
         chosen = next((c for c in candidates if c in batch["view1_by_modality"]), None)
@@ -1129,7 +1239,24 @@ def evaluate_loader(
     model_cfg: dict[str, Any],
     data_cfg: dict[str, Any],
 ) -> float | None:
-    """Compute mean JEPA validation loss on held-out subjects when `val_loader` is non-empty."""
+    """Compute mean JEPA validation loss on held-out subjects when `val_loader` is non-empty.
+
+    Args:
+        modality: Which trunk `model` is.
+        model: The trunk. Left in whatever mode it arrives in apart from the
+            no-grad context, so callers that need eval-mode behaviour should set
+            it before calling.
+        val_loader: The validation loader, or None when the split is empty.
+        device: Where to place batches.
+        mask_ratio: Masking fraction, which should match training or the
+            reported loss is not comparable across epochs.
+        use_amp: Whether to run under autocast.
+        amp_dtype: The autocast dtype when `use_amp` is set.
+
+    Returns:
+        Mean loss over the loader, or None when there is nothing to evaluate --
+        distinguishable from a genuine loss of 0.0.
+    """
     if val_loader is None or len(val_loader.dataset) == 0:  # type: ignore[arg-type]
         return None
 
@@ -1170,7 +1297,20 @@ _MISPLACED_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
 def warn_misplaced_config_keys(
     cfg: dict[str, Any], config_path: Path, logger: logging.Logger
 ) -> list[str]:
-    """Log every config key the trainer will ignore. Returns the warnings raised."""
+    """Log every config key the trainer will ignore.
+
+    A key in the wrong section is inert but looks set, which is how a run silently
+    trains with a default the config appears to override.
+
+    Args:
+        cfg: The parsed config.
+        config_path: Path the config came from, named in the warnings.
+        logger: Where to write them.
+
+    Returns:
+        The warnings raised, so a caller can fail on them rather than only
+        logging.
+    """
     raised: list[str] = []
     for section, key, canonical in _MISPLACED_CONFIG_KEYS:
         holder = cfg if section == "<root>" else cfg.get(section)
@@ -1186,7 +1326,24 @@ def warn_misplaced_config_keys(
 
 
 def train_from_config(config_path: Path) -> Path:
-    """Run a full MulBio JEPA training job defined by `config_path` and return the final checkpoint path."""
+    """Run a full MulBio JEPA training job defined by `config_path`.
+
+    The whole job: resolve cohorts, verify that the Tier-3 tensors were built
+    consistently, build the trunk and loaders, train, evaluate, and write a
+    provenance-stamped checkpoint. This is what `mulbio-train` calls.
+
+    Args:
+        config_path: Path to the JSON config. Its stem names the MLflow
+            experiment, so `configs/adni_im.json` logs to `adni_im`.
+
+    Returns:
+        Path to the final checkpoint.
+
+    Raises:
+        ValueError: If the config is invalid, if a cohort's tensors disagree on
+            tokenizer, age prefix or tabular vocabulary size, or if pooled
+            genomic training is requested without an explicit `data.tier_root`.
+    """
     if not config_path.is_file():
         raise FileNotFoundError(f"Config file not found: {config_path}")
 
@@ -1537,6 +1694,14 @@ def train_from_config(config_path: Path) -> Path:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line for `mulbio-train`.
+
+    Args:
+        argv: Arguments to parse. None reads `sys.argv`.
+
+    Returns:
+        The parsed namespace, carrying `config_file`.
+    """
     parser = argparse.ArgumentParser(
         prog="trainer.py",
         description="Train a MulBio JEPA model from a JSON config file with optional MLflow tracking.",

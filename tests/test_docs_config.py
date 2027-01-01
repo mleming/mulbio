@@ -13,6 +13,7 @@ most likely to be called from outside still describe their arguments.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,23 @@ PUBLIC_API = [
 ]
 
 
+def _documented_modules() -> list[str]:
+    """Module paths the API reference actually renders, read from its own pages.
+
+    Derived rather than hand-listed: a hardcoded list silently excluded
+    `mulbio.training.trainer` when the trainer moved into the package, so the
+    coverage check reported a clean sweep while the largest module in the
+    project was neither rendered nor audited. Reading the `:::` directives means
+    the check and the published reference cannot disagree.
+    """
+    found: list[str] = []
+    for page in sorted((REPO_ROOT / "docs" / "api").glob("*.md")):
+        for dotted in re.findall(r"^::: (\S+)", page.read_text(encoding="utf-8"), re.M):
+            if dotted.startswith("mulbio."):
+                found.append(dotted[len("mulbio.") :].replace(".", "/"))
+    return sorted(set(found))
+
+
 def _has_args_section(doc: str) -> bool:
     """True when `doc` carries a real Google-style `Args:` section header.
 
@@ -134,19 +152,8 @@ def test_every_rendered_symbol_that_takes_arguments_describes_them() -> None:
     Private helpers are excluded because the mkdocs `!^_[^_]` filter keeps them
     off the pages entirely; dunder methods are included because it does not.
     """
-    modules = [
-        "data/preprocessed",
-        "data/genomics",
-        "data/imaging",
-        "data/ehr",
-        "hub",
-        "models/genomic_jepa",
-        "models/imaging_jepa",
-        "models/ehr_jepa",
-        "models/latent_space",
-        "models/heads",
-        "training/loops",
-    ]
+    modules = _documented_modules()
+    assert modules, "no modules are pulled into the API reference"
 
     def arg_count(fn: ast.FunctionDef) -> int:
         n = len(fn.args.args) + len(fn.args.kwonlyargs)
@@ -191,4 +198,36 @@ def test_every_rendered_symbol_that_takes_arguments_describes_them() -> None:
     assert not gaps, (
         f"{len(gaps)} rendered symbol(s) take arguments but do not describe them, "
         f"so the reference shows a bare signature for each: {sorted(gaps)}"
+    )
+
+
+# The public surface: what `pip install mulbio` is for. Deriving the coverage
+# scope from the docs means a module dropped from the reference silently leaves
+# the audit too, so the entry points are pinned here as a floor.
+MUST_BE_DOCUMENTED = [
+    "mulbio.hub",
+    "mulbio.training.trainer",
+    "mulbio.training.loops",
+    "mulbio.models.genomic_jepa",
+    "mulbio.models.imaging_jepa",
+    "mulbio.models.ehr_jepa",
+    "mulbio.models.latent_space",
+    "mulbio.models.heads",
+    "mulbio.data.preprocessed",
+    "mulbio.data.genomics",
+    "mulbio.data.imaging",
+    "mulbio.data.ehr",
+]
+
+
+@pytest.mark.parametrize("dotted", MUST_BE_DOCUMENTED, ids=lambda d: str(d))
+def test_the_public_entry_points_are_in_the_reference(dotted: str) -> None:
+    """`mulbio.training.trainer` was absent from every page for its whole life in
+    the package: it moved in, and the reference was never told. The module is
+    1,537 lines and is what `mulbio-train` runs, while its 62-line sibling
+    `loops` was rendered. Nothing failed, because nothing checked."""
+    rendered = {f"mulbio.{m.replace('/', '.')}" for m in _documented_modules()}
+    assert dotted in rendered, (
+        f"{dotted} is not pulled into docs/api/*.md by a `:::` directive, so it "
+        "renders nowhere in the published reference"
     )

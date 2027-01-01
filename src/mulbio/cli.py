@@ -145,7 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         targets: list[str] = list(args.models or [])
         if args.model_flag and args.model_flag not in targets:
             targets.append(args.model_flag)
-        valid_choices = list(MODEL_REGISTRY.keys())
+        valid_choices: list[str] = list(MODEL_REGISTRY.keys())
         invalid = [m for m in targets if m not in valid_choices]
         if invalid:
             raise SystemExit(
