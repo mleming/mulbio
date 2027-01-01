@@ -30,14 +30,19 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Render Mermaid .mmd files to 3x PNG
+      - name: Render Mermaid .mmd files to 3x PNG (ELK layout)
         run: |
-          cat << 'EOF' > /tmp/mermaid-config.json
+          cat << 'MERMAID_EOF' > /tmp/mermaid-config.json
           {
             "theme": "base",
+            "layout": "elk",
+            "elk": {
+              "mergeEdges": false,
+              "nodePlacementStrategy": "NETWORK_SIMPLEX"
+            },
             "flowchart": {
               "htmlLabels": true,
-              "curve": "basis",
+              "defaultRenderer": "elk",
               "nodeSpacing": 36,
               "rankSpacing": 52,
               "padding": 14
@@ -48,7 +53,7 @@ jobs:
               "primaryColor": "#eff6ff",
               "primaryTextColor": "#0f172a",
               "primaryBorderColor": "#3b82f6",
-              "lineColor": "#64748b",
+              "lineColor": "#475569",
               "secondaryColor": "#f8fafc",
               "tertiaryColor": "#f1f5f9",
               "clusterBkg": "#f8fafc",
@@ -56,17 +61,25 @@ jobs:
               "edgeLabelBackground": "#ffffff"
             }
           }
-          EOF
-          cat << 'EOF' > /tmp/puppeteer-config.json
+          MERMAID_EOF
+
+          cat << 'PUPPETEER_EOF' > /tmp/puppeteer-config.json
           {
             "args": ["--no-sandbox", "--disable-setuid-sandbox"]
           }
-          EOF
+          PUPPETEER_EOF
+
           for src in docs/assets/*.mmd; do
             [ -f "$src" ] || continue
             out="${src%.mmd}.png"
-            echo "Rendering $src -> $out (3x retina PNG)"
-            npx -y @mermaid-js/mermaid-cli               -i "$src"               -o "$out"               -s 3               -b white               -c /tmp/mermaid-config.json               -p /tmp/puppeteer-config.json
+            echo "Rendering $src -> $out (3x retina PNG, ELK layout)"
+            npx -y @mermaid-js/mermaid-cli@latest \
+              -i "$src" \
+              -o "$out" \
+              -s 3 \
+              -b white \
+              -c /tmp/mermaid-config.json \
+              -p /tmp/puppeteer-config.json
           done
 
       - name: Commit updated PNGs
@@ -78,5 +91,5 @@ jobs:
             echo "No PNG changes to commit."
             exit 0
           fi
-          git commit -m "docs: auto-render Mermaid diagrams to 3x PNG"
+          git commit -m "docs: auto-render Mermaid diagrams with ELK layout (3x PNG)"
           git push
