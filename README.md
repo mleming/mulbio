@@ -21,7 +21,7 @@
   <a href="https://mleming.github.io/mulbio/api/"><strong>API reference</strong></a> ·
   <a href="datasets"><strong>Datasets</strong></a> ·
   <a href="scripts"><strong>Scripts</strong></a> .
-  <a href="https://huggingface.co/mulbio">HuggingFace</a>
+  <a href="https://huggingface.co/mulbio"><strong>HuggingFace</strong></a>
 </p>
 
 > [!NOTE]
