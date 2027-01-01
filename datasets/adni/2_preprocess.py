@@ -19,23 +19,23 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from mulbio.data.genomics_utils import run_genomics_preprocess
 from mulbio.data.demographics import covariates_for_subject, scan_demographics
 from mulbio.data.ehr_tab_utils import run_adni_ehr_tab_preprocess
+from mulbio.data.genomics_utils import run_genomics_preprocess
 from mulbio.data.utils import (
+    TEMPORAL_PREFIX_RE,
     DiskSpaceError,
     ModalityName,
-    TEMPORAL_PREFIX_RE,
     atomic_subject_dir,
     compute_days_from_t0,
     current_rss_mb,
@@ -358,11 +358,13 @@ def convert_and_anchor_subject(
     discovered_isos: list[str] = []
 
     for nii_path in raw_niftis:
-        json_path = nii_path.with_name(nii_path.name[:-7] + ".json")
+        # Named apart from the `json_path` unpacked below: this one is the candidate
+        # path and always a Path, that one is `Path | None` once absence is recorded.
+        candidate_json = nii_path.with_name(nii_path.name[:-7] + ".json")
         sidecar: dict[str, object] = {}
-        if json_path.is_file():
+        if candidate_json.is_file():
             try:
-                sidecar = json.loads(json_path.read_text(encoding="utf-8"))
+                sidecar = json.loads(candidate_json.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 sidecar = {}
 
@@ -372,7 +374,7 @@ def convert_and_anchor_subject(
         records.append(
             (
                 nii_path,
-                json_path if json_path.is_file() else None,
+                candidate_json if candidate_json.is_file() else None,
                 sidecar,
                 acq_iso,
                 desc,

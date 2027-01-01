@@ -39,10 +39,17 @@ jobs:
           pip install -e ".[dev,api]"
 
       - name: Lint with Ruff
-        run: ruff check src/ tests/ cloud_api/ scripts/
+        run: ruff check src/ tests/ cloud_api/ scripts/ datasets/
 
       - name: Type-check annotations with Mypy
         run: mypy src/mulbio scripts/
+
+      - name: Type-check the ETL scripts with Mypy
+        # One file at a time: `datasets/` cannot be passed as a path. Every cohort
+        # holds a `1_download.py` / `2_preprocess.py` / `3_tensorize.py`, so a single
+        # invocation maps several files onto the same module name and silently skips
+        # all but one of each. `xargs -n1` keeps every file checked.
+        run: find datasets -name '*.py' -print0 | xargs -0 -n1 mypy
 
       - name: Run unit test suite
         run: pytest

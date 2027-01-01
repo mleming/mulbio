@@ -15,17 +15,12 @@ Step 2 (`1_raw` -> `2_preprocessed`) for HiRID v1.1.1:
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import csv
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 import gzip
 import inspect
 import io
-from io import BufferedWriter
 import json
 import math
-from pathlib import Path
 import re
 import shutil
 import struct
@@ -33,7 +28,12 @@ import sys
 import tarfile
 import tempfile
 import time
-from typing import Any, Iterator, TextIO
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, BinaryIO, Final, TextIO
 
 import numpy as np
 
@@ -42,15 +42,24 @@ SRC_DIR = REPO_ROOT / "src"
 if __package__ in (None, "") and SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-try:
+# Split so the file can be type-checked: mypy sees only the real import, while at
+# runtime the try/except below still installs the fallbacks. Unsplit, every stand-in
+# is a second conflicting definition of an imported name.
+if TYPE_CHECKING:
     from mulbio._env import install_hint
-except ImportError:
+else:
+    try:
+        from mulbio._env import install_hint
+    except ImportError:
 
-    def install_hint(pkg: str, *, rerun: str = "") -> str:
-        return f"  pip install {pkg}"
+        def install_hint(pkg: str, *, rerun: str = "") -> str:
+            return f"  pip install {pkg}"
 
 
-try:
+# Split so the file can be type-checked: mypy sees only the real import, while at
+# runtime the try/except below still installs the fallbacks. Unsplit, every stand-in
+# is a second conflicting definition of an imported name.
+if TYPE_CHECKING:
     from mulbio.data.utils import (
         DiskSpaceError,
         atomic_subject_dir,
@@ -63,72 +72,88 @@ try:
         resolve_subject_limit,
         upsert_subject_timeline,
     )
-except ImportError:
+else:
+    try:
+        from mulbio.data.utils import (
+            DiskSpaceError,
+            atomic_subject_dir,
+            current_rss_mb,
+            ensure_free_space,
+            get_subject_dir,
+            get_tier_dir,
+            normalize_subject_id,
+            open_text_stream,
+            resolve_subject_limit,
+            upsert_subject_timeline,
+        )
+    except ImportError:
 
-    class DiskSpaceError(RuntimeError):
-        pass
+        class DiskSpaceError(RuntimeError):
+            pass
 
-    def get_tier_dir(dataset: str, tier: str) -> Path:
-        return REPO_ROOT / "datasets" / dataset / tier
+        def get_tier_dir(dataset: str, tier: str) -> Path:
+            return REPO_ROOT / "datasets" / dataset / tier
 
-    def get_subject_dir(dataset: str, tier: str, sid: str, modality: str) -> Path:
-        return get_tier_dir(dataset, tier) / sid / modality
+        def get_subject_dir(dataset: str, tier: str, sid: str, modality: str) -> Path:
+            return get_tier_dir(dataset, tier) / sid / modality
 
-    def normalize_subject_id(raw_sid: str, dataset: str = "hirid") -> str:
-        return re.sub(r"[^A-Za-z0-9._-]+", "_", raw_sid.strip()).strip("_")
+        def normalize_subject_id(raw_sid: str, dataset: str = "hirid") -> str:
+            return re.sub(r"[^A-Za-z0-9._-]+", "_", raw_sid.strip()).strip("_")
 
-    def resolve_subject_limit(max_subjects: int) -> int | None:
-        return max_subjects if max_subjects and max_subjects > 0 else None
+        def resolve_subject_limit(max_subjects: int) -> int | None:
+            return max_subjects if max_subjects and max_subjects > 0 else None
 
-    def current_rss_mb() -> float:
-        return 0.0
+        def current_rss_mb() -> float:
+            return 0.0
 
-    def ensure_free_space(
-        target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
-    ) -> None:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if min_free_gb <= 0:
-            return
-        if shutil.disk_usage(target_dir).free - extra_bytes < int(
-            min_free_gb * (1024**3)
-        ):
-            raise DiskSpaceError(
-                f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
-            )
+        def ensure_free_space(
+            target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
+        ) -> None:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if min_free_gb <= 0:
+                return
+            if shutil.disk_usage(target_dir).free - extra_bytes < int(
+                min_free_gb * (1024**3)
+            ):
+                raise DiskSpaceError(
+                    f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
+                )
 
-    @contextmanager
-    def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
-        target_dir.parent.mkdir(parents=True, exist_ok=True)
-        staging = target_dir.parent / f".tmp_{target_dir.name}"
-        if staging.exists():
-            shutil.rmtree(staging)
-        staging.mkdir(parents=True, exist_ok=True)
-        try:
-            yield staging
-            if target_dir.exists():
-                shutil.rmtree(target_dir)
-            staging.replace(target_dir)
-        finally:
+        @contextmanager
+        def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            staging = target_dir.parent / f".tmp_{target_dir.name}"
             if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
+                shutil.rmtree(staging)
+            staging.mkdir(parents=True, exist_ok=True)
+            try:
+                yield staging
+                if target_dir.exists():
+                    shutil.rmtree(target_dir)
+                staging.replace(target_dir)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
 
-    @contextmanager
-    def open_text_stream(path: Path) -> Iterator[TextIO]:
-        if path.suffix.lower() == ".gz":
-            with gzip.open(
-                path, mode="rt", encoding="utf-8", errors="replace", newline=""
-            ) as gz_fh:
-                yield gz_fh
-            return
-        with open(path, mode="r", encoding="utf-8", errors="replace", newline="") as fh:
-            yield fh
+        @contextmanager
+        def open_text_stream(path: Path) -> Iterator[TextIO]:
+            if path.suffix.lower() == ".gz":
+                with gzip.open(
+                    path, mode="rt", encoding="utf-8", errors="replace", newline=""
+                ) as gz_fh:
+                    yield gz_fh
+                return
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                yield fh
 
-    def upsert_subject_timeline(**_: object) -> None:
-        return None
+        def upsert_subject_timeline(**_: object) -> None:
+            return None
 
 
 DATASET_NAME = "hirid"
-MODALITY = "ehr_tab"
+# Final so the literal type survives: `get_subject_dir` takes a
+# Literal["im", "ehr_txt", "ehr_tab", "gen"], not a bare str.
+MODALITY: Final = "ehr_tab"
 
 STATIC_CONTINUOUS_FEATURES: tuple[str, ...] = (
     "age_years",
@@ -494,7 +519,8 @@ class WindowedEhrSpiller:
         if self.spill_dir.exists():
             shutil.rmtree(self.spill_dir)
         self.spill_dir.mkdir(parents=True, exist_ok=True)
-        self._handles: list[BufferedWriter | None] = [
+        # BinaryIO, not BufferedWriter: see the note in the eicu spiller.
+        self._handles: list[BinaryIO | None] = [
             open(self.bucket_path(i), "wb", buffering=256 * 1024)
             for i in range(self.num_buckets)
         ]
@@ -901,7 +927,7 @@ def _stream_parquet_file(
         keys = tuple(cols_py.keys())
         arrays = tuple(cols_py[k] for k in keys)
         for idx in range(n_rows):
-            yield {k: arr[idx] for k, arr in zip(keys, arrays)}
+            yield {k: arr[idx] for k, arr in zip(keys, arrays, strict=True)}
 
 
 def stream_observations(
@@ -1150,7 +1176,7 @@ def commit_buckets_to_tier2(
             recs["sid_idx"], return_index=True, return_counts=True
         )
         for s_idx_val, st_i, cnt_i in zip(
-            uniq_sids.tolist(), starts.tolist(), counts.tolist()
+            uniq_sids.tolist(), starts.tolist(), counts.tolist(), strict=True
         ):
             stay = stays_list[int(s_idx_val)]
             sub = recs[st_i : st_i + cnt_i]
@@ -1169,7 +1195,9 @@ def commit_buckets_to_tier2(
 
             bin_pairs: list[tuple[int, int]] = []
             pair_to_row: dict[tuple[int, int], int] = {}
-            for b_v, u_v in zip(sub["bin_idx"].tolist(), sub["stay_id"].tolist()):
+            for b_v, u_v in zip(
+                sub["bin_idx"].tolist(), sub["stay_id"].tolist(), strict=True
+            ):
                 pk = (int(b_v), int(u_v))
                 if pk not in pair_to_row:
                     pair_to_row[pk] = len(bin_pairs)
@@ -1187,6 +1215,7 @@ def commit_buckets_to_tier2(
                 sub["feat_idx"].tolist(),
                 sub["count"].tolist(),
                 sub["sum_val"].tolist(),
+                strict=True,
             ):
                 r_i = pair_to_row[(int(b_v), int(u_v))]
                 f_i = int(f_v)

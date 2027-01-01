@@ -25,25 +25,25 @@ Modes:
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import getpass
 import hashlib
 import netrc
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-from typing import Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlparse
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:
     sys.path.insert(0, str(DATASETS_DIR))
 
-from _download_utils import (
+from _download_utils import (  # noqa: E402
     DEFAULT_SECRETS_ENV,
     cohort_raw_dir,
     download_wget_mirror,
@@ -206,7 +206,7 @@ def filter_cxr_image_relpaths(
     selected: list[str] = []
     seen_subjects: set[str] = set()
 
-    with open(image_filenames_txt, "r", encoding="utf-8", errors="ignore") as fh:
+    with open(image_filenames_txt, encoding="utf-8", errors="ignore") as fh:
         for raw_line in fh:
             rel = raw_line.strip().lstrip("/")
             if not rel or not rel.lower().endswith(".jpg"):
@@ -238,7 +238,7 @@ def load_sha256_lookup(sha256_file: Path) -> dict[str, str]:
     lookup: dict[str, str] = {}
     if not sha256_file.is_file():
         return lookup
-    with open(sha256_file, "r", encoding="utf-8", errors="ignore") as fh:
+    with open(sha256_file, encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             toks = line.strip().split(None, 1)
             if len(toks) == 2 and len(toks[0]) == 64:

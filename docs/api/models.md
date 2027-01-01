@@ -70,6 +70,10 @@ Right-censored survival and phenotype probes.
 
 ::: mulbio.models.cvae_decoders
 
+### `procrustes_align`
+
+::: mulbio.models.procrustes_align
+
 ### `spatial_autoencoder`
 
 ::: mulbio.models.spatial_autoencoder

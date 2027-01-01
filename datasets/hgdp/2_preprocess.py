@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import csv
-from pathlib import Path
+import gzip
+import json
 import sys
+from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -91,7 +93,10 @@ def load_hgdp_metadata(raw_dir: Path) -> dict[str, dict[str, Any]]:
         rows = list(csv.DictReader([first, *lines[1:]], delimiter=delim))
     else:
         hdr = first.split()
-        rows = [dict(zip(hdr, ln.split())) for ln in lines[1:]]
+        # Not strict: a metadata row with fewer fields than the header is common
+        # in the wild, and truncating it is the long-standing behaviour here.
+        # A short row therefore yields a partial dict rather than raising.
+        rows = [dict(zip(hdr, ln.split(), strict=False)) for ln in lines[1:]]
 
     by_sample: dict[str, dict[str, Any]] = {}
     for row in rows:

@@ -300,6 +300,10 @@ grep -qxF "export PATH=\"${SCRIPTS_PATH}:\$PATH\"" "$RC_FILE" 2>/dev/null || \
 export PATH="${SCRIPTS_PATH}:$PATH"
 ```
 
+- `fit_procrustes_rotations.py` — Stage 1.5: scan Tier-3 cohorts for multi-modal
+  subjects and fit Generalized Orthogonal Procrustes rotations across the frozen
+  Stage-1 JEPA trunks, writing `procrustes_rotations.pt`. `load_models` picks that
+  file up automatically when it sits beside the Stage-1 weights.
 - `publish_cadd_to_hf.py` — Download CADD v1.7 GRCh38 whole-genome SNVs, shard by chromosome (`bgzip/chr<C>.tsv.gz` + `.tbi`), and upload to a Hugging Face Dataset repo.
 
 ### `fit_procrustes_rotations.py`

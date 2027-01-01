@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from mulbio.data.genomics_utils import verify_bgzf_sources
+
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:
     sys.path.insert(0, str(DATASETS_DIR))
@@ -45,7 +47,6 @@ except ImportError:
 S3_BUCKET = "1000genomes"
 S3_REGION = "us-east-1"
 S3_HTTPS_BASE = f"https://{S3_BUCKET}.s3.{S3_REGION}.amazonaws.com"
-from mulbio.data.genomics_utils import verify_bgzf_sources
 
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
@@ -716,6 +717,22 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
         ):
             downloaded_count += 1
+
+    if repair_targets:
+        # Closes the loop on --repair: the removals are printed as they happen, but
+        # until now nothing confirmed the replacements actually came back.
+        still_missing = sorted(n for n in repair_targets if not (raw_dir / n).is_file())
+        if still_missing:
+            print(
+                f"[1_download] --repair: {len(still_missing)} removed archive(s) were "
+                f"NOT re-downloaded: {', '.join(still_missing)}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"[1_download] --repair: re-downloaded all "
+                f"{len(repair_targets)} corrupt archive(s)."
+            )
 
     if not args.no_verify_md5:
         manifest_md5s = load_manifest_md5s(raw_dir)

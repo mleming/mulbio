@@ -11,27 +11,29 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
-from datetime import date, timedelta
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import cast
 
 import nibabel as nib
 import numpy as np
+from nibabel.spatialimages import SpatialImage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from mulbio.data.demographics import covariates_for_subject, scan_demographics  # noqa: E402
 from mulbio.data.imaging import CANONICAL_BODY_PARTS, normalize_body_part  # noqa: E402
-from mulbio.data.demographics import covariates_for_subject, scan_demographics
-from mulbio.data.utils import write_subject_timeline
+from mulbio.data.utils import write_subject_timeline  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
 RAW_DIR = COHORT_DIR / "1_raw"
@@ -99,7 +101,7 @@ def load_optional_mr_delays(raw_dir: Path) -> dict[str, int]:
     delays: dict[str, int] = {}
     for csv_path in sorted(raw_dir.rglob("*.csv")):
         try:
-            with open(csv_path, "r", encoding="utf-8", errors="ignore") as fh:
+            with open(csv_path, encoding="utf-8", errors="ignore") as fh:
                 reader = csv.DictReader(fh)
                 if (
                     not reader.fieldnames
@@ -347,7 +349,9 @@ def main() -> None:
 
             out_nii = im_bp_dir / f"{stem}.nii.gz"
             if out_nii.is_file() and not args.overwrite:
-                img = nib.load(str(out_nii))
+                # nib.load is typed as returning the base FileBasedImage; the NIfTI
+                # it actually returns is a SpatialImage, which carries .shape/.header.
+                img = cast(SpatialImage, nib.load(str(out_nii)))
                 native_shape = [int(x) for x in img.shape[:3]]
                 spacing = [round(float(z), 6) for z in img.header.get_zooms()[:3]]
                 skipped += 1

@@ -28,17 +28,8 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 # Top-level directories holding Python that CI deliberately does not check, each
 # with the reason. An entry is a debt, not a decision to forget.
-RUFF_EXCLUDED: dict[str, str] = {
-    "datasets": (
-        "61 ruff findings across 44 per-cohort ETL scripts, not yet triaged."
-    ),
-}
+RUFF_EXCLUDED: dict[str, str] = {}
 MYPY_EXCLUDED: dict[str, str] = {
-    "datasets": (
-        "mypy cannot even load this tree: cohort directories and step files are "
-        "named `1000_genomes/`, `1_download.py`, `2_preprocess.py`, which are not "
-        "importable module names. Covering it needs per-file invocation."
-    ),
     "tests": "test bodies are deliberately loose about types.",
     "cloud_api": "ruff-only so far; never been type-checked.",
 }
@@ -50,7 +41,12 @@ def _ci_text() -> str:
 
 
 def _command_targets(tool: str) -> set[str]:
-    """Top-level directory names passed to `tool` in the CI workflow.
+    """Top-level directory names `tool` is pointed at anywhere in the CI workflow.
+
+    Two shapes count, because `datasets/` cannot be passed to mypy as a path: every
+    cohort holds a `1_download.py`, so one invocation maps many files onto the same
+    module name and silently skips all but one. CI therefore drives that tree with
+    `find ... | xargs -n1 mypy`, and this reads both forms.
 
     Args:
         tool: The command as it appears in the workflow, e.g. `ruff check` or
@@ -60,15 +56,25 @@ def _command_targets(tool: str) -> set[str]:
         The first path segment of every path-looking argument, so `src/mulbio`
         and `src/` both report as `src`.
     """
-    text = _ci_text()
-    pattern = re.compile(rf"^\s*run:\s*{re.escape(tool)}\s+(?P<args>.+)$", re.MULTILINE)
-    match = pattern.search(text)
-    assert match is not None, f"no `run: {tool} ...` step found in {CI_WORKFLOW.name}"
-    targets = set()
-    for arg in match.group("args").split():
-        if arg.startswith("-"):
+    targets: set[str] = set()
+    steps = 0
+    for match in re.finditer(r"^\s*run:\s*(?P<cmd>.+)$", _ci_text(), re.MULTILINE):
+        cmd = match.group("cmd")
+        if not re.search(rf"(?:^|[|\s]){re.escape(tool)}(?:\s|$)", cmd):
             continue
-        targets.add(arg.strip("/").split("/")[0])
+        steps += 1
+        found = re.match(r"find\s+(?P<root>\S+)", cmd)
+        if found is not None:
+            targets.add(found.group("root").strip("/").split("/")[0])
+            continue
+        args = re.search(rf"\b{re.escape(tool)}\s+(?P<args>.+)$", cmd)
+        if args is None:
+            continue
+        for arg in args.group("args").split():
+            if arg.startswith("-"):
+                continue
+            targets.add(arg.strip("/").split("/")[0])
+    assert steps, f"no CI step runs `{tool}` in {CI_WORKFLOW.name}"
     return targets
 
 

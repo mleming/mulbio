@@ -17,12 +17,12 @@ import getpass
 import io
 import netrc
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 from urllib.parse import urlparse
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]

@@ -18,16 +18,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import sys
 import tarfile
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:

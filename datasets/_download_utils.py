@@ -12,12 +12,12 @@ import getpass
 import hashlib
 import netrc
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import urlparse
 
 DEFAULT_SECRETS_ENV = Path.home() / ".config" / "mulbio" / "secrets.env"

@@ -321,6 +321,12 @@ class ProcrustesPreAlign(nn.Module):
 class _ModalityProcrustesLayer(nn.Module):
     """Frozen single-modality Procrustes centering, scaling, and rotation."""
 
+    # Declared so the registered buffers read back as tensors: `nn.Module.__getattr__`
+    # is typed `Tensor | Module`, which makes `z - self.mean` an error otherwise.
+    rot: torch.Tensor
+    mean: torch.Tensor
+    scale: torch.Tensor
+
     def __init__(self, rot: torch.Tensor, mean: torch.Tensor, scale: torch.Tensor) -> None:
         super().__init__()
         self.register_buffer("rot", rot.detach().float().clone())

@@ -16,17 +16,18 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import date
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Any
+from datetime import date
+from pathlib import Path
+from typing import Any, cast
 
 import nibabel as nib
 import numpy as np
+from nibabel.spatialimages import SpatialImage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
@@ -91,7 +92,7 @@ def load_phenotypic_lookup(
     if pheno_csv is None:
         return by_sid, sub_to_fid
 
-    with open(pheno_csv, "r", encoding="utf-8", errors="ignore", newline="") as fh:
+    with open(pheno_csv, encoding="utf-8", errors="ignore", newline="") as fh:
         for row in csv.DictReader(fh):
             fid = (row.get("FILE_ID") or "").strip()
             sub_id = (row.get("SUB_ID") or "").strip()
@@ -316,7 +317,9 @@ def main(argv: list[str] | None = None) -> int:
 
             out_nii = im_bp_dir / f"{stem}.nii.gz"
             if out_nii.is_file() and not args.overwrite:
-                img = nib.load(str(out_nii))
+                # nib.load is typed as returning the base FileBasedImage; the NIfTI
+                # it actually returns is a SpatialImage, which carries .shape/.header.
+                img = cast(SpatialImage, nib.load(str(out_nii)))
                 native_shape = [int(x) for x in img.shape[:3]]
                 spacing = [round(float(z), 6) for z in img.header.get_zooms()[:3]]
                 skipped += 1

@@ -22,12 +22,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import ssl
@@ -36,6 +33,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:

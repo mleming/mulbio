@@ -307,7 +307,35 @@ def load_models(
     offline: bool = False,
     procrustes_path: Path | None = None,
 ) -> LoadedModels:
-    """Build the requested components, loading pretrained weights where available."""
+    """Build the requested components, loading pretrained weights where available.
+
+    Args:
+        modalities: Modality keys to build Stage-1 trunks for, e.g. `("im", "gen")`.
+            Defaults to every modality in `MODALITIES`.
+        decoders: Decoder keys to build alongside the trunks. Empty by default, so
+            callers that only need encoders pay nothing for the decoders.
+        weights_dir: Directory holding local weight files, searched as
+            `<weights_dir>/<model_id>.safetensors` then `.pt`. `None` falls back to
+            the cache, or to the Hub unless `offline`.
+        cache_dir: Where downloaded weights are cached. `None` uses the default
+            from `MulbioConfig`.
+        device: Torch device string the modules are moved to, e.g. `"cpu"`, `"cuda"`.
+        latent_dim: Shared latent width, used when a checkpoint does not record its
+            own `jepa_dim`.
+        im_grid: Imaging base grid, used when a checkpoint does not record its own
+            `base_grid`.
+        n_features: Tabular EHR feature count, used when a checkpoint does not
+            record its own `num_features`.
+        offline: When true, never reach the network; a model with no local weights
+            is reported as unavailable rather than downloaded.
+        procrustes_path: Explicit path to Stage-1.5 Procrustes rotations. When
+            `None`, a `procrustes_rotations.pt` or `procrustes_align.safetensors`
+            sidecar in `weights_dir` is used if present.
+
+    Returns:
+        A `LoadedModels` carrying the built encoders and decoders, the
+        `WeightStatus` for each, and the Procrustes alignment when one resolved.
+    """
     cfg = MulbioConfig(
         cache_dir=cache_dir or MulbioConfig().cache_dir,
         device=device,

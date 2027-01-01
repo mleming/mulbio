@@ -9,16 +9,16 @@ Streams `.vcf.gz` / `.vcf` panels from `datasets/1000_genomes/1_raw/` into Tier-
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 if __package__ in (None, "") and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from mulbio.data.genomics_utils import run_genomics_preprocess
-from mulbio.data.utils import DiskSpaceError, get_tier_dir
+from mulbio.data.genomics_utils import run_genomics_preprocess  # noqa: E402
+from mulbio.data.utils import DiskSpaceError, get_tier_dir  # noqa: E402
 
 DATASET_NAME = "1000_genomes"
 DEFAULT_RAW_SOURCE = get_tier_dir(DATASET_NAME, "1_raw")

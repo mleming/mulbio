@@ -30,9 +30,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from io import BufferedWriter
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, BinaryIO, Final, TextIO
 
 import numpy as np
 
@@ -41,7 +40,10 @@ SRC_DIR = REPO_ROOT / "src"
 if __package__ in (None, "") and SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-try:
+# Split so the file can be type-checked: mypy sees only the real import, while at
+# runtime the try/except below still installs the fallbacks. Unsplit, every stand-in
+# is a second conflicting definition of an imported name.
+if TYPE_CHECKING:
     from mulbio.data.utils import (
         DiskSpaceError,
         atomic_subject_dir,
@@ -54,92 +56,108 @@ try:
         resolve_subject_limit,
         upsert_subject_timeline,
     )
-except ImportError:
+else:
+    try:
+        from mulbio.data.utils import (
+            DiskSpaceError,
+            atomic_subject_dir,
+            current_rss_mb,
+            ensure_free_space,
+            get_subject_dir,
+            get_tier_dir,
+            normalize_subject_id,
+            open_text_stream,
+            resolve_subject_limit,
+            upsert_subject_timeline,
+        )
+    except ImportError:
 
-    class DiskSpaceError(RuntimeError):
-        pass
+        class DiskSpaceError(RuntimeError):
+            pass
 
-    def get_tier_dir(dataset: str, tier: str) -> Path:
-        return REPO_ROOT / "datasets" / dataset / tier
+        def get_tier_dir(dataset: str, tier: str) -> Path:
+            return REPO_ROOT / "datasets" / dataset / tier
 
-    def get_subject_dir(dataset: str, tier: str, sid: str, modality: str) -> Path:
-        return get_tier_dir(dataset, tier) / sid / modality
+        def get_subject_dir(dataset: str, tier: str, sid: str, modality: str) -> Path:
+            return get_tier_dir(dataset, tier) / sid / modality
 
-    def normalize_subject_id(raw_sid: str, dataset: str = "eicu") -> str:
-        return re.sub(r"[^A-Za-z0-9._-]+", "_", raw_sid.strip()).strip("_")
+        def normalize_subject_id(raw_sid: str, dataset: str = "eicu") -> str:
+            return re.sub(r"[^A-Za-z0-9._-]+", "_", raw_sid.strip()).strip("_")
 
-    def resolve_subject_limit(max_subjects: int) -> int | None:
-        return max_subjects if max_subjects and max_subjects > 0 else None
+        def resolve_subject_limit(max_subjects: int) -> int | None:
+            return max_subjects if max_subjects and max_subjects > 0 else None
 
-    def current_rss_mb() -> float:
-        return 0.0
+        def current_rss_mb() -> float:
+            return 0.0
 
-    def ensure_free_space(
-        target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
-    ) -> None:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if min_free_gb <= 0:
-            return
-        free_b = shutil.disk_usage(target_dir).free
-        if free_b - extra_bytes < int(min_free_gb * (1024**3)):
-            raise DiskSpaceError(
-                f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
-            )
-
-    @contextmanager
-    def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
-        target_dir.parent.mkdir(parents=True, exist_ok=True)
-        staging = target_dir.parent / f".tmp_{target_dir.name}"
-        if staging.exists():
-            shutil.rmtree(staging)
-        staging.mkdir(parents=True, exist_ok=True)
-        try:
-            yield staging
-            if target_dir.exists():
-                shutil.rmtree(target_dir)
-            staging.replace(target_dir)
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-
-    @contextmanager
-    def open_text_stream(path: Path) -> Iterator[TextIO]:
-        if path.suffix.lower() == ".gz":
-            decomp = shutil.which("pigz") or shutil.which("gzip")
-            if decomp is not None:
-                proc = subprocess.Popen(
-                    [decomp, "-dc", str(path)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1024 * 1024,
-                )
-                try:
-                    assert proc.stdout is not None
-                    yield proc.stdout
-                finally:
-                    if proc.stdout is not None:
-                        proc.stdout.close()
-                    if proc.poll() is None:
-                        proc.terminate()
-                    proc.wait()
+        def ensure_free_space(
+            target_dir: Path, extra_bytes: int = 0, min_free_gb: float = 20.0
+        ) -> None:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if min_free_gb <= 0:
                 return
-            with gzip.open(
-                path, mode="rt", encoding="utf-8", errors="replace", newline=""
-            ) as gz_fh:
-                yield gz_fh
-            return
-        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-            yield fh
+            free_b = shutil.disk_usage(target_dir).free
+            if free_b - extra_bytes < int(min_free_gb * (1024**3)):
+                raise DiskSpaceError(
+                    f"Insufficient disk space in {target_dir} (< {min_free_gb:.1f} GB free)."
+                )
 
-    def upsert_subject_timeline(**_: object) -> None:
-        return None
+        @contextmanager
+        def atomic_subject_dir(target_dir: Path) -> Iterator[Path]:
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            staging = target_dir.parent / f".tmp_{target_dir.name}"
+            if staging.exists():
+                shutil.rmtree(staging)
+            staging.mkdir(parents=True, exist_ok=True)
+            try:
+                yield staging
+                if target_dir.exists():
+                    shutil.rmtree(target_dir)
+                staging.replace(target_dir)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+
+        @contextmanager
+        def open_text_stream(path: Path) -> Iterator[TextIO]:
+            if path.suffix.lower() == ".gz":
+                decomp = shutil.which("pigz") or shutil.which("gzip")
+                if decomp is not None:
+                    proc = subprocess.Popen(
+                        [decomp, "-dc", str(path)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        bufsize=1024 * 1024,
+                    )
+                    try:
+                        assert proc.stdout is not None
+                        yield proc.stdout
+                    finally:
+                        if proc.stdout is not None:
+                            proc.stdout.close()
+                        if proc.poll() is None:
+                            proc.terminate()
+                        proc.wait()
+                    return
+                with gzip.open(
+                    path, mode="rt", encoding="utf-8", errors="replace", newline=""
+                ) as gz_fh:
+                    yield gz_fh
+                return
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                yield fh
+
+        def upsert_subject_timeline(**_: object) -> None:
+            return None
 
 
 DATASET_NAME = "eicu"
-MODALITY = "ehr_tab"
+# Final so the literal type survives: `get_subject_dir` takes a
+# Literal["im", "ehr_txt", "ehr_tab", "gen"], not a bare str.
+MODALITY: Final = "ehr_tab"
 
 STATIC_CONTINUOUS_FEATURES: tuple[str, ...] = (
     "age_years",
@@ -386,7 +404,7 @@ def _write_tier2_timeline(
     data["dataset"] = DATASET_NAME
     data["subject_id"] = sid
     data["t0_iso"] = data.get("t0_iso") or t0_iso
-    mods = set(data.get("modalities") or [])  # type: ignore[arg-type]
+    mods = set(data.get("modalities") or [])  # type: ignore[call-overload]
     mods.add(MODALITY)
     data["modalities"] = sorted(mods)
     data["static_covariates"] = {**(data.get("static_covariates") or {}), **static_covariates}  # type: ignore[dict-item]
@@ -499,7 +517,9 @@ class WindowedEhrSpiller:
         if self.spill_dir.exists():
             shutil.rmtree(self.spill_dir)
         self.spill_dir.mkdir(parents=True, exist_ok=True)
-        self._handles: dict[int, BufferedWriter] = {}
+        # BinaryIO, not BufferedWriter: that is what `open()` is typed to return,
+        # and the concrete buffered writer satisfies it.
+        self._handles: dict[int, BinaryIO] = {}
         self._buffer: dict[tuple[int, int, int], dict[int, list[float]]] = {}
 
     def bucket_path(self, b_idx: int) -> Path:
@@ -691,7 +711,7 @@ def build_patient_cohort_and_anchors(
 
         static_vals, static_mask, static_covs = _encode_static_features(first)
         static_covs["num_icu_stays"] = len(rows)
-        censoring = {
+        censoring: dict[str, object] = {
             "icu_mortality": icu_expired,
             "hospital_mortality": max(icu_expired, hosp_expired),
             "censor_days_from_t0": round(max_censor_min / 1440.0, 4),

@@ -20,25 +20,26 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
 
 import nibabel as nib
 import numpy as np
+from nibabel.spatialimages import SpatialImage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from mulbio.data.imaging import (
+from mulbio.data.imaging import (  # noqa: E402
     CANONICAL_BODY_PARTS,
     DEFAULT_IMAGING_BODY_PART,
     normalize_body_part,
@@ -167,7 +168,7 @@ def _parse_ses_offset_days(
 def load_tsv_rows(tsv_path: Path) -> list[dict[str, str]]:
     if not tsv_path.is_file():
         return []
-    with open(tsv_path, "r", encoding="utf-8", errors="ignore", newline="") as fh:
+    with open(tsv_path, encoding="utf-8", errors="ignore", newline="") as fh:
         return list(csv.DictReader(fh, delimiter="\t"))
 
 
@@ -717,7 +718,9 @@ def main(argv: list[str] | None = None) -> int:
 
             out_nii = im_bp_dir / f"{stem}.nii.gz"
             if out_nii.is_file() and not args.overwrite:
-                img = nib.load(str(out_nii))
+                # nib.load is typed as returning the base FileBasedImage; the NIfTI
+                # it actually returns is a SpatialImage, which carries .shape/.header.
+                img = cast(SpatialImage, nib.load(str(out_nii)))
                 native_shape = [int(x) for x in img.shape[:3]]
                 spacing = [round(float(z), 6) for z in img.header.get_zooms()[:3]]
                 skipped += 1

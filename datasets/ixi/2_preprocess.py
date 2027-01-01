@@ -18,19 +18,17 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-import gzip
 import json
-import math
 import os
-from pathlib import Path
 import re
 import shutil
 import struct
 import sys
 import tarfile
 import tempfile
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -290,7 +288,9 @@ def _read_biff8_xls_rows_pure(xls_path: Path) -> list[dict[str, Any]]:
             f_idx = 0
             f_pos = 8
 
-            def _ensure(need: int) -> bool:
+            # `frags` is rebound every iteration; bound as a default so the closure
+            # cannot read a later iteration's value if this call ever moves.
+            def _ensure(need: int, frags: list[bytes] = frags) -> bool:
                 nonlocal f_idx, f_pos
                 while f_idx < len(frags) and f_pos + need > len(frags[f_idx]):
                     if f_pos < len(frags[f_idx]):
@@ -420,7 +420,7 @@ def _load_spreadsheet_rows(raw_dir: Path) -> list[dict[str, Any]]:
         *sorted(raw_dir.glob("IXI*.tsv")),
     ):
         delim = "\t" if cand_csv.suffix.lower() == ".tsv" else ","
-        with open(cand_csv, "r", encoding="utf-8", errors="ignore", newline="") as fh:
+        with open(cand_csv, encoding="utf-8", errors="ignore", newline="") as fh:
             return list(csv.DictReader(fh, delimiter=delim))
 
     for cand_xlsx in sorted(raw_dir.glob("IXI*.xlsx")):

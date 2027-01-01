@@ -281,7 +281,7 @@ def upsert_subject_timeline(
     dataset: str,
     tier: TierName,
     subject_id: str,
-    modality: str,
+    modality: str | None,
     candidate_t0_iso: str | None = None,
     t0_source: str = "",
     date_shift_note: str = "",
@@ -316,7 +316,13 @@ def upsert_subject_timeline(
                 else (old_src or t0_source)
             )
 
-    merged_mods = sorted(set(existing.get("modalities_present", [])) | {modality})
+    # A caller with nothing to register passes None (CPTAC does, for a subject with
+    # no visits). Unioning that in put `null` into `modalities_present`, and once any
+    # real modality was already recorded `sorted` raised TypeError comparing str to None.
+    known_mods = set(existing.get("modalities_present", []))
+    if modality:
+        known_mods.add(modality)
+    merged_mods = sorted(known_mods)
     merged_cov = {**existing.get("static_covariates", {}), **(static_covariates or {})}
     merged_cen = {**existing.get("censoring", {}), **(censoring or {})}
     resolved_note = date_shift_note or str(existing.get("date_shift_note") or "")

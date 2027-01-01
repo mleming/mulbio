@@ -102,7 +102,9 @@ def main(argv: list[str] | None = None) -> int:
                 unpaired_counts[m] += 1
 
     # 2. Load frozen Stage-1 trunks and encode
-    models = load_models(checkpoints_dir=args.checkpoints_dir, device=args.device)
+    # `load_models` names this `weights_dir`; the script's own flag stays
+    # `--checkpoints-dir`. Passing the flag's name raised TypeError on every run.
+    models = load_models(weights_dir=args.checkpoints_dir, device=args.device)
     modality_embeddings: dict[str, dict[str, torch.Tensor]] = {}
     for m in MODALITIES:
         if m not in models.encoders or not selected[m]:

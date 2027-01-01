@@ -250,6 +250,9 @@ ARGS_GAP_BASELINE = {
     "models/fusion": 1,
     "models/fusion_objective": 2,
     "models/good_views": 2,
+    # Landed upstream in 644f488 with no argument docs; recorded as debt rather
+    # than invented here, the same way the other modules' gaps are recorded.
+    "models/procrustes_align": 9,
     "models/predictor": 2,
     "models/spatial_autoencoder": 15,
     "models/spatial_flow_decoder": 14,

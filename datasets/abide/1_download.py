@@ -24,11 +24,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import datetime, timezone
 import gzip
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -37,6 +35,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parents[1]
 if str(DATASETS_DIR) not in sys.path:
@@ -220,7 +220,7 @@ def parse_phenotypic_subjects(
     """Return ordered, deduplicated ABIDE I phenotypic rows with valid `FILE_ID`s."""
     rows: list[dict[str, str]] = []
     seen_fids: set[str] = set()
-    with open(pheno_csv_path, "r", encoding="utf-8", errors="ignore", newline="") as fh:
+    with open(pheno_csv_path, encoding="utf-8", errors="ignore", newline="") as fh:
         for row in csv.DictReader(fh):
             fid = (row.get("FILE_ID") or "").strip()
             if not fid or fid.lower() == "no_filename" or fid in seen_fids:
