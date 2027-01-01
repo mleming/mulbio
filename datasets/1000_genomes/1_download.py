@@ -47,6 +47,7 @@ except ImportError:
 S3_BUCKET = "1000genomes"
 S3_REGION = "us-east-1"
 S3_HTTPS_BASE = f"https://{S3_BUCKET}.s3.{S3_REGION}.amazonaws.com"
+EBI_HTTPS_BASE = "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp"
 
 MIN_LOCAL_FREE_GB_DEFAULT = float(os.environ.get("MULBIO_MIN_FREE_GB", "25.0"))
 
@@ -72,6 +73,7 @@ class ReleaseSpec:
     # time bomb: `20220422_3202_phased_SNV_INDEL_SV/` was listed here for months
     # after it stopped existing, and the run died with nothing to act on.
     discovery_root: str = "1000G_2504_high_coverage/working/"
+    ebi_mirror_prefix: str = ""
 
 
 RELEASES: dict[str, ReleaseSpec] = {
@@ -98,6 +100,7 @@ RELEASES: dict[str, ReleaseSpec] = {
             ),
             ("release/20130502/integrated_call_samples_v3.20130502.ALL.panel",),
         ),
+        ebi_mirror_prefix="data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
     ),
     "nygc_30x_snv_indel": ReleaseSpec(
         name="nygc_30x_snv_indel",
@@ -114,6 +117,7 @@ RELEASES: dict[str, ReleaseSpec] = {
             ),
             ("release/20130502/integrated_call_samples_v3.20130502.ALL.panel",),
         ),
+        ebi_mirror_prefix="data_collections/1000G_2504_high_coverage/working/20201028_3202_phased/",
     ),
     "phase3_grch37": ReleaseSpec(
         name="phase3_grch37",
@@ -133,6 +137,7 @@ class S3ObjectInfo:
     key: str
     size: int
     etag: str = ""
+    url: str = ""
 
     @property
     def filename(self) -> str:
@@ -491,7 +496,7 @@ def download_s3_object(
     )
     part_path = dest_path.parent / f".tmp_{dest_path.name}.part"
 
-    if backend == "aws":
+    if backend == "aws" and not obj.url:
         s3_uri = f"s3://{S3_BUCKET}/{obj.key}"
         cmd = [
             "aws",
@@ -511,7 +516,7 @@ def download_s3_object(
         subprocess.run(cmd, check=True)
     else:
         quoted_key = urllib.parse.quote(obj.key, safe="/")
-        https_url = f"{S3_HTTPS_BASE}/{quoted_key}"
+        https_url = obj.url or f"{S3_HTTPS_BASE}/{quoted_key}"
         if shutil.which("wget") is not None:
             cmd = [
                 "wget",
@@ -541,6 +546,15 @@ def download_s3_object(
                 shutil.copyfileobj(resp, out_fh, length=8 * 1024 * 1024)
 
     verify_bgzf_and_size(part_path, obj.size)
+
+    if dest_path.name.endswith(".vcf.gz"):
+        corrupt = verify_bgzf_sources([part_path], use_cache=False)
+        if corrupt:
+            _, bad_offset = corrupt[0]
+            part_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"Downloaded archive {dest_path.name} failed BGZF inflation at byte {bad_offset:,}."
+            )
 
     if re.fullmatch(r"[0-9a-fA-F]{32}", obj.etag):
         actual_md5 = compute_md5(part_path)
@@ -686,7 +700,7 @@ def discover_release_prefixes(
             objs = list_s3_prefix_https(prefix)
         except Exception:  # noqa: BLE001 - a dead branch must not abort the search
             continue
-        n_vcf = sum(1 for o in objs if o.filename.endswith(".vcf.gz"))
+        n_vcf = sum(1 for o in objs if o.filename.endswith(".vcf.gz") and o.size > 0)
         if n_vcf:
             found.append((prefix, n_vcf))
             continue
@@ -698,8 +712,39 @@ def discover_release_prefixes(
     found.sort(key=lambda pair: _rank_discovered_prefix(pair[0]), reverse=True)
     return found
 
+def list_ebi_prefix_https(prefix: str, timeout_sec: float = 30.0) -> list[S3ObjectInfo]:
+    """List files in an EBI HTTPS directory index as `S3ObjectInfo` records."""
+    norm = prefix.strip("/") + "/"
+    index_url = f"{EBI_HTTPS_BASE}/{norm}"
+    req = urllib.request.Request(
+        index_url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        html = resp.read().decode("utf-8", errors="ignore")
+    objs: list[S3ObjectInfo] = []
+    seen: set[str] = set()
+    for href in re.findall(r'href="([^"]+)"', html):
+        if href.startswith(("?", "/", "http://", "https://")) or href.endswith("/"):
+            continue
+        name = urllib.parse.unquote(href)
+        if name in seen:
+            continue
+        seen.add(name)
+        objs.append(
+            S3ObjectInfo(
+                key=f"{norm}{name}",
+                size=0,
+                url=f"{index_url}{href}",
+            )
+        )
+    return objs
+
+
 def resolve_release_objects(
-    spec: ReleaseSpec, override_prefix: str | None = None, discover: bool = True
+    spec: ReleaseSpec,
+    override_prefix: str | None = None,
+    discover: bool = True,
+    allow_mirror: bool = False,
 ) -> tuple[str, list[S3ObjectInfo]]:
     """Find the active S3 prefix for `spec` and return `(resolved_prefix, objects)`.
 
@@ -731,8 +776,9 @@ def resolve_release_objects(
     for prefix in spec.candidate_prefixes:
         try:
             objs = list_s3_prefix_https(prefix)
-            if any(o.filename.endswith(".vcf.gz") for o in objs):
-                return prefix, objs
+            non_empty = [o for o in objs if o.size > 0]
+            if any(o.filename.endswith(".vcf.gz") for o in non_empty):
+                return prefix, non_empty
         except Exception as exc:
             last_err = exc
 
@@ -743,7 +789,21 @@ def resolve_release_objects(
                 f"{prefix} with {n_vcf} .vcf.gz. Using it.",
                 file=sys.stderr,
             )
-            return prefix, list_s3_prefix_https(prefix)
+            return prefix, [o for o in list_s3_prefix_https(prefix) if o.size > 0]
+
+    if allow_mirror and spec.ebi_mirror_prefix:
+        try:
+            mirror_objs = list_ebi_prefix_https(spec.ebi_mirror_prefix)
+            if any(o.filename.endswith(".vcf.gz") for o in mirror_objs):
+                print(
+                    f"[1_download] S3 holds no non-empty VCFs for {spec.name}; "
+                    f"falling back to EBI HTTPS mirror ({EBI_HTTPS_BASE}/{spec.ebi_mirror_prefix}).",
+                    file=sys.stderr,
+                )
+                return spec.ebi_mirror_prefix, mirror_objs
+        except Exception as exc:
+            last_err = exc
+
     detail = describe_release_lookup(spec)
     cause = f"last error: {last_err}" if last_err is not None else (
         "no request failed, so the prefixes listed cleanly and simply hold no .vcf.gz"
@@ -855,7 +915,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[1_download] Querying s3://{S3_BUCKET} ({S3_REGION}) for release={spec.name} ({spec.genome_build}) ..."
     )
-    resolved_prefix, prefix_objects = resolve_release_objects(spec, args.prefix)
+    resolved_prefix, prefix_objects = resolve_release_objects(
+        spec, args.prefix, allow_mirror=(args.prefix is None)
+    )
     selected_objs, missing_chroms = select_chromosome_objects(
         prefix_objects,
         requested_chroms=requested_chroms,
