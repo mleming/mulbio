@@ -14,6 +14,7 @@
   <a href="https://pypi.org/project/mulbio/"><img src="https://img.shields.io/pypi/v/mulbio.svg" alt="PyPI" /></a>
   <a href="https://pypi.org/project/mulbio/"><img src="https://img.shields.io/pypi/pyversions/mulbio.svg" alt="Python" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
+  <a href="https://github.com/sponsors/mleming"><img src="https://img.shields.io/github/sponsors/mleming?label=Sponsor&logo=githubsponsors&color=ea4aaa" alt="Sponsor" /></a>
 </p>
 
 <p align="center">
@@ -21,7 +22,8 @@
   <a href="https://mleming.github.io/mulbio/api/"><strong>API reference</strong></a> ·
   <a href="datasets"><strong>Datasets</strong></a> ·
   <a href="scripts"><strong>Scripts</strong></a> ·
-  <a href="https://huggingface.co/mulbio"><strong>HuggingFace</strong></a>
+  <a href="https://huggingface.co/mulbio"><strong>HuggingFace</strong></a> ·
+  <a href="https://github.com/sponsors/mleming"><strong>Sponsor</strong></a>
 </p>
 
 > [!NOTE]
@@ -289,6 +291,10 @@ gcloud run deploy mulbio-api \
 ```
 
 Paste the deployed `https://mulbio-api-xxxxx.a.run.app` URL into [`web/index.html`](web/index.html) or the endpoint field in the web UI.
+
+## Supporting MulBio
+
+MulBio is free, open-source software under Apache 2.0. If you find the codebase useful, you can optionally support ongoing open-source software maintenance and documentation via [GitHub Sponsors](https://github.com/sponsors/mleming). Donations are strictly voluntary — no features, checkpoints, or datasets are paywalled.
 
 ## License
 

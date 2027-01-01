@@ -1,0 +1,8 @@
+# Supported funding model platforms for GitHub's native "Sponsor" button.
+# Optional donations support open-source software maintenance and documentation only;
+# no models, weights, or datasets are gated behind payment.
+
+github: [mleming]
+# ko_fi: mleming
+# open_collective: mulbio
+# custom: ["https://buy.stripe.com/your_link_here"]
