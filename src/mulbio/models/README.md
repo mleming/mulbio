@@ -19,6 +19,7 @@ This directory implements MulBio's three-stage multimodal patient world model: m
 | **Stage 1** | `genomic_jepa.py` | `GenomicJEPA`, `TypedSetTokenEmbedder`, `WindowSetPooler`, `_LocusCoordEmbedder` | Hierarchical 50 kb set-token trunk for Set-BPE common variants + rare/NTv3/CADD deltas (`gen`) |
 | **Stage 1** | `ehr_jepa.py` | `EHRJEPA`, `_TemporalEHREncoder` | Continuous-time clinical event Transformer instantiated as two separate trunks (`ehr_tab` and `ehr_txt`) |
 | **Stage 1** | `text_encoder.py` | `PretrainedTextEmbedder`, `load_hf_backbone` | Opt-in frozen/trainable Hugging Face clinical language backbone for `ehr_txt` |
+| **Stage 1.5** | `procrustes_align.py` | `ProcrustesPreAlign`, `fit_generalized_procrustes`, `solve_orthogonal_procrustes` | Optional frozen Generalized Orthogonal Procrustes pre-alignment (`Q_m ∈ O(d)`) across Stage-1 trunks |
 | **Stage 2** | `latent_space.py` | `SharedLatentSpace`, `_ModalityAdapter`, `MahalanobisCheckResult` | L2-normalized per-modality projection adapters, gated fusion, residual rollout, Mahalanobis OOD check |
 | **Stage 2** | `fusion.py` | `ModalityFusionBlock` | Mask-aware PMA cross-modal attention pooling into `z_fused` with optional precision weighting |
 | **Stage 2** | `fusion_objective.py` | `FusionObjective`, `FusionObjectiveOutput` | Per-modality latent reconstruction heads + VICReg floor + input modality dropout |
@@ -161,6 +162,16 @@ Tier-3 `ehr_tab` files store dense binned matrices (`values [N, T, F]`, `obs_mas
 * Extracts all observed `(t_idx, f_idx)` pairs via `torch.nonzero(obs_mask[b])` in ascending chronological order (inserting a single dummy event if empty so pooling never divides by zero).
 * **Uniform trajectory subsampling:** When a stay has more than `max_events` observations, it subsamples deterministically with `torch.linspace(0, num_obs - 1, max_events)` across the entire stay rather than keeping only the tail—preserving multi-day trajectory coverage instead of truncating to the last few ICU hours.
 * Resolves `code_ids[b, :k] = feature_token_ids[f_idx]`, copies z-scored `values[b, t_idx, f_idx]`, and converts `step_days` to hours elapsed since the first observed event: `(t_days - t_days[0]) * 24.0`.
+
+---
+
+## Stage 1.5: Generalized Orthogonal Procrustes Pre-Alignment (`procrustes_align.py`)
+
+Because Stage-1 JEPA trunks (`im`, `gen`, `ehr_tab`, `ehr_txt`) are trained independently without cross-modal contrastive losses, their learned representations agree up to an arbitrary per-modality orthogonal rotation $`Q_m \in O(d)`$. Stage 1.5 optionally removes this rotational gauge before Stage-2 fusion:
+
+* **Multi-Modal Subject Scan (`scan_tier3_multimodal_subjects` / `scripts/fit_procrustes_rotations.py`):** Scans Tier-3 cohorts to collect subjects sharing $\ge 2$ modalities (paired anchors) plus an unpaired pool per modality for unbiased centering ($`\mu_m`$) and RMS scaling ($`s_m`$).
+* **Generalized Orthogonal Procrustes (`fit_generalized_procrustes`):** Handles partial modality overlap across cohorts (no single cohort needs all four modalities) by fixing one anchor modality at $`I_d`$ and iteratively solving the closed-form SVD Procrustes problem against the leave-one-out consensus of the other modalities present for each paired subject.
+* **Frozen Pre-Alignment Buffers (`ProcrustesPreAlign`):** Applies $`z'_m = Q_m (z_m - \mu_m) / s_m`$ via non-trainable `register_buffer` tensors right before Stage-2 adapters. Enabled via `--fit-procrustes` or `--procrustes-rotations <path>` in `mulbio-submit --stage2-only`, saved inside `fusion_predictor.pt` (`procrustes_align`, `procrustes_anchor`), and restored automatically in Stage 3, Stage 4 evaluation, and CLI inference (`--procrustes` or auto-discovery).
 
 ---
 

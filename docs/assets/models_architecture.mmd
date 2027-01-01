@@ -15,6 +15,11 @@ flowchart LR
         TXT_ENC -. "optional token_embeds" .-> EHR
     end
 
+    subgraph S15 ["Stage 1.5: Orthogonal Pre-Alignment"]
+        direction TB
+        PROC["<b>procrustes_align.py</b><br/>ProcrustesPreAlign, fit_generalized_procrustes<br/>(Frozen Center / RMS / Q_m ∈ O(d))"]:::stage15
+    end
+
     subgraph S2 ["Stage 2: Shared Latent Space, Fusion &amp; Dynamics"]
         direction TB
         LS["<b>latent_space.py</b><br/>SharedLatentSpace, _ModalityAdapter,<br/>MahalanobisCheckResult"]:::stage2
@@ -45,9 +50,10 @@ flowchart LR
     GV -.-> IMG
     GV -.-> EHR
 
-    GEN --> LS
-    IMG --> LS
-    EHR --> LS
+    GEN --> PROC
+    IMG --> PROC
+    EHR --> PROC
+    PROC --> LS
 
     FUS -- "z_fused (detached)" --> CVAE
     FUS -- "z_fused (detached)" --> FLOW
@@ -60,6 +66,7 @@ flowchart LR
     classDef shared fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharray:4 3,color:#334155,rx:8,ry:8;
     classDef input fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a,rx:8,ry:8;
     classDef encoder fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a,rx:8,ry:8;
+    classDef stage15 fill:#fffbeb,stroke:#f59e0b,stroke-width:1.5px,color:#78350f,rx:8,ry:8;
     classDef stage2 fill:#eef2ff,stroke:#6366f1,stroke-width:1.5px,color:#312e81,rx:8,ry:8;
     classDef fusion fill:#e0e7ff,stroke:#4f46e5,stroke-width:2px,color:#1e1b4b,rx:8,ry:8;
     classDef decoder fill:#ecfdf5,stroke:#10b981,stroke-width:1.5px,color:#064e3b,rx:8,ry:8;
@@ -67,5 +74,6 @@ flowchart LR
 
     style S0 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#475569
     style S1 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#334155
+    style S15 fill:#fffbeb,stroke:#fde68a,stroke-width:1.5px,color:#78350f
     style S2 fill:#f5f3ff,stroke:#c4b5fd,stroke-width:1.5px,color:#312e81
     style S3 fill:#f0fdf4,stroke:#bbf7d0,stroke-width:1.5px,color:#065f46
