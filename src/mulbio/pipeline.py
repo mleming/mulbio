@@ -35,9 +35,9 @@ from mulbio.models.cvae_decoders import (
     GenomicWindowLatentCVAE,
     ImagingLatentCVAE,
     TabularLatentCVAE,
-    TextEmbeddingLatentCVAE,
 )
 from mulbio.models.ehr_jepa import EHRJEPA
+from mulbio.models.text_decoder import LatentTextDecoder, detokenize
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
 from mulbio.models.latent_space import SharedLatentSpace
@@ -198,6 +198,19 @@ def infer_architecture(model_id: str, sd: dict[str, torch.Tensor]) -> dict[str, 
         if mean is not None:
             dim = int(mean.shape[0])
             kw.update(genomic_dim=dim, imaging_dim=dim, ehr_dim=dim, shared_dim=dim)
+    elif modality == "text_decoder":
+        tok = sd.get("tok_emb.weight")
+        if tok is not None:
+            kw["vocab_size"], kw["embed_dim"] = int(tok.shape[0]), int(tok.shape[1])
+        lp = sd.get("latent_proj.1.weight")
+        if lp is not None:
+            kw["latent_dim"] = int(lp.shape[1])
+        pos = sd.get("pos_emb")
+        if pos is not None and pos.ndim >= 2:
+            kw["max_len"] = int(pos.shape[1])
+        d = _count_layers(sd, "blocks")
+        if d:
+            kw["depth"] = d
     elif modality == "tabular_decoder":
         head = sd.get("val_head.weight")
         if head is not None:
@@ -248,7 +261,7 @@ def _build_module(
     if spec.modality == "genomic_decoder":
         return GenomicWindowLatentCVAE(**dec_kw)
     if spec.modality == "text_decoder":
-        return TextEmbeddingLatentCVAE(**dec_kw)
+        return LatentTextDecoder(**{"latent_dim": latent_dim, **inferred})
     # Without a checkpoint to read shapes from, every component must agree on the
     # caller's latent_dim; the registry's defaults would silently desynchronise them.
     if spec.modality == "genomics":
@@ -476,6 +489,10 @@ def decode_modality(
             f"(expected {DECODER_IDS.get(modality, '?')})"
         )
     torch.manual_seed(int(seed))
+    if isinstance(dec, LatentTextDecoder):
+        ids = dec.generate(z, temperature=temperature)
+        texts = [detokenize(row.tolist(), "utf8-byte-v1") for row in ids]
+        return {"token_ids": ids, "text": texts}
     nuisance_dim = int(getattr(dec, "nuisance_dim", 32))
     u = torch.zeros(z.shape[0], nuisance_dim, device=z.device)
     sample = getattr(dec, "sample", None)

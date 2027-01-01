@@ -51,7 +51,6 @@ from mulbio.models.cvae_decoders import (
     GenomicWindowLatentCVAE,
     ImagingLatentCVAE,
     TabularLatentCVAE,
-    TextEmbeddingLatentCVAE,
 )
 
 
@@ -91,15 +90,8 @@ def build_cvae_for_modality(
             num_windows=n_win, ntv3_dim=k_dim, jepa_dim=jepa_dim
         )
     if modality == "ehr_txt":
-        emb = (
-            sample_payload["chunk_embeddings"]
-            if isinstance(sample_payload, dict)
-            else sample_payload
-        )
-        return TextEmbeddingLatentCVAE(
-            num_chunks=int(emb.shape[1]),
-            txt_embed_dim=int(emb.shape[-1]),
-            jepa_dim=jepa_dim,
+        raise ValueError(
+            "ehr_txt uses autoregressive LatentTextDecoder (see scripts/train_text_decoder.py), not a CVAE."
         )
     raise ValueError(f"Unsupported modality for Stage-2 CVAE: {modality}")
 

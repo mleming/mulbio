@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ehr-tab", action="store_true", help="Decode structured labs/vitals as JSON."
     )
     tgt.add_argument(
-        "--ehr-txt", action="store_true", help="Decode a clinical-note embedding."
+        "--ehr-txt", action="store_true", help="Decode a clinical note."
     )
     tgt.add_argument(
         "--genome", action="store_true", help="Decode a genomic window set."
@@ -315,9 +315,22 @@ def main(argv: list[str] | None = None) -> int:
         out = decode_modality(
             models, "ehr_txt", z, seed=args.seed, temperature=args.temperature
         )
-        torch.save(
-            {"embedding": out.cpu(), "provenance": status.as_dict()}, args.output
-        )
+        if isinstance(out, dict) and "text" in out:
+            if args.output.suffix.lower() in {".txt", ".md"}:
+                args.output.write_text(str(out["text"][0]) + "\n", encoding="utf-8")
+            else:
+                payload_txt: dict[str, Any] = {
+                    "text": out["text"][0],
+                    "token_ids": out["token_ids"].squeeze(0).tolist(),
+                    "_provenance": _provenance(args, target, provenance_source, status),
+                }
+                args.output.write_text(
+                    json.dumps(payload_txt, indent=2) + "\n", encoding="utf-8"
+                )
+        else:
+            torch.save(
+                {"embedding": out.cpu(), "provenance": status.as_dict()}, args.output
+            )
 
     if args.json_meta or target == "im":
         meta_path = Path(str(args.output) + ".meta.json")

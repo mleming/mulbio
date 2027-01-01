@@ -21,7 +21,8 @@ import pytest
 import torch
 import torch.nn as nn
 
-from mulbio.models.cvae_decoders import ImagingLatentCVAE, TextEmbeddingLatentCVAE
+from mulbio.models.cvae_decoders import ImagingLatentCVAE
+from mulbio.models.text_decoder import LatentTextDecoder
 from mulbio.models.ehr_jepa import EHRJEPA
 from mulbio.models.genomic_jepa import GenomicJEPA
 from mulbio.models.imaging_jepa import ImagingJEPA
@@ -40,7 +41,7 @@ MODELS_DIR = Path(__file__).resolve().parents[1] / "src" / "mulbio" / "models"
             id="ImagingLatentCVAE",
         ),
         pytest.param(
-            lambda: TextEmbeddingLatentCVAE(jepa_dim=64, nuisance_dim=8), id="TextCVAE"
+            lambda: LatentTextDecoder(latent_dim=64, vocab_size=260), id="LatentTextDecoder"
         ),
     ],
 )

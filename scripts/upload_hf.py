@@ -658,14 +658,14 @@ def _classify_state_dict(
             hp,
         )
 
-    if "chunk_pos.weight" in keys and any(k.startswith("decoder_tf.") for k in keys):
+    if "tok_emb.weight" in keys and "latent_proj.1.weight" in keys:
         hp = infer_architecture("mulbio-ehr-txt-decoder-v1", sd)
         return (
             "Stage 3",
             "text_decoder",
             "mulbio-ehr-txt-decoder-v1",
             "ehr-txt-decoder-v1",
-            "TextEmbeddingLatentCVAE",
+            "LatentTextDecoder",
             hp,
         )
 
