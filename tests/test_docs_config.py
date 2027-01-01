@@ -258,7 +258,7 @@ ARGS_GAP_BASELINE = {
     "models/spatial_flow_decoder": 14,
     "models/text_decoder": 7,
     "models/text_encoder": 4,
-    "pipeline": 7,
+    "pipeline": 6,
     "provenance": 4,
     "runner": 1,
     "stage_config": 1,

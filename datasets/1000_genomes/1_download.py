@@ -545,6 +545,80 @@ def download_s3_object(
     return True
 
 
+def list_s3_subprefixes(prefix: str, timeout_sec: float = 30.0) -> list[str]:
+    """List the immediate sub-directories of `prefix` (S3 `CommonPrefixes`).
+
+    `list_s3_prefix_https` deliberately ignores these, because it wants objects.
+    The failure path wants them: when a release prefix turns up empty, the useful
+    question is what the bucket holds at that level instead.
+
+    Args:
+        prefix: Key prefix to list, ending in `/`. An empty string lists the
+            bucket root.
+        timeout_sec: Per-request socket timeout.
+
+    Returns:
+        Sub-directory prefixes, each ending in `/`. Empty if `prefix` has none.
+    """
+    params = {"list-type": "2", "prefix": prefix, "delimiter": "/", "max-keys": "1000"}
+    url = f"{S3_HTTPS_BASE}/?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "mulbio-1000g-downloader/1.0"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        xml_bytes = resp.read()
+    root = ET.fromstring(xml_bytes)
+    ns_match = re.match(r"^\{([^}]+)\}", root.tag)
+    ns = f"{{{ns_match.group(1)}}}" if ns_match else ""
+    found: list[str] = []
+    for common in root.findall(f"{ns}CommonPrefixes"):
+        el = common.find(f"{ns}Prefix")
+        if el is not None and el.text:
+            found.append(el.text.strip())
+    return found
+
+
+def describe_release_lookup(spec: ReleaseSpec) -> str:
+    """Explain, per candidate prefix, why no VCFs were found.
+
+    The old message said `Could not list VCF objects ... (None)`, which reads like
+    a network failure but is what a *successful* listing of a wrong prefix produces:
+    no exception, no `.vcf.gz`. That sent the reader looking at connectivity rather
+    than at the path. This reports what each prefix actually returned, and what the
+    bucket holds one level up, which is where a moved release shows itself.
+
+    Args:
+        spec: The release whose `candidate_prefixes` were tried.
+
+    Returns:
+        An indented multi-line report, one block per candidate prefix.
+    """
+    lines: list[str] = []
+    for prefix in spec.candidate_prefixes:
+        try:
+            objs = list_s3_prefix_https(prefix)
+        except Exception as exc:  # noqa: BLE001 - reported, not handled
+            lines.append(f"  {prefix}\n      request failed: {type(exc).__name__}: {exc}")
+            continue
+        if not objs:
+            lines.append(f"  {prefix}\n      listed 0 objects: this prefix does not exist")
+        else:
+            exts = sorted({("." + o.filename.split(".", 1)[1]) if "." in o.filename else "(none)" for o in objs})
+            lines.append(
+                f"  {prefix}\n      listed {len(objs)} object(s) but no .vcf.gz; "
+                f"suffixes present: {', '.join(exts[:8])}"
+            )
+        parent = prefix.rstrip("/")
+        parent = parent.rsplit("/", 1)[0] + "/" if "/" in parent else ""
+        try:
+            subs = list_s3_subprefixes(parent)
+        except Exception:  # noqa: BLE001 - diagnosis is best-effort
+            continue
+        if subs:
+            shown = ", ".join(p.rstrip("/").rsplit("/", 1)[-1] for p in subs[:12])
+            lines.append(f"      {parent or '<bucket root>'} contains: {shown}")
+    return "\n".join(lines)
+
 def resolve_release_objects(spec: ReleaseSpec) -> tuple[str, list[S3ObjectInfo]]:
     """Find the active S3 prefix for `spec` and return `(resolved_prefix, objects)`."""
     last_err: Exception | None = None
@@ -555,9 +629,15 @@ def resolve_release_objects(spec: ReleaseSpec) -> tuple[str, list[S3ObjectInfo]]
                 return prefix, objs
         except Exception as exc:
             last_err = exc
+    detail = describe_release_lookup(spec)
+    cause = f"last error: {last_err}" if last_err is not None else (
+        "no request failed, so the prefixes listed cleanly and simply hold no .vcf.gz"
+    )
     raise RuntimeError(
-        f"Could not list VCF objects for release {spec.name!r} under {spec.candidate_prefixes} "
-        f"in s3://{S3_BUCKET} ({last_err})."
+        f"No VCF objects for release {spec.name!r} in s3://{S3_BUCKET} ({cause}).\n"
+        f"{detail}\n"
+        "  If the release moved, pass the new prefix via --release or update "
+        "RELEASES[...].candidate_prefixes."
     )
 
 
