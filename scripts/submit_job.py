@@ -2011,11 +2011,13 @@ def run_stage2_only(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--fit-procrustes",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help=(
             "Fit Stage 1.5 Generalized Orthogonal Procrustes rotations on "
             "multi-modal subjects in the loaded Stage-2 dataset before training "
-            "and save to <out_dir>/procrustes_rotations.pt."
+            "and save to <out_dir>/procrustes_rotations.pt "
+            "(pass --no-fit-procrustes to override a config that enables it)."
         ),
     )
     parser.add_argument(
