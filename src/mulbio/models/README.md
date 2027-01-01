@@ -34,12 +34,12 @@ This directory implements MulBio's three-stage multimodal patient world model: m
 
 ## Shared JEPA Mechanics (`base.py`, `good_views.py`)
 
-All Stage-1 trunks learn without pixel/token reconstruction or negative-pair contrastive batches:
+All Stage-1 trunks follow the Joint-Embedding Predictive Architecture paradigm ([Assran et al., 2023](https://doi.org/10.48550/arXiv.2301.08243)) without pixel/token reconstruction or negative-pair contrastive batches:
 
 1. **Online Student & EMA Teacher:** Each trunk maintains a trainable `context_encoder` and a stop-gradient `target_encoder` initialized via `clone_as_ema_target()`. After every optimizer step, `step_ema(momentum)` updates the teacher via exponential moving average (cosine-annealed from `0.996` to `1.0`).
 2. **Narrow `LatentPredictor`:** A 2-layer pre-norm Transformer operating at bottleneck width `predictor_dim = embed_dim // 2`. It projects visible context tokens, concatenates learnable `mask_token` vectors tagged with target positional embeddings, and predicts the teacher's latent representations at the masked positions.
 3. **Anti-Collapse Regularization:**
-   * Masked prediction optimizes $`\mathcal{L}_{\text{SmoothL1}}(\hat{y}, y_{\text{EMA}}) + 0.05 \cdot \mathcal{L}_{\text{var}}(z_{\text{pooled}})`$, where `vicreg_variance_floor` applies a per-dimension standard-deviation hinge $`\text{mean}(\text{ReLU}(\gamma - \sigma_d))`$.
+   * Masked prediction optimizes $`\mathcal{L}_{\text{SmoothL1}}(\hat{y}, y_{\text{EMA}}) + 0.05 \cdot \mathcal{L}_{\text{var}}(z_{\text{pooled}})`$, where `vicreg_variance_floor` applies the VICReg per-dimension standard-deviation hinge $`\text{mean}(\text{ReLU}(\gamma - \sigma_d))`$ ([Bardes et al., 2022](https://doi.org/10.48550/arXiv.2105.04906)).
    * Multi-view invariance uses `GoodViewHead`, which projects two views through a 2-layer MLP in `fp32` and combines symmetric MSE invariance with a **64-entry FIFO queue-augmented VICReg variance + off-diagonal covariance penalty** (with backward gradients rescaled by `n_total / batch_size` so small mini-batches still estimate full-rank covariance accurately).
 
 ---
@@ -49,7 +49,7 @@ All Stage-1 trunks learn without pixel/token reconstruction or negative-pair con
 ### 1. Medical Imaging — `ImagingJEPA` (`imaging_jepa.py`)
 
 * **Input & Patching:** Accepts either raw 5D volumes `(B, C, D, H, W)` or pre-patched 3D tensors `(B, N, P)`. Volumes are partitioned into non-overlapping cubic patches (`patch_size=8`, `patch_dim = in_channels * 8³ = 512`), linearly projected to `embed_dim`, and summed with learned positional embeddings (`max_patches=1024`).
-* **Backbone (`_ViTPatchEncoder`):** 4-layer pre-norm Transformer encoder (`norm_first=True`, GELU, `LayerNorm` output).
+* **Backbone (`_ViTPatchEncoder`):** 4-layer pre-norm Vision Transformer encoder ([Dosovitskiy et al., 2021](https://doi.org/10.48550/arXiv.2010.11929); `norm_first=True`, GELU, `LayerNorm` output).
 * **Pretext Objectives:**
   * **Masked Patch Prediction (`forward_jepa`):** Randomly holds out `mask_ratio` (default 30%) of patches, encodes visible patches with `context_encoder`, and predicts EMA target embeddings of the masked patches via `LatentPredictor`.
   * **Dual 3D Crop Invariance:** `_trim_and_mask_patches` samples contiguous 3D sub-volumes on the patch grid (`crop_scale=(0.40, 0.90)`) with 15% patch dropout and aligns their pooled embeddings through `GoodViewHead`.
@@ -60,13 +60,13 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
 
 * **Typed Set Elements (`TypedSetTokenEmbedder`):** Embeds heterogeneous intra-window elements into `embed_dim` using five components:
   1. Discrete Variant-BPE / LD macro-haplotype token embeddings (`token_embed`)
-  2. Gated hybrid fusion between learned haplotype IDs and NTv3 / CADD functional delta vectors
+  2. Gated hybrid fusion between learned haplotype IDs and NTv3 / CADD v1.7 ([Schubach et al., 2024](https://doi.org/10.1093/nar/gkad989)) functional delta vectors
   3. An ID-free `rare_set_token` prototype combined with continuous functional deltas for rare/shattered variants
   4. A `ref_set_token` prototype representing valid wildtype (reference-only) windows
   5. Learned `set_type_embed` and `zygosity_embed` tables
 * **Physical Coordinate Encoding (`_LocusCoordEmbedder`):** Encodes genomic coordinates via multi-scale log-spaced Fourier features (spanning ~50 kb to ~250 Mb) plus chromosome embeddings.
 * **Hierarchical Trunk:**
-  1. `WindowSetPooler`: Permutation-invariant intra-window Set Attention followed by multi-query Pooling by Multihead Attention (PMA) to summarize each 50 kb window.
+  1. `WindowSetPooler`: Permutation-invariant intra-window Set Attention followed by multi-query Pooling by Multihead Attention (PMA; [Lee et al., 2019](https://doi.org/10.48550/arXiv.1810.00825)) to summarize each 50 kb window.
   2. `_GenomicSetEncoder`: Inter-window Transformer conditioned on locus coordinates, aggregating window latents into learned global set-summary register tokens.
 * **Pretext Objectives:** Combines three signals: (1) cross-locus masked 50 kb window prediction via `_GenomicSetPredictor` against the EMA teacher, (2) same-locus cross-granularity set-decomposition alignment (matching shattered/NTv3 student windows to intact Variant-BPE macro-haplotype teacher windows), and (3) chromosomal span-trimmed good-view invariance via `GoodViewHead`.
 
@@ -74,14 +74,18 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
 
 `ehr_tab` is trained as its own standalone `EHRJEPA` trunk (`vocab_size=16384`, 3-layer pre-norm `_TemporalEHREncoder`, `dropout=0.1`) over longitudinal labs, vitals, demographics, and diagnosis codes.
 
-* **Event Representation:** Every observed measurement is a triple `(code_id, value, timestamp)` embedded additively:
+![EHR Tabular Encoding](https://raw.githubusercontent.com/mleming/mulbio/main/docs/assets/ehr_tab_encoding.png)
+
+<!-- Source diagram: docs/assets/ehr_tab_encoding.mmd (auto-rendered to 3x PNG with ELK layout via .github/workflows/render-diagrams.yml) -->
+
+* **Event Representation:** Following STraTS ([Tipirneni & Reddy, 2022](https://doi.org/10.1145/3516367)), every observed measurement is a triple `(code_id, value, timestamp)` embedded additively:
 
   ```math
-  h_i = \text{Embed}(\text{code}_i) + W_{\text{val}} \cdot \text{value}_i + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))
+  h_i = \text{Embed}(\text{code}_i) + \text{FFN}_{\text{val}}(\text{value}_i) + \text{MLP}_{\text{time}}(\log(1 + \max(t_i, 0)))
   ```
 
   Token ID `0` is strictly reserved for padding (`padding_idx=0`). `_ensure_at_least_one_valid()` guards against all-padded rows producing NaNs in multi-head attention, and `encode()` computes a mask-aware mean over valid tokens so short stays are never diluted by padding.
-* **Continuous Scalar FFN (STraTS-Style, No Binning):** `value_proj` is a 2-layer `Linear(1, embed_dim) -> Tanh -> Linear(embed_dim, embed_dim)` FFN (following STraTS) on the z-scored scalar value rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
+* **Continuous Scalar FFN (STraTS-Style, No Binning):** `value_proj` is a 2-layer `Linear(1, embed_dim) -> Tanh -> Linear(embed_dim, embed_dim)` FFN ([Tipirneni & Reddy, 2022](https://doi.org/10.1145/3516367)) on the z-scored continuous value (or raw `0.0`/`1.0` binary indicator) rather than quantile/histogram bins. On reference-range benchmarks, raw scalar projection outperformed 16-bin and 64-bin quantile histograms (`0.771` vs. `0.741` and `0.693` AUROC) because fine-grained binning fragments sample counts at clinical cohort sizes.
 * **Temporal Forecasting Objective (`forward_jepa`):** Unlike spatial masking in imaging, `EHRJEPA` splits each patient's valid timeline chronologically into an earlier context prefix and a later target suffix (final 25% of events) and predicts the EMA teacher's latents for the future events from the past context.
 
 ### 4. Clinical Text (`ehr_txt`) — `EHRJEPA` + `PretrainedTextEmbedder` (`ehr_jepa.py`, `text_encoder.py`)
@@ -89,7 +93,7 @@ Genomes are represented as unordered sets of variants partitioned into 50 kb lin
 `ehr_txt` is a **separate, independently trained trunk** with its own weights, tokenizer space, and checkpoint—it shares the `EHRJEPA` temporal Transformer class with `ehr_tab`, but does **not** share parameters or vocabulary with it.
 
 * **From-Scratch Token Embedding (Default):** By default, `ehr_txt` trains `nn.Embedding(32768, embed_dim)` from scratch over Tier-3 clinical note token IDs (with patient age prepended during tensorization as `[age N y] `) and optimizes the same chronological suffix-forecasting JEPA objective over note trajectories.
-* **Opt-In Pretrained Language Backbone (`PretrainedTextEmbedder`):** Because Tier-3 note payloads record their exact Hugging Face `tokenizer` (default `emilyalsentzer/Bio_ClinicalBERT`), setting `model.text_encoder` swaps the lookup table for `PretrainedTextEmbedder`, which runs the frozen (or optionally fine-tuned) HF backbone and projects `hidden_size -> embed_dim`.
+* **Opt-In Pretrained Language Backbone (`PretrainedTextEmbedder`):** Because Tier-3 note payloads record their exact Hugging Face `tokenizer` (default `emilyalsentzer/Bio_ClinicalBERT`; [Alsentzer et al., 2019](https://doi.org/10.18653/v1/W19-1909)), setting `model.text_encoder` swaps the lookup table for `PretrainedTextEmbedder`, which runs the frozen (or optionally fine-tuned) HF backbone and projects `hidden_size -> embed_dim`.
 * **Memory & Compute Optimization:** `text_embedder` is owned by `EHRJEPA` rather than `context_encoder`, so `clone_as_ema_target()` deep-copies only the lightweight temporal stack instead of duplicating a ~110M-parameter language model. During `forward_jepa`, `_embed_text()` runs once on the full span and slices `full_embeds[:, :max_ctx]` for the context view.
 
 ---
@@ -167,7 +171,7 @@ Tier-3 `ehr_tab` files store dense binned matrices (`values [N, T, F]`, `obs_mas
 
 ## Stage 1.5: Generalized Orthogonal Procrustes Pre-Alignment (`procrustes_align.py`)
 
-Because Stage-1 JEPA trunks (`im`, `gen`, `ehr_tab`, `ehr_txt`) are trained independently without cross-modal contrastive losses, their learned representations agree up to an arbitrary per-modality orthogonal rotation $`Q_m \in O(d)`$. Stage 1.5 optionally removes this rotational gauge before Stage-2 fusion:
+Because Stage-1 JEPA trunks (`im`, `gen`, `ehr_tab`, `ehr_txt`) are trained independently without cross-modal contrastive losses, their learned representations agree up to an arbitrary per-modality orthogonal rotation $`Q_m \in O(d)`$ ([Balestriero & LeCun, 2026](https://doi.org/10.48550/arXiv.2610.39302)). Stage 1.5 optionally removes this rotational gauge via closed-form Orthogonal Procrustes ([Schönemann, 1966](https://doi.org/10.1007/BF02289451)) before Stage-2 fusion:
 
 * **Multi-Modal Subject Scan (`scan_tier3_multimodal_subjects` / `scripts/fit_procrustes_rotations.py`):** Scans Tier-3 cohorts to collect subjects sharing $\ge 2$ modalities (paired anchors) plus an unpaired pool per modality for unbiased centering ($`\mu_m`$) and RMS scaling ($`s_m`$).
 * **Generalized Orthogonal Procrustes (`fit_generalized_procrustes`):** Handles partial modality overlap across cohorts (no single cohort needs all four modalities) by fixing one anchor modality at $`I_d`$ and iteratively solving the closed-form SVD Procrustes problem against the leave-one-out consensus of the other modalities present for each paired subject.
@@ -182,7 +186,7 @@ Because Stage-1 JEPA trunks (`im`, `gen`, `ehr_tab`, `ehr_txt`) are trained inde
 * Supports arbitrary 1-to-$M$` missing-modality subsets via learned softmax `modality_gates`, provides a lightweight residual `world_dynamics` step, and stores running `manifold_mean` and `manifold_precision` buffers for Mahalanobis out-of-distribution checks (`$D_M(z) \le \tau$).
 
 ### `ModalityFusionBlock` (`fusion.py`)
-* Pools any available subset of `("im", "ehr_tab", "note", "gen")` latents into `z_fused` via **PMA-style multi-head cross-attention** with a learned query token, per-modality learned embeddings (`mod_emb`), and optional inverse-variance precision scaling from `log_vars`.
+* Pools any available subset of `("im", "ehr_tab", "note", "gen")` latents into `z_fused` via **PMA-style multi-head cross-attention** ([Lee et al., 2019](https://doi.org/10.48550/arXiv.1810.00825)) with a learned query token, per-modality learned embeddings (`mod_emb`), and optional inverse-variance precision scaling from `log_vars`.
 * **Attention-Carried Residual:** Uses `pooled + proj_out(pooled)` with `proj_out`'s final linear layer zero-initialized. Carrying the residual on the attention output `pooled` (rather than the unweighted mean of inputs) ensures attention is load-bearing from step 1 and avoids diluting a high-SNR modality with low-SNR ones. Mean pooling over available modalities is retained strictly as a NaN-repair fallback for degenerate all-masked rows.
 
 ### `FusionObjective` (`fusion_objective.py`)
@@ -193,7 +197,7 @@ Because Stage-1 JEPA trunks (`im`, `gen`, `ehr_tab`, `ehr_txt`) are trained inde
 
 ### `ContinuousTimePredictor` (`predictor.py`)
 * Integrates a learned latent velocity field $`\frac{dz}{dt} = v_\theta(z, t, \Delta t, c)`$ from `t_in` to `t_out` (in years) using multi-step **midpoint (RK2) ODE integration** (`ode_steps=8`).
-* Optional `FiLMConditioner` modulates the normalized latent using masked static covariates `(static_values, static_mask)` initialized to identity (`gamma=0, beta=0`).
+* Optional `FiLMConditioner` ([Perez et al., 2018](https://doi.org/10.1609/aaai.v32i1.11671)) modulates the normalized latent using masked static covariates `(static_values, static_mask)` initialized to identity (`gamma=0, beta=0`).
 * **Exact `age + 0` Identity:** Both the final velocity layer (zero-initialized) and an explicit `|t_out - t_in| < 1e-8` short-circuit guarantee `z_out == z_in` when $\Delta t = 0$.
 
 ---
@@ -210,13 +214,32 @@ Each decoder inherits `BaseLatentCVAE` and separates predictable patient state (
 
 ### Two-Stage High-Resolution 3D Imaging (`spatial_autoencoder.py`, `spatial_flow_decoder.py`)
 Because a vector-bottleneck CVAE compresses a $128^3$ MRI by ~7,282:1 (blurring fine anatomy as cohort size grows), sharp 3D synthesis is split into two stages:
-1. **Stage 3A — `ImagingSpatialAutoencoder`:** Unconditioned 3D/2D spatial VAE compressing $128^3$` volumes by `downsample_factor=4` into a `$4 \times 32^3$ spatial latent (16:1 compression), trained with `SpatialSharpnessLoss` (L1/MSE + 2.5D multi-scale slice perceptual loss + 3D edge gradients + frequency-band amplitude loss) and a spectral-normalized `SpatialPatchDiscriminator` (PatchGAN).
-2. **Stage 3B — `SpatialLatentRectifiedFlow`:** Freezes Stage 3A (pinned to `.eval()`) and trains a `RectifiedFlowUNet` (AdaGN FiLM blocks + spatial self-attention + cross-attention onto projected `z_jepa` tokens, with classifier-free guidance dropout) to match the straight-line velocity $`x_1 - x_0`$ transporting Gaussian noise $`x_0`$ to spatial latents $`x_1 = \text{Enc}_{\text{AE}}(V)`$.
+1. **Stage 3A — `ImagingSpatialAutoencoder`:** Unconditioned 3D/2D spatial VAE compressing $128^3$` volumes by `downsample_factor=4` into a `$4 \times 32^3$ spatial latent (16:1 compression), trained with `SpatialSharpnessLoss` (L1/MSE + 2.5D multi-scale slice perceptual loss + 3D edge gradients + frequency-band amplitude loss) and a spectral-normalized `SpatialPatchDiscriminator` (PatchGAN; [Isola et al., 2017](https://doi.org/10.1109/CVPR.2017.632)).
+2. **Stage 3B — `SpatialLatentRectifiedFlow`:** Freezes Stage 3A (pinned to `.eval()`) and trains a `RectifiedFlowUNet` (AdaGN FiLM blocks + spatial self-attention + cross-attention onto projected `z_jepa` tokens, with classifier-free guidance dropout; [Ho & Salimans, 2022](https://doi.org/10.48550/arXiv.2207.12598)) to match the straight-line Rectified Flow velocity $`x_1 - x_0`$ ([Liu et al., 2022](https://doi.org/10.48550/arXiv.2209.03003)) transporting Gaussian noise $`x_0`$ to spatial latents $`x_1 = \text{Enc}_{\text{AE}}(V)`$.
 
 ### Autoregressive Clinical Note Decoder (`text_decoder.py`)
 * **`LatentTextDecoder`:** Causal Transformer that injects `z_fused` and explicit target age features as prefix tokens (so every generated token attends directly to patient state and age without washout).
 * **`detokenize`:** Requires the explicit `tokenizer` identifier recorded in Tier-3 `ehr_txt` payloads (refusing unknown tokenizers rather than guessing), supporting dependency-free `utf8-byte-v1` round-trips as well as matching Hugging Face tokenizers.
 
 ### Outcome Heads (`heads.py`)
-* **`CensoredSurvivalHead`:** Predicts discrete-time conditional interval hazards $`h(t_k \mid z) = \sigma(f_k(z))`$ across `num_bins` follow-up intervals, computes cumulative survival $`S(t_k \mid z) = \prod_{j \le k}(1 - h_j)`$ in log-space for stability, and optimizes right-censored negative log-likelihood without proportional-hazards assumptions.
+* **`CensoredSurvivalHead`:** Predicts discrete-time conditional interval hazards $`h(t_k \mid z) = \sigma(f_k(z))`$ across `num_bins` follow-up intervals, computes cumulative survival $`S(t_k \mid z) = \prod_{j \le k}(1 - h_j)`$ in log-space for stability, and optimizes right-censored discrete-time negative log-likelihood without proportional-hazards assumptions ([Gensheimer & Narasimhan, 2019](https://doi.org/10.7717/peerj.6257)).
 * **`PhenotypeProbeHead`:** `LayerNorm` + linear projection returning unnormalized logits for binary, multi-label, or continuous clinical readouts.
+
+---
+
+## References
+
+* Alsentzer, E., Murphy, J. R., Boag, W., Weng, W.-H., Jin, D., Naumann, T., & McDermott, M. B. A. (2019). Publicly Available Clinical BERT Embeddings. *Proceedings of the 2nd Clinical Natural Language Processing Workshop*, 72–78. https://doi.org/10.18653/v1/W19-1909
+* Assran, M., Duval, Q., Misra, I., Bojanowski, P., Vincent, P., Rabbat, M., LeCun, Y., & Ballas, N. (2023). Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture. *arXiv*. https://doi.org/10.48550/arXiv.2301.08243
+* Balestriero, R., & LeCun, Y. (2026). Proving and Improving the Platonic Representation Hypothesis with JEPAs. *arXiv*. https://doi.org/10.48550/arXiv.2610.39302
+* Bardes, A., Ponce, J., & LeCun, Y. (2022). VICReg: Variance-Invariance-Covariance Regularization for Self-Supervised Learning. *arXiv*. https://doi.org/10.48550/arXiv.2105.04906
+* Dosovitskiy, A., Beyer, L., Kolesnikov, A., Weissenborn, D., Zhai, X., Unterthiner, T., Dehghani, M., Minderer, M., Heigold, G., Gelly, S., Uszkoreit, J., & Houlsby, N. (2021). An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. *arXiv*. https://doi.org/10.48550/arXiv.2010.11929
+* Gensheimer, M. F., & Narasimhan, B. (2019). A scalable discrete-time survival model for neural networks. *PeerJ*, *7*, e6257. https://doi.org/10.7717/peerj.6257
+* Ho, J., & Salimans, T. (2022). Classifier-Free Diffusion Guidance. *arXiv*. https://doi.org/10.48550/arXiv.2207.12598
+* Isola, P., Zhu, J.-Y., Zhou, T., & Efros, A. A. (2017). Image-to-Image Translation with Conditional Adversarial Networks. *2017 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)*, 5967–5976. https://doi.org/10.1109/CVPR.2017.632
+* Lee, J., Lee, Y., Kim, J., Kosiorek, A. R., Choi, S., & Teh, Y. W. (2019). Set Transformer: A Framework for Attention-based Permutation-Invariant Neural Networks. *arXiv*. https://doi.org/10.48550/arXiv.1810.00825
+* Liu, X., Gong, C., & Liu, Q. (2022). Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow. *arXiv*. https://doi.org/10.48550/arXiv.2209.03003
+* Perez, E., Strub, F., de Vries, H., Dumoulin, V., & Courville, A. (2018). FiLM: Visual Reasoning with a General Conditioning Layer. *Proceedings of the AAAI Conference on Artificial Intelligence*, *32*(1). https://doi.org/10.1609/aaai.v32i1.11671
+* Schönemann, P. H. (1966). A Generalized Solution of the Orthogonal Procrustes Problem. *Psychometrika*, *31*(1), 1–10. https://doi.org/10.1007/BF02289451
+* Schubach, M., Maass, T., Nazaretyan, L., Röner, S., & Kircher, M. (2024). CADD v1.7: using protein language models, regulatory CNNs and other nucleotide-level scores to improve genome-wide variant predictions. *Nucleic Acids Research*, *52*(D1), D1143–D1154. https://doi.org/10.1093/nar/gkad989
+* Tipirneni, S., & Reddy, C. K. (2022). Self-Supervised Transformer for Sparse and Irregularly Sampled Multivariate Clinical Time-Series. *ACM Transactions on Knowledge Discovery from Data*, *16*, 1–17. https://doi.org/10.1145/3516367

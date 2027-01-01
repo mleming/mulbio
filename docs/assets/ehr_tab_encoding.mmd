@@ -1,0 +1,47 @@
+flowchart LR
+    subgraph T2 ["Tier-2 / Tier-3 Standardization (tensorize.py)"]
+        direction TB
+        CONT["<b>Continuous Columns [:n_cont]</b><br/>e.g. lab_glucose, vital_heartrate<br/>z = clip((x - μ) / σ, -z_clip, +z_clip)"]:::cont
+        BIN["<b>Binary / Indicator Columns [n_cont:]</b><br/>e.g. sex_female, dx_cardiovascular<br/>Raw 0.0 / 1.0 (unscaled)"]:::bin
+        MASK["<b>obs_mask Filter</b><br/>Emit only observed (t, f) cells;<br/>drop missing values (no zero-fill)<br/>Uniform linspace subsample if &gt; max_events"]:::filter
+
+        CONT --> MASK
+        BIN --> MASK
+    end
+
+    subgraph EMB ["Per-Event Additive Embedding (_TemporalEHREncoder)"]
+        direction TB
+        CID["<b>code_id ∈ [1..16383]</b><br/>1..511: Canonical concepts<br/>512..16383: Cohort hashes<br/>(0 = padding)"]:::tok --> CEMB["<b>code_embed</b><br/>nn.Embedding(16384, D)"]:::layer
+        VAL["<b>scalar value v</b><br/>Clipped z-score OR 0.0 / 1.0"]:::tok --> VPROJ["<b>value_proj (STraTS FFN)</b><br/>Linear(1,D) → Tanh → Linear(D,D)"]:::layer
+        TS["<b>timestamp t (hours)</b><br/>log1p(clamp(t, min=0))"]:::tok --> TMLP["<b>time_mlp</b><br/>Linear(1,D) → SiLU → Linear(D,D)"]:::layer
+
+        ADD(("+")):::op
+        CEMB --> ADD
+        VPROJ --> ADD
+        TMLP --> ADD
+    end
+
+    subgraph TRUNK ["Temporal Backbone (EHRJEPA)"]
+        direction TB
+        TX["<b>Pre-Norm TransformerEncoder</b><br/>src_key_padding_mask = (code_id == 0)<br/>+ LayerNorm"]:::enc
+        POOL["<b>Mask-Aware Pooling</b><br/>→ Patient Latent z_ehr_tab ∈ R^D"]:::out
+        TX --> POOL
+    end
+
+    MASK --> CID
+    MASK --> VAL
+    MASK --> TS
+    ADD --> TX
+
+    classDef cont fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a,rx:8,ry:8;
+    classDef bin fill:#fef3c7,stroke:#d97706,stroke-width:1.5px,color:#78350f,rx:8,ry:8;
+    classDef filter fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a,rx:8,ry:8;
+    classDef tok fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,color:#0f172a,rx:8,ry:8;
+    classDef layer fill:#eef2ff,stroke:#6366f1,stroke-width:1.5px,color:#312e81,rx:8,ry:8;
+    classDef op fill:#e0e7ff,stroke:#4f46e5,stroke-width:2px,color:#1e1b4b;
+    classDef enc fill:#ecfdf5,stroke:#10b981,stroke-width:1.5px,color:#064e3b,rx:8,ry:8;
+    classDef out fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#14532d,rx:8,ry:8;
+
+    style T2 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#334155
+    style EMB fill:#f5f3ff,stroke:#c4b5fd,stroke-width:1.5px,color:#312e81
+    style TRUNK fill:#f0fdf4,stroke:#bbf7d0,stroke-width:1.5px,color:#065f46
