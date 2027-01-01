@@ -174,6 +174,25 @@ _ST_TO_TORCH_DTYPE: dict[str, torch.dtype] = {
 # ---------------------------------------------------------------------------
 # Safetensors I/O (native `safetensors` wheel with spec-compliant pure fallback)
 # ---------------------------------------------------------------------------
+def _format_hf_error(exc: BaseException) -> str:
+    """Format a Hugging Face Hub exception into a single informative line,
+    prioritizing the HTTP status and server message over the leading Request ID."""
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    raw = str(exc) or exc.__class__.__name__
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    useful = [
+        ln
+        for ln in lines
+        if not ln.startswith(("(Request ID:", "For more information check:", "Cannot access content at:"))
+    ]
+    msg = " — ".join(useful[:2]) if useful else " ".join(lines)
+    if status is not None and str(status) not in msg:
+        msg = f"HTTP {status}: {msg}"
+    return msg
+
+
 def save_safetensors_file(
     tensors: dict[str, torch.Tensor],
     out_path: Path,
@@ -2369,7 +2388,7 @@ def run_uploader_tui(state: UploaderTUIState) -> int:
 
                 if err_msg:
                     state.status_line = (
-                        f"Uploaded {pushed}/{len(targets)} | Error: {err_msg}"
+                        f"Uploaded {pushed}/{len(targets)} | Error: {_format_hf_error(err_msg)}"
                     )
                 else:
                     state.status_line = f"Uploaded {pushed}/{len(targets)} model(s) to {state.namespace}/* (logged to logs/hf_uploads.jsonl)."
