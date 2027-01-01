@@ -15,6 +15,7 @@ import gc
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -24,7 +25,7 @@ import tarfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -370,6 +371,150 @@ def _parse_gt_alt_dosages(gt_str: str, n_alts: int) -> list[tuple[int, int]]:
     return list(counts.items())
 
 
+_BGZF_MAGIC = b"\x1f\x8b\x08\x04"
+
+
+def _first_corrupt_gzip_offset(path: Path) -> int | None:
+    """Whole-stream check for a plain (non-BGZF) gzip file.
+
+    Returns 0 on failure rather than a true offset: a single deflate stream has
+    no block boundaries to report, and the remedy -- re-download -- is the same.
+    """
+    import gzip
+
+    try:
+        with gzip.open(path, "rb") as fh:
+            while fh.read(8 * 1024 * 1024):
+                pass
+    except (OSError, EOFError):
+        return 0
+    return None
+
+
+def first_corrupt_bgzf_offset(path: Path) -> int | None:
+    """Byte offset of the first BGZF block that will not inflate, or None if clean.
+
+    The download checks size and the trailing EOF marker. Neither sees an
+    interior block going bad, so a file can verify on arrival and then fail
+    hours into a streaming pass -- which is what a 24-chromosome 1000 Genomes
+    run did at chr13, five hours in.
+
+    Walks the block chain and inflates each payload, which is the only way to
+    catch a damaged deflate stream. Runs at roughly disk speed.
+
+    Args:
+        path: The `.vcf.gz` (or any BGZF file) to check.
+
+    Returns:
+        The offset of the first bad block, or None when every block inflates.
+    """
+    import zlib
+
+    offset = 0
+    with path.open("rb") as fh:
+        while True:
+            header = fh.read(18)
+            if not header:
+                return None  # clean EOF
+            if len(header) < 18 or not header.startswith(_BGZF_MAGIC):
+                if offset == 0:
+                    # Not BGZF at all -- a plain gzip VCF, which is legitimate.
+                    # Fall back to a whole-stream decompress rather than calling
+                    # a perfectly good file corrupt.
+                    return _first_corrupt_gzip_offset(path)
+                return offset
+            # BSIZE lives in the BC extra subfield: total block length - 1.
+            bsize = int.from_bytes(header[16:18], "little") + 1
+            if bsize <= 18:
+                return offset
+            body = fh.read(bsize - 18)
+            if len(body) != bsize - 18:
+                return offset  # truncated mid-block
+            try:
+                zlib.decompress(body[:-8], -zlib.MAX_WBITS)
+            except zlib.error:
+                return offset
+            offset += bsize
+
+
+def verify_bgzf_sources(
+    paths: Sequence[Path], *, use_cache: bool = True
+) -> list[tuple[Path, int]]:
+    """Check every file, returning `(path, bad_offset)` for each corrupt one.
+
+    Results are cached in a sibling `.bgzf_ok` marker keyed on size and mtime, so
+    a re-run after re-downloading one chromosome re-checks only that file.
+
+    Args:
+        paths: Files to verify.
+        use_cache: Honour and write the `.bgzf_ok` markers. Pass False to force
+            a full re-check.
+
+    Returns:
+        One entry per corrupt file; empty when all are readable.
+    """
+    bad: list[tuple[Path, int]] = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamp = f"{stat.st_size}:{int(stat.st_mtime)}"
+        marker = path.with_suffix(path.suffix + ".bgzf_ok")
+        if use_cache and marker.is_file():
+            try:
+                if marker.read_text(encoding="utf-8").strip() == stamp:
+                    continue
+            except OSError:
+                pass
+        offset = first_corrupt_bgzf_offset(path)
+        if offset is None:
+            if use_cache:
+                try:
+                    marker.write_text(stamp, encoding="utf-8")
+                except OSError:
+                    pass
+        else:
+            bad.append((path, offset))
+    return bad
+
+
+def _iter_vcf_records(vcf: Any, src: Any) -> Iterator[Any]:
+    """Yield VCF records, turning an htslib decode failure into a usable error.
+
+    cyvcf2 surfaces a corrupt BGZF block as `error parsing variant with
+    bcf_read error-code: 0 and ret: -2`, which names neither the file nor the
+    remedy. Such a file passes download verification: its byte count is right
+    and its trailing BGZF EOF marker is intact, because only an interior block
+    is damaged.
+    """
+    iterator = iter(vcf)
+    n_read = 0
+    while True:
+        try:
+            record = next(iterator)
+        except StopIteration:
+            return
+        except Exception as exc:  # noqa: BLE001 -- htslib raises bare Exception
+            try:
+                size = src.outer_path.stat().st_size
+            except OSError:
+                size = -1
+            raise RuntimeError(
+                f"{src.display_name}: htslib failed to decode a record after "
+                f"{n_read:,} sites ({size:,} bytes on disk). Underlying error: "
+                f"{exc}. This is a corrupt BGZF block, not a malformed VCF -- the "
+                "file's size and its trailing EOF marker are both intact, which "
+                "is why it passed download verification. Delete "
+                f"{src.outer_path} and re-download that chromosome, then re-run; "
+                "chromosomes already completed are kept and will be skipped."
+            ) from exc
+        n_read += 1
+        yield record
+
+
 def stream_vcf_nonref_calls(
     src: VcfStreamSource,
     raw_sample_to_sid_idx: dict[str, int],
@@ -403,7 +548,7 @@ def stream_vcf_nonref_calls(
             if not sample_idx_list:
                 return
 
-            for var in vcf:
+            for var in _iter_vcf_records(vcf, src):
                 scanned += 1
                 if log_every_rows > 0 and scanned % log_every_rows == 0:
                     dt_s = max(1e-3, time.monotonic() - t_start)
@@ -907,6 +1052,41 @@ def run_genomics_preprocess(
     spiller = HashBinaryCallSpiller(
         tier2_root / ".tmp_gen_spill", num_buckets=num_buckets
     )
+    # Check every archive before the streaming pass rather than discovering a bad
+    # block part-way through it. A 1000 Genomes run reached chr13 after five
+    # hours and died there; this reports the same fault in minutes, and names
+    # every bad file at once so one re-download round fixes all of them.
+    if os.environ.get("MULBIO_SKIP_BGZF_VERIFY", "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        to_check = [
+            src.outer_path
+            for src in runnable_sources
+            if src.container_kind == "file" and src.outer_path.suffix == ".gz"
+        ]
+        if to_check:
+            print(
+                f"[GEN-VERIFY] Checking {len(to_check)} archive(s) for corrupt BGZF "
+                "blocks before streaming..."
+            )
+            corrupt = verify_bgzf_sources(to_check)
+            if corrupt:
+                listing = "\n".join(
+                    f"    {p}  (first bad block at byte {off:,})" for p, off in corrupt
+                )
+                raise RuntimeError(
+                    f"{len(corrupt)} of {len(to_check)} archive(s) hold a corrupt "
+                    f"BGZF block and cannot be streamed:\n{listing}\n"
+                    "Each downloaded with the right byte count and an intact "
+                    "trailing EOF marker, so this was invisible to download "
+                    "verification. Delete the files listed above and re-download "
+                    "them, then re-run. Set MULBIO_SKIP_BGZF_VERIFY=1 to skip this "
+                    "check."
+                )
+            print(f"[GEN-VERIFY] All {len(to_check)} archive(s) readable.")
+
     shard_dir = tier2_root / ".tmp_cat_shards"
     if shard_dir.exists():
         shutil.rmtree(shard_dir)
