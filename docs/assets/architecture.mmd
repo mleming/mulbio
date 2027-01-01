@@ -1,17 +1,17 @@
 flowchart LR
     subgraph S1 ["Stage 1: Modality-Specific Self-Supervised JEPAs (EMA + VICReg)"]
         direction TB
-        G_IN["Genomics (gen)<br/>Set-BPE + Rare Variants / CADD"] --> G_ENC["GenomicJEPA<br/>(Hierarchical Set Trunk)"]
-        I_IN["Medical Imaging (im)<br/>3D Brain MRI / 2D Radiology"] --> I_ENC["ImagingJEPA<br/>(3D/2D-ViT Trunk)"]
-        T_IN["EHR Clinical Text (ehr_txt)<br/>Notes + Age Prefix"] --> T_ENC["EHRJEPA (Text)<br/>(Transformer / ClinicalBERT)"]
-        E_IN["EHR Tabular (ehr_tab)<br/>Raw Scalar Labs & Vitals"] --> E_ENC["EHRJEPA (Tabular)<br/>(Temporal Event Trunk)"]
+        G_IN["<b>Genomics (gen)</b><br/>Set-BPE + Rare Variants / CADD"]:::input --> G_ENC["<b>GenomicJEPA</b><br/>Hierarchical Set Trunk"]:::encoder
+        I_IN["<b>Medical Imaging (im)</b><br/>3D Brain MRI / 2D Radiology"]:::input --> I_ENC["<b>ImagingJEPA</b><br/>3D/2D-ViT Trunk"]:::encoder
+        T_IN["<b>EHR Clinical Text (ehr_txt)</b><br/>Notes + Age Prefix"]:::input --> T_ENC["<b>EHRJEPA (Text)</b><br/>Transformer / ClinicalBERT"]:::encoder
+        E_IN["<b>EHR Tabular (ehr_tab)</b><br/>Raw Scalar Labs &amp; Vitals"]:::input --> E_ENC["<b>EHRJEPA (Tabular)</b><br/>Temporal Event Trunk"]:::encoder
     end
 
     subgraph S2 ["Stage 2: Shared Latent Space, Fusion & Dynamics"]
         direction TB
-        PROJ["SharedLatentSpace<br/>(Modality Projection Adapters<br/>for Any 1-4 Modalities)"]
-        FUSE["ModalityFusionBlock<br/>(Cross-Modal Fusion -> z_fused)"]
-        PRED["Temporal Rollout Predictor<br/>f(z_t, Δt, a_t)<br/>(FusionObjective: Recon + VICReg)"]
+        PROJ["<b>SharedLatentSpace</b><br/>Modality Projection Adapters<br/>(Any 1–4 Modalities)"]:::stage2
+        FUSE["<b>ModalityFusionBlock</b><br/>Cross-Modal Fusion → z_fused"]:::fusion
+        PRED["<b>Temporal Rollout Predictor</b><br/>f(z_t, Δt, a_t)<br/>FusionObjective: Recon + VICReg"]:::stage2
 
         G_ENC --> PROJ
         I_ENC --> PROJ
@@ -23,12 +23,23 @@ flowchart LR
 
     subgraph S3 ["Stage 3: Frozen-Latent Decoders & Clinical Heads"]
         direction TB
-        DEC_IM["3D Imaging Decoders<br/>(ImagingLatentCVAE / Spatial Flow)"]
-        DEC_EHR["EHR & Text Decoders<br/>(Tabular CVAE / Text Decoder)"]
-        HEADS["Longitudinal & Survival Heads<br/>(Discrete-Time Survival +<br/>Mahalanobis Drift Check)"]
+        DEC_IM["<b>3D Imaging Decoders</b><br/>ImagingLatentCVAE / Spatial Flow"]:::decoder
+        DEC_EHR["<b>EHR &amp; Text Decoders</b><br/>Tabular CVAE / Text Decoder"]:::decoder
+        HEADS["<b>Longitudinal &amp; Survival Heads</b><br/>Discrete-Time Survival +<br/>Mahalanobis Drift Check"]:::head
 
         FUSE --> DEC_IM
         FUSE --> DEC_EHR
         PRED --> DEC_IM
         PRED --> HEADS
     end
+
+    classDef input fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,color:#0f172a,rx:8,ry:8;
+    classDef encoder fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a,rx:8,ry:8;
+    classDef stage2 fill:#eef2ff,stroke:#6366f1,stroke-width:1.5px,color:#312e81,rx:8,ry:8;
+    classDef fusion fill:#e0e7ff,stroke:#4f46e5,stroke-width:2px,color:#1e1b4b,rx:8,ry:8;
+    classDef decoder fill:#ecfdf5,stroke:#10b981,stroke-width:1.5px,color:#064e3b,rx:8,ry:8;
+    classDef head fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#14532d,rx:8,ry:8;
+
+    style S1 fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px,color:#334155
+    style S2 fill:#f5f3ff,stroke:#c4b5fd,stroke-width:1.5px,color:#312e81
+    style S3 fill:#f0fdf4,stroke:#bbf7d0,stroke-width:1.5px,color:#065f46

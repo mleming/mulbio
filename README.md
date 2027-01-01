@@ -110,9 +110,9 @@ survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")
 
 ## Architecture overview
 
-![MulBio Architecture Overview](https://raw.githubusercontent.com/mleming/mulbio/main/docs/assets/architecture.svg)
+![MulBio Architecture Overview](https://raw.githubusercontent.com/mleming/mulbio/main/docs/assets/architecture.png)
 
-<!-- Source diagram: docs/assets/architecture.mmd (auto-rendered to SVG on push via .github/workflows/render-diagrams.yml) -->
+<!-- Source diagram: docs/assets/architecture.mmd (auto-rendered to 3x PNG on push via .github/workflows/render-diagrams.yml) -->
 
 ### Core design choices
 

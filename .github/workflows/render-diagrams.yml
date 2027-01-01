@@ -30,13 +30,30 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Render Mermaid .mmd files to SVG
+      - name: Render Mermaid .mmd files to 3x PNG
         run: |
           cat << 'EOF' > /tmp/mermaid-config.json
           {
-            "theme": "default",
+            "theme": "base",
             "flowchart": {
-              "htmlLabels": false
+              "htmlLabels": true,
+              "curve": "basis",
+              "nodeSpacing": 36,
+              "rankSpacing": 52,
+              "padding": 14
+            },
+            "themeVariables": {
+              "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+              "fontSize": "14px",
+              "primaryColor": "#eff6ff",
+              "primaryTextColor": "#0f172a",
+              "primaryBorderColor": "#3b82f6",
+              "lineColor": "#64748b",
+              "secondaryColor": "#f8fafc",
+              "tertiaryColor": "#f1f5f9",
+              "clusterBkg": "#f8fafc",
+              "clusterBorder": "#cbd5e1",
+              "edgeLabelBackground": "#ffffff"
             }
           }
           EOF
@@ -47,19 +64,19 @@ jobs:
           EOF
           for src in docs/assets/*.mmd; do
             [ -f "$src" ] || continue
-            out="${src%.mmd}.svg"
-            echo "Rendering $src -> $out"
-            npx -y @mermaid-js/mermaid-cli               -i "$src"               -o "$out"               -b transparent               -c /tmp/mermaid-config.json               -p /tmp/puppeteer-config.json
+            out="${src%.mmd}.png"
+            echo "Rendering $src -> $out (3x retina PNG)"
+            npx -y @mermaid-js/mermaid-cli               -i "$src"               -o "$out"               -s 3               -b white               -c /tmp/mermaid-config.json               -p /tmp/puppeteer-config.json
           done
 
-      - name: Commit updated SVGs
+      - name: Commit updated PNGs
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/assets/*.svg
+          git add docs/assets/*.png
           if git diff --cached --quiet; then
-            echo "No SVG changes to commit."
+            echo "No PNG changes to commit."
             exit 0
           fi
-          git commit -m "docs: auto-render Mermaid diagrams to SVG"
+          git commit -m "docs: auto-render Mermaid diagrams to 3x PNG"
           git push
