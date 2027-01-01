@@ -263,10 +263,10 @@ def _resolve_rare_cadd_vectors(
 
                     with pysam.TabixFile(str(tsv_p), index=str(tbi_p)) as tbx:
                         contigs = set(tbx.contigs)
-                        for (c_norm, p_val), wanted_vhs in missing_by_chrom_pos.items():
+                        for (tbx_c, p_val), wanted_vhs in missing_by_chrom_pos.items():
                             if wanted_vhs.issubset(cadd_matched.keys()):
                                 continue
-                            c_str = "X" if c_norm == 23 else ("Y" if c_norm == 24 else str(c_norm))
+                            c_str = "X" if tbx_c == 23 else ("Y" if tbx_c == 24 else str(tbx_c))
                             contig = (
                                 c_str
                                 if c_str in contigs
@@ -280,7 +280,7 @@ def _resolve_rare_cadd_vectors(
                                     if len(cols) < 6:
                                         continue
                                     ref_u, alt_u = cols[2].strip().upper(), cols[3].strip().upper()
-                                    vh_cand = hash_variant_id(c_norm, p_val, ref_u, alt_u)
+                                    vh_cand = hash_variant_id(tbx_c, p_val, ref_u, alt_u)
                                     if vh_cand in wanted_vhs:
                                         try:
                                             raw_f = float(cols[4])
