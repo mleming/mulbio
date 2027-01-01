@@ -2339,12 +2339,12 @@ def build_tensorize_parser(
     p.add_argument(
         "--annotate-cadd",
         type=str,
-        default=None,
+        default="hf",
         help=(
-            "Path to CADD whole_genome_SNVs.tsv.gz, 'auto' (download & cache CADD v1.7), "
-            "or 'auto:subset' (fetch & cache only catalog SNVs). Builds ntv3_deltas.pt before "
-            "tensorizing `gen`, so rare variants carry a functional vector rather "
-            "than sharing one constant embedding."
+            "CADD source: 'hf' (default; mulbio/cadd-grch38-v1.7 on Hugging Face), "
+            "a local whole_genome_SNVs.tsv.gz path, 'auto', 'auto:subset', or 'none' to disable. "
+            "Builds ntv3_deltas.pt before tensorizing `gen`, so rare variants carry a functional "
+            "vector rather than sharing one constant embedding."
         ),
     )
     p.add_argument(
@@ -2356,8 +2356,8 @@ def build_tensorize_parser(
     p.add_argument(
         "--genome-build",
         type=str,
-        default=None,
-        help="Genome build the cohort was called against; required with --annotate-*.",
+        default="GRCh38",
+        help="Genome build the cohort was called against (default: GRCh38).",
     )
     p.add_argument("--grammar-from", type=str, default=None)
     p.add_argument("--rebuild-grammar", action="store_true")
@@ -2405,6 +2405,14 @@ def run_tensorize_cli(
             ntv3_dim=args.ntv3_dim,
             genomic_window_size=args.genomic_window_size,
             log_every_subjects=args.log_every_subjects,
+            annotate_cadd=(
+                None
+                if args.annotate_cadd is None
+                or str(args.annotate_cadd).strip().lower() in {"", "none", "off", "false"}
+                else args.annotate_cadd
+            ),
+            annotate_spec=args.annotate_spec,
+            genome_build=args.genome_build,
             grammar_from=args.grammar_from,
             rebuild_grammar=args.rebuild_grammar,
             min_free_gb=args.min_free_gb,
