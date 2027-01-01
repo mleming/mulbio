@@ -224,7 +224,7 @@ ARGS_GAP_BASELINE = {
     "data/ehr_tab_utils": 2,
     "data/ehr_tab_vocab": 4,
     "data/genomic_views": 3,
-    "data/genomics_utils": 13,
+    "data/genomics_utils": 12,
     "data/image_augment": 13,
     "data/official_splits": 5,
     "data/splits": 8,

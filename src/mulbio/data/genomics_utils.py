@@ -126,10 +126,24 @@ def hash_variant_id(chrom_id: int, pos: int, ref: str, alt: str) -> int:
 
 
 class HashBinaryCallSpiller:
-    def __init__(self, spill_dir: Path, num_buckets: int = 128) -> None:
+    def __init__(
+        self, spill_dir: Path, num_buckets: int = 128, *, resume: bool = False
+    ) -> None:
+        """Open the spill buckets.
+
+        Args:
+            spill_dir: Directory holding one append-only `.bin` per bucket.
+            num_buckets: Bucket count. A resumed run must use the same value, or
+                `sid_idx % num_buckets` sends a subject's calls to a different
+                file than the one already holding them.
+            resume: Keep whatever is already in `spill_dir` instead of wiping it.
+                Only meaningful alongside a checkpoint recording each bucket's
+                length, since a run that died mid-source left a partial tail that
+                `truncate_to` has to remove first.
+        """
         self.spill_dir = spill_dir
         self.num_buckets = num_buckets
-        if self.spill_dir.exists():
+        if self.spill_dir.exists() and not resume:
             shutil.rmtree(self.spill_dir)
         self.spill_dir.mkdir(parents=True, exist_ok=True)
         self._handles: dict[int, IO[bytes]] = {}
@@ -155,6 +169,47 @@ class HashBinaryCallSpiller:
             except OSError:
                 pass
         self._handles.clear()
+
+    def bucket_sizes(self) -> dict[int, int]:
+        """Byte length of every bucket, after flushing.
+
+        Taken as a checkpoint once a source VCF has been fully consumed: the
+        records are fixed width and appended in order, so these lengths are
+        exactly the point to roll back to if the next source dies part-way.
+        """
+        self.close_all()
+        sizes: dict[int, int] = {}
+        for b_idx in range(self.num_buckets):
+            path = self.bucket_path(b_idx)
+            sizes[b_idx] = path.stat().st_size if path.is_file() else 0
+        return sizes
+
+    def truncate_to(self, sizes: Mapping[int, int]) -> int:
+        """Roll every bucket back to a recorded length, discarding partial writes.
+
+        A run interrupted part-way through a VCF leaves that VCF's calls spread
+        across the buckets. Replaying the VCF would duplicate them, so the tail
+        written since the last checkpoint is dropped first.
+
+        Args:
+            sizes: Bucket index to byte length, as returned by `bucket_sizes`.
+
+        Returns:
+            Bytes discarded.
+        """
+        self.close_all()
+        dropped = 0
+        for b_idx in range(self.num_buckets):
+            path = self.bucket_path(b_idx)
+            want = int(sizes.get(b_idx, 0))
+            if not path.is_file():
+                continue
+            have = path.stat().st_size
+            if have > want:
+                with open(path, "r+b") as fh:
+                    fh.truncate(want)
+                dropped += have - want
+        return dropped
 
     def cleanup_dir(self) -> None:
         self.close_all()
@@ -894,6 +949,96 @@ def _commit_binary_buckets_to_tier2(
     return written_subjects, total_calls
 
 
+_CHECKPOINT_NAME = ".gen_resume.json"
+_CHECKPOINT_VERSION = 1
+
+
+def _resume_fingerprint(
+    sources: Sequence[Any], idx_to_sid: Sequence[str], num_buckets: int
+) -> str:
+    """Identify the run a checkpoint belongs to.
+
+    A bucket holds calls keyed by `sid_idx % num_buckets`, and `sid_idx` comes
+    from position in the subject list. Resuming against a different subject set,
+    a different bucket count or a different source list would append new calls
+    under indices that mean something else, silently mixing two runs. Any change
+    to those three invalidates the checkpoint.
+    """
+    payload = json.dumps(
+        {
+            "v": _CHECKPOINT_VERSION,
+            "buckets": int(num_buckets),
+            "sources": [str(getattr(src, "display_name", src)) for src in sources],
+            "subjects": list(idx_to_sid),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_resume_state(
+    tier2_root: Path, fingerprint: str
+) -> tuple[int, dict[int, int]] | None:
+    """The `(next source index, bucket sizes)` to resume from, or None.
+
+    Returns None whenever the checkpoint is absent, unreadable, from another
+    version, or written for a different run -- in every case the safe answer is
+    to start over rather than append to state that means something else.
+    """
+    path = tier2_root / _CHECKPOINT_NAME
+    if not path.is_file():
+        return None
+    try:
+        blob = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(blob, dict):
+        return None
+    if blob.get("version") != _CHECKPOINT_VERSION:
+        return None
+    if blob.get("fingerprint") != fingerprint:
+        return None
+    raw_sizes = blob.get("bucket_sizes")
+    if not isinstance(raw_sizes, dict):
+        return None
+    try:
+        sizes = {int(k): int(v) for k, v in raw_sizes.items()}
+        next_index = int(blob["next_source_index"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return next_index, sizes
+
+
+def _write_resume_state(
+    tier2_root: Path,
+    fingerprint: str,
+    next_index: int,
+    sizes: Mapping[int, int],
+    shards: Sequence[Path],
+) -> None:
+    """Record progress after a source VCF has been fully consumed.
+
+    Written via a temporary file and replaced, so a crash during the write
+    leaves the previous checkpoint intact rather than a truncated one.
+    """
+    path = tier2_root / _CHECKPOINT_NAME
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "version": _CHECKPOINT_VERSION,
+                "fingerprint": fingerprint,
+                "next_source_index": int(next_index),
+                "bucket_sizes": {str(k): int(v) for k, v in sizes.items()},
+                "catalog_shards": [p.name for p in shards],
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+
+
 def run_genomics_preprocess(
     *,
     dataset: str,
@@ -1049,9 +1194,26 @@ def run_genomics_preprocess(
 
     tier2_root.mkdir(parents=True, exist_ok=True)
     ensure_free_space(tier2_root, extra_bytes=512 * (1024**2), min_free_gb=min_free_gb)
+    # A full pass over 1000 Genomes is days of streaming, so an interruption --
+    # a corrupt archive, an OOM, a reboot -- must not cost all of it. The spill
+    # buckets are append-only and already durable on disk; what was missing was a
+    # record of where each one stood when the last VCF finished.
+    resume_fp = _resume_fingerprint(runnable_sources, idx_to_sid, num_buckets)
+    resume_state = None if overwrite else _load_resume_state(tier2_root, resume_fp)
+    first_source_index = 0
     spiller = HashBinaryCallSpiller(
-        tier2_root / ".tmp_gen_spill", num_buckets=num_buckets
+        tier2_root / ".tmp_gen_spill",
+        num_buckets=num_buckets,
+        resume=resume_state is not None,
     )
+    if resume_state is not None:
+        first_source_index, recorded_sizes = resume_state
+        dropped = spiller.truncate_to(recorded_sizes)
+        print(
+            f"[GEN-RESUME] Continuing from VCF {first_source_index + 1}/"
+            f"{len(runnable_sources)}; discarded {dropped:,} byte(s) of calls from "
+            "the VCF that was interrupted."
+        )
     # Check every archive before the streaming pass rather than discovering a bad
     # block part-way through it. A 1000 Genomes run reached chr13 after five
     # hours and died there; this reports the same fault in minutes, and names
@@ -1088,13 +1250,19 @@ def run_genomics_preprocess(
             print(f"[GEN-VERIFY] All {len(to_check)} archive(s) readable.")
 
     shard_dir = tier2_root / ".tmp_cat_shards"
-    if shard_dir.exists():
+    if shard_dir.exists() and resume_state is None:
         shutil.rmtree(shard_dir)
     shard_dir.mkdir(parents=True, exist_ok=True)
-    catalog_shards: list[Path] = []
+    # Shards from completed VCFs are reused; they are named by source index and
+    # only written once their VCF finished.
+    catalog_shards: list[Path] = (
+        sorted(shard_dir.glob("cat_*.tsv.gz")) if resume_state is not None else []
+    )
 
     try:
         for src_i, src in enumerate(runnable_sources):
+            if src_i < first_source_index:
+                continue
             file_map = source_raw_to_norm.get(src, {})
             raw_to_idx = {
                 raw_s: sid_to_idx[norm_sid]
@@ -1137,6 +1305,12 @@ def run_genomics_preprocess(
             else:
                 shard_path.unlink(missing_ok=True)
 
+            # This VCF is done: record where every bucket now stands, so an
+            # interruption during the next one rolls back to exactly here.
+            _write_resume_state(
+                tier2_root, resume_fp, src_i + 1, spiller.bucket_sizes(), catalog_shards
+            )
+
         written_subjects, total_calls = _commit_binary_buckets_to_tier2(
             dataset=dataset,
             idx_to_sid=idx_to_sid,
@@ -1160,6 +1334,7 @@ def run_genomics_preprocess(
     finally:
         spiller.cleanup_dir()
         shutil.rmtree(shard_dir, ignore_errors=True)
+        (tier2_root / _CHECKPOINT_NAME).unlink(missing_ok=True)
 
     print(
         f"[GEN-SUMMARY] Preprocessed {written_subjects:,} {dataset} subject(s) "
