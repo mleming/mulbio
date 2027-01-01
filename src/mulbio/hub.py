@@ -355,7 +355,22 @@ def download_cadd_chrom_from_hf(
     token: str | None = None,
     local_files_only: bool = False,
 ) -> tuple[Path, Path | None]:
-    """Download and cache a single chromosome CADD shard (`bgzip/chr<C>.tsv.gz` + optional `.tbi`)."""
+    """Download and cache a single chromosome CADD shard (`bgzip/chr<C>.tsv.gz` + optional `.tbi`).
+
+ Args:
+     chrom: Chromosome identifier (`1`–`22`, `23`/`X`, `24`/`Y`, with or without `chr` prefix).
+     spec: An `hf` specification as accepted by `parse_cadd_hf_spec`.
+     revision: Git revision in the repository (branch, tag, or commit).
+     cache_dir: Optional local cache directory; defaults to the Hub cache.
+     token: Optional Hub access token for a private repository.
+     local_files_only: When True, resolve only from the local cache without network access.
+
+ Returns:
+     A `(tsv_gz_path, tbi_path)` pair on local disk (`tbi_path` is `None` if no index exists).
+
+ Raises:
+     RuntimeError: If the chromosome shard cannot be fetched from either a dataset or model repo.
+ """
     repo_id, _ = parse_cadd_hf_spec(spec)
     c = _norm_cadd_chrom(chrom)
     gz_rel = f"bgzip/chr{c}.tsv.gz"
