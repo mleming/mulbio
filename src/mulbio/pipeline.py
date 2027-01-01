@@ -524,7 +524,13 @@ def roll_to_age(
 def check_mahalanobis(
     models: LoadedModels, z: torch.Tensor, threshold: float = 18.0
 ) -> dict[str, Any] | None:
-    """Evaluate Mahalanobis OOD distance on the shared manifold, if loaded."""
+    """Evaluate Mahalanobis OOD distance on the shared manifold, if loaded.
+
+    Args:
+        models: Loaded model bundle containing the shared latent space.
+        z: Shared-space latent tensor of shape `(B, D)`.
+        threshold: Maximum in-distribution Mahalanobis distance before flagging OOD.
+    """
     if models.shared is None:
         return None
     res = models.shared.mahalanobis_check(z, threshold=float(threshold))

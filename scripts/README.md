@@ -301,3 +301,7 @@ export PATH="${SCRIPTS_PATH}:$PATH"
 ```
 
 - `publish_cadd_to_hf.py` — Download CADD v1.7 GRCh38 whole-genome SNVs, shard by chromosome (`bgzip/chr<C>.tsv.gz` + `.tbi`), and upload to a Hugging Face Dataset repo.
+
+### `fit_procrustes_rotations.py`
+
+Stage 1.5 helper that scans Tier-3 cohort directories for multi-modal subjects, encodes them with frozen Stage-1 JEPA trunks, and fits Generalized Orthogonal Procrustes rotations (`procrustes_rotations.pt`) before Stage-2 fusion.
