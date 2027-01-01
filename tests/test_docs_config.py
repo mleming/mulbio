@@ -246,7 +246,7 @@ ARGS_GAP_BASELINE = {
     "eval/simulated_cohort": 2,
     "inputs": 4,
     "models/base": 3,
-    "models/cvae_decoders": 18,
+    "models/cvae_decoders": 15,
     "models/fusion": 1,
     "models/fusion_objective": 2,
     "models/good_views": 2,
