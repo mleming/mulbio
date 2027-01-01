@@ -1,22 +1,34 @@
 flowchart LR
-    subgraph Modality_JEPAs ["1. Four Modality-Specific Self-Supervised JEPAs"]
+    subgraph S1 ["Stage 1: Modality-Specific Self-Supervised JEPAs (EMA + VICReg)"]
         direction TB
-        G_IN["Genomics (gen)<br/>WGS / Variant Windows & Sets"] --> G_ENC["Genomic JEPA<br/>(Variant Set Trunk + EMA Target)"]
-        I_IN["Medical Imaging (im)<br/>3D Brain MRI / Radiology Patches"] --> I_ENC["Imaging JEPA<br/>(3D/2D-ViT Trunk + EMA Target)"]
-        T_IN["EHR Clinical Text (ehr_txt)<br/>Discharge, Radiology & Clinical Notes"] --> T_ENC["EHR Text JEPA<br/>(Narrative Trunk + EMA Target)"]
-        E_IN["EHR Tabular (ehr_tab)<br/>Labs, Vitals, Medications & ICD"] --> E_ENC["EHR Tabular JEPA<br/>(Temporal Event Trunk + EMA Target)"]
+        G_IN["Genomics (gen)<br/>Set-BPE + Rare Variants / CADD"] --> G_ENC["GenomicJEPA<br/>(Hierarchical Set Trunk)"]
+        I_IN["Medical Imaging (im)<br/>3D Brain MRI / 2D Radiology"] --> I_ENC["ImagingJEPA<br/>(3D/2D-ViT Trunk)"]
+        T_IN["EHR Clinical Text (ehr_txt)<br/>Notes + Age Prefix"] --> T_ENC["EHRJEPA (Text)<br/>(Transformer / ClinicalBERT)"]
+        E_IN["EHR Tabular (ehr_tab)<br/>Raw Scalar Labs & Vitals"] --> E_ENC["EHRJEPA (Tabular)<br/>(Temporal Event Trunk)"]
     end
 
-    subgraph Shared_Manifold ["2. Time-Anchored Patient Latent Space (Z)"]
+    subgraph S2 ["Stage 2: Shared Latent Space, Fusion & Dynamics"]
         direction TB
-        G_ENC -- "Proj_G(z_g)" --> Z(("Shared Latent<br/>Space Z(t)<br/>(R^d)"))
-        I_ENC -- "Proj_I(z_i, Δt)" --> Z
-        T_ENC -- "Proj_T(z_txt, Δt)" --> Z
-        E_ENC -- "Proj_E(z_tab, Δt)" --> Z
+        PROJ["SharedLatentSpace<br/>(Modality Projection Adapters<br/>for Any 1-4 Modalities)"]
+        FUSE["ModalityFusionBlock<br/>(Cross-Modal Fusion -> z_fused)"]
+        PRED["Temporal Rollout Predictor<br/>f(z_t, Δt, a_t)<br/>(FusionObjective: Recon + VICReg)"]
+
+        G_ENC --> PROJ
+        I_ENC --> PROJ
+        T_ENC --> PROJ
+        E_ENC --> PROJ
+        PROJ --> FUSE
+        FUSE --> PRED
     end
 
-    subgraph Outcomes ["3. Downstream Capabilities"]
+    subgraph S3 ["Stage 3: Frozen-Latent Decoders & Clinical Heads"]
         direction TB
-        Z -- "Cross-Modal Translation" --> SYNTH["Synthetic Data & Imputation<br/>(Decode Z -> Target Modality)"]
-        Z -- "Continuous-Time Rollout (z + Δz)" --> LONG["Longitudinal Outcomes<br/>(Progression, Survival & Drift Check)"]
+        DEC_IM["3D Imaging Decoders<br/>(ImagingLatentCVAE / Spatial Flow)"]
+        DEC_EHR["EHR & Text Decoders<br/>(Tabular CVAE / Text Decoder)"]
+        HEADS["Longitudinal & Survival Heads<br/>(Discrete-Time Survival +<br/>Mahalanobis Drift Check)"]
+
+        FUSE --> DEC_IM
+        FUSE --> DEC_EHR
+        PRED --> DEC_IM
+        PRED --> HEADS
     end
