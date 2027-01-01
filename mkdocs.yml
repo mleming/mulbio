@@ -56,7 +56,10 @@ nav:
   - Datasets & Governance: datasets.md
   - Benchmarks: benchmarks.md
   - Python API Reference:
+      - Models: api/models.md
+      - Data: api/data.md
+      - Training: api/training.md
+      - Evaluation: api/evaluation.md
+      - Runtime & Orchestration: api/runtime.md
+      - Terminal Viewers: api/viewers.md
       - Model Hub & Downloads: api/hub.md
-      - JEPA Models & Shared Latent Space: api/models.md
-      - Modality Data Loaders: api/data.md
-      - Training Loops: api/training.md
