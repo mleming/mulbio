@@ -104,30 +104,9 @@ survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")
 
 ## Architecture overview
 
-```mermaid
-flowchart LR
-    subgraph Modality_JEPAs ["1. Four Modality-Specific Self-Supervised JEPAs"]
-        direction TB
-        G_IN["Genomics (gen)<br/>WGS / Variant Windows & Sets"] --> G_ENC["Genomic JEPA<br/>(Variant Set Trunk + EMA Target)"]
-        I_IN["Medical Imaging (im)<br/>3D Brain MRI / Radiology Patches"] --> I_ENC["Imaging JEPA<br/>(3D/2D-ViT Trunk + EMA Target)"]
-        T_IN["EHR Clinical Text (ehr_txt)<br/>Discharge, Radiology & Clinical Notes"] --> T_ENC["EHR Text JEPA<br/>(Narrative Trunk + EMA Target)"]
-        E_IN["EHR Tabular (ehr_tab)<br/>Labs, Vitals, Medications & ICD"] --> E_ENC["EHR Tabular JEPA<br/>(Temporal Event Trunk + EMA Target)"]
-    end
+![MulBio Architecture Overview](https://raw.githubusercontent.com/mleming/mulbio/main/docs/assets/architecture.svg)
 
-    subgraph Shared_Manifold ["2. Time-Anchored Patient Latent Space (Z)"]
-        direction TB
-        G_ENC -- "Proj_G(z_g)" --> Z(("Shared Latent<br/>Space Z(t)<br/>(R^d)"))
-        I_ENC -- "Proj_I(z_i, Δt)" --> Z
-        T_ENC -- "Proj_T(z_txt, Δt)" --> Z
-        E_ENC -- "Proj_E(z_tab, Δt)" --> Z
-    end
-
-    subgraph Outcomes ["3. Downstream Capabilities"]
-        direction TB
-        Z -- "Cross-Modal Translation" --> SYNTH["Synthetic Data & Imputation<br/>(Decode Z -> Target Modality)"]
-        Z -- "Continuous-Time Rollout (z + Δz)" --> LONG["Longitudinal Outcomes<br/>(Progression, Survival & Drift Check)"]
-    end
-```
+<!-- Source diagram: docs/assets/architecture.mmd (auto-rendered to SVG on push via .github/workflows/render-diagrams.yml) -->
 
 ### Core design choices
 
