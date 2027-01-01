@@ -69,8 +69,8 @@ python3 datasets/openneuro/3_tensorize.py
 
 ```bash
 # Standalone OpenNeuro brain MRI pretraining
-python3 trainer.py configs/openneuro_im.json
+mulbio-train configs/openneuro_im.json
 
 # Pooled cross-cohort brain MRI pretraining (ADNI + OASIS + ABIDE + OpenNeuro)
-python3 trainer.py configs/pooled_brain_im.json
+mulbio-train configs/pooled_brain_im.json
 ```

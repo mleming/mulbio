@@ -21,28 +21,15 @@ whole stay -- and in particular that reverting to tail truncation fails loudly.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 import torch
 
+from mulbio.training import trainer as tr
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-
-def _load_trainer():
-    spec = importlib.util.spec_from_file_location(
-        "mulbio_trainer_sampling", REPO_ROOT / "trainer.py"
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["mulbio_trainer_sampling"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-tr = _load_trainer()
 unpack = tr._binned_tab_to_event_sequences
 
 T_BINS, N_FEAT, MAX_EVENTS = 128, 64, 256

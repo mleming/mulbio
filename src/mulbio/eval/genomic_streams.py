@@ -433,7 +433,7 @@ def fit_trunk(
 ) -> None:
     """Short pretraining run through the trunk's own objective, for diagnostics.
 
-    This is not a training entry point -- `trainer.py` owns that. It exists so a
+    This is not a training entry point -- `mulbio-train` owns that. It exists so a
     probe can report attribution on a trunk that has actually converged on the
     objective rather than on a randomly initialized one.
     """

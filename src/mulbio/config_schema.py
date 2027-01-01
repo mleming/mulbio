@@ -9,14 +9,14 @@ Real examples from configs drafted against this repo: `vicreg_var_weight` where 
 parameter is `var_weight`, and `infonce_weight` / `site_adversarial_weight` for terms
 that were never implemented. All three would have been dropped without a word.
 
-The key sets below were extracted from `trainer.py` by walking its AST for
+The key sets below were extracted from `mulbio.training.trainer` by walking its AST for
 `<section>_cfg.get("...")` and `<section>_cfg["..."]`, then adding the aliases that
 are reached through a loop variable and so cannot be found that way
 (`dataset` / `tier3_dataset`). `tests/test_config_schema.py` re-runs that extraction
 and fails if the code reads a key this file does not list, so the schema cannot
 quietly fall behind.
 
-Only configs consumed by `trainer.py` are validated. Stage-2 and stage-3 configs have
+Only configs consumed by `mulbio.training.trainer` are validated. Stage-2 and stage-3 configs have
 a different shape and different readers; validating them against this schema would
 invent errors rather than catch them.
 """
@@ -71,7 +71,7 @@ SECTION_KEYS: dict[str, frozenset[str]] = {
             "context_modalities",
             "crop_scale",
             # `dataset` and `tier3_dataset` are read through a loop variable at
-            # trainer.py:315, so an AST scan for literal keys cannot see them.
+            # mulbio/training/trainer.py:315, so an AST scan for literal keys cannot see them.
             "dataset",
             "datasets",
             "tier3_dataset",

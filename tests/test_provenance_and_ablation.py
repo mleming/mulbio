@@ -44,7 +44,7 @@ CPU = torch.device("cpu")
 def _trunk_ckpt(tmp_path: Path, source: str | None) -> Path:
     """A checkpoint stamped `source`, or stamped with nothing at all."""
     sys.path.insert(0, str(REPO_ROOT))
-    from trainer import save_checkpoint
+    from mulbio.training.trainer import save_checkpoint
 
     torch.manual_seed(3)
     model = EHRJEPA(vocab_size=512, embed_dim=32, num_heads=4, depth=2)

@@ -52,7 +52,7 @@ MODALITIES: tuple[str, ...] = ("im", "gen", "ehr_tab", "ehr_txt")
 def load_checkpoint_any(path: Path) -> Any:
     """Load a checkpoint written as either `.pt` or `.safetensors`.
 
-    `trainer.py` writes `.safetensors` whenever the package is installed, which it always
+    `mulbio.training.trainer` writes `.safetensors` whenever the package is installed, which it always
     is (it is a hard dependency), so a `.pt`-only loader never sees Stage-1 output.
     """
     import torch

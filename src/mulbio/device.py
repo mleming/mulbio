@@ -1,6 +1,6 @@
 """One place that decides what hardware a run uses.
 
-`resolve_device` used to live in `trainer.py` and had exactly one caller, so
+`resolve_device` used to live in `mulbio.training.trainer` and had exactly one caller, so
 every other entry point rolled its own `"cuda" if torch.cuda.is_available() else
 "cpu"`. That ternary has no `mps` branch, which meant `--device auto` silently
 chose CPU on Apple Silicon everywhere except stage-1 training -- a correctness

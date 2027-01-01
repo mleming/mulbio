@@ -63,6 +63,7 @@ dev = [
 mulbio = "mulbio.cli:main"
 mulbio-view = "mulbio.view.cli:main"
 mulbio-submit = "mulbio.submit:main"
+mulbio-train = "mulbio.training.trainer:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mulbio"]

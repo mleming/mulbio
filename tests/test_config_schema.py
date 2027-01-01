@@ -84,7 +84,7 @@ def test_every_problem_is_reported_not_just_the_first() -> None:
 
 def _keys_read_by_trainer() -> dict[str, set[str]]:
     """Literal `<section>_cfg.get("k")` / `<section>_cfg["k"]` reads in trainer.py."""
-    tree = ast.parse(pathlib.Path("trainer.py").read_text(encoding="utf-8"))
+    tree = ast.parse(pathlib.Path("src/mulbio/training/trainer.py").read_text(encoding="utf-8"))
     out: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         name = key = None

@@ -26,7 +26,7 @@ CONFIG_PATHS = sorted((REPO_ROOT / "configs").glob("*.json"))
 
 def _load_trainer():
     spec = importlib.util.spec_from_file_location(
-        "mulbio_trainer", REPO_ROOT / "trainer.py"
+        "mulbio_trainer", REPO_ROOT / "src/mulbio/training/trainer.py"
     )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)

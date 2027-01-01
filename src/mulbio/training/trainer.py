@@ -2,7 +2,7 @@
 """
 Top-level MulBio JEPA trainer driven by a JSON configuration file, with optional
 MLflow experiment tracking (experiment name automatically set to the config stem,
-e.g. `python trainer.py example1.json` -> MLflow experiment `"example1"`).
+e.g. `mulbio-train example1.json` -> MLflow experiment `"example1"`).
 
 Supports:
   1. Tier-3 longitudinal datasets (`data/<dataset>/3_tensor/`) with deterministic
@@ -11,9 +11,9 @@ Supports:
   2. Legacy `PreprocessedDirectoryDataset` configs.
 
 Usage:
-    python trainer.py example1.json
-    python trainer.py configs/adni_im.json
-    python trainer.py configs/mimic_ehr_tab.json
+    mulbio-train example1.json
+    mulbio-train configs/adni_im.json
+    mulbio-train configs/mimic_ehr_tab.json
 """
 from __future__ import annotations
 
@@ -24,9 +24,10 @@ import math
 import random
 import sys
 import time
+from collections.abc import Sized
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import torch
@@ -34,6 +35,29 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, DistributedSampler
 
+from mulbio.config_schema import validate_trainer_config
+from mulbio.data.collate import (
+    collate_longitudinal_pairs,
+    collate_longitudinal_subjects,
+    collate_visit_views,
+)
+from mulbio.data.dataset import VisitViewDataset
+from mulbio.data.discovery import is_auto, resolve_datasets
+from mulbio.data.ehr_tab_vocab import (
+    DEFAULT_EHR_TAB_VOCAB_SIZE,
+)
+from mulbio.data.splits import (
+    SubjectSplitAssignment,
+    build_pair_dataset_splits,
+    build_subject_dataset_splits,
+)
+from mulbio.data.utils import (
+    DATA_ROOT,
+    get_tier_dir,
+    verify_age_prefix_consistency,
+    verify_ehr_tab_vocab_consistency,
+    verify_text_tokenizer_consistency,
+)
 from mulbio.data.utils import format_dataset_label as _tr_format_dataset_label
 from mulbio.data.utils import parse_dataset_list as _tr_parse_dataset_list
 from mulbio.device import configure_backend, describe_device, maybe_compile
@@ -46,13 +70,18 @@ from mulbio.distributed import (
     shutdown_distributed,
     unwrap,
 )
+from mulbio.models.ehr_jepa import EHRJEPA
+from mulbio.models.genomic_jepa import GenomicJEPA
+from mulbio.models.imaging_jepa import ImagingJEPA
+from mulbio.provenance import make_provenance
+from mulbio.training.loops import cosine_ema_momentum
 
 try:
     from safetensors.torch import save_file as _save_safetensors  # type: ignore[import-not-found]
 
     _HAS_SAFETENSORS = True
 except ImportError:
-    _save_safetensors = None
+    _save_safetensors = None  # type: ignore[assignment]
     _HAS_SAFETENSORS = False
 
 
@@ -82,43 +111,9 @@ def save_checkpoint(
     return out
 
 
-# Allow running `python trainer.py <config.json>` directly from repo root without `pip install -e .`
-REPO_ROOT = Path(__file__).resolve().parent
-SRC_DIR = REPO_ROOT / "src"
-for _p in (SRC_DIR, REPO_ROOT):
-    if _p.is_dir() and str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
-
-from mulbio.config_schema import validate_trainer_config  # noqa: E402
-from mulbio.data.collate import (  # noqa: E402
-    collate_longitudinal_pairs,
-    collate_longitudinal_subjects,
-    collate_visit_views,
-)
-from mulbio.data.dataset import VisitViewDataset
-from mulbio.data.discovery import is_auto, resolve_datasets  # noqa: E402
-from mulbio.data.ehr_tab_vocab import (  # noqa: E402
-    DEFAULT_EHR_TAB_VOCAB_SIZE,
-)
-from mulbio.data.splits import (  # noqa: E402
-    SubjectSplitAssignment,
-    build_pair_dataset_splits,
-    build_subject_dataset_splits,
-)
-from mulbio.data.utils import (  # noqa: E402
-    get_tier_dir,
-    verify_age_prefix_consistency,
-    verify_ehr_tab_vocab_consistency,
-    verify_text_tokenizer_consistency,
-)
-from mulbio.models.ehr_jepa import EHRJEPA  # noqa: E402
-from mulbio.models.genomic_jepa import GenomicJEPA  # noqa: E402
-from mulbio.models.imaging_jepa import ImagingJEPA  # noqa: E402
-from mulbio.provenance import make_provenance  # noqa: E402
-from mulbio.training.loops import cosine_ema_momentum  # noqa: E402
 
 try:
-    from mulbio.data.preprocessed import PreprocessedDirectoryDataset  # noqa: E402
+    from mulbio.data.preprocessed import PreprocessedDirectoryDataset
 
     _HAS_LEGACY_PREPROCESSED = True
 except ImportError:
@@ -262,7 +257,7 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
 
 
 def _cohort_dir_is_populated(cohort: str) -> bool:
-    t3_dir = REPO_ROOT / "datasets" / cohort / "3_tensor"
+    t3_dir = DATA_ROOT / cohort / "3_tensor"
     return t3_dir.is_dir() and any(
         p.is_dir() and not p.name.startswith(".") for p in t3_dir.iterdir()
     )
@@ -350,8 +345,10 @@ def build_dataloaders(
     tier_root = Path(data_cfg["tier_root"]) if data_cfg.get("tier_root") else None
 
     if tier3_dataset is not None:
+        # `isinstance` in the branch itself rather than a precomputed flag, so the
+        # single-cohort branch below is statically known to hold a `str`.
         is_pooled = isinstance(tier3_dataset, list)
-        if is_pooled:
+        if isinstance(tier3_dataset, list):
             # Per-cohort Tier-3 roots are resolved inside build_*_dataset_splits.
             check_root = tier_root
             logger.info(
@@ -421,9 +418,17 @@ def build_dataloaders(
         # baselines evaluated on it. Cohorts publishing no split are unaffected.
         use_official_split = bool(data_cfg.get("use_official_split", True))
 
+        # Each `mode` branch yields a different dataset class behind this one
+        # name -- subject, pair, or visit-view -- so it is declared once as the
+        # union rather than suppressed at each rebinding.
+        splits_ds: dict[str, Any]
+
         if mode == "subject":
             splits_ds, assignment = build_subject_dataset_splits(
-                dataset=tier3_dataset,
+                # `build_*_dataset_splits` is re-bound further down `splits.py` to
+                # an `*args` wrapper that accepts a cohort list; mypy only sees the
+                # narrow pre-wrapper signature.
+                dataset=tier3_dataset,  # type: ignore[arg-type]
                 tier_root=check_root,
                 index_source=index_source,
                 ratios=ratios,
@@ -448,6 +453,16 @@ def build_dataloaders(
                     StochasticGenomicViewCompiler,
                 )
 
+                if check_root is None:
+                    # Pooled runs resolve Tier-3 roots per cohort, so there is no
+                    # single root to read a compiled grammar from. Previously this
+                    # fell through to `None / "..."` and died with a TypeError
+                    # several frames away from the cause.
+                    raise ValueError(
+                        "Genomic training across pooled cohorts needs an explicit "
+                        "`data.tier_root` pointing at the cohort whose compiled "
+                        "grammar should be used; none was configured."
+                    )
                 grammar_pt = check_root / "gen_grammar_compiled.pt"
                 view_cfg = GenomicWindowViewConfig(
                     num_windows=int(data_cfg.get("num_windows", 256)),
@@ -489,7 +504,7 @@ def build_dataloaders(
             ctx_mods = tuple(data_cfg.get("context_modalities", tier_mods))
             tgt_mods = tuple(data_cfg.get("target_modalities", tier_mods))
             splits_ds, assignment = build_pair_dataset_splits(
-                dataset=tier3_dataset,
+                dataset=tier3_dataset,  # type: ignore[arg-type]
                 tier_root=check_root,
                 index_source=index_source,
                 ratios=ratios,
@@ -509,7 +524,7 @@ def build_dataloaders(
             visit_win = float(data_cfg.get("visit_window_days", default_win))
             sample_unit = str(data_cfg.get("sample_unit", "visit"))
             subj_splits, assignment = build_subject_dataset_splits(
-                dataset=tier3_dataset,
+                dataset=tier3_dataset,  # type: ignore[arg-type]
                 tier_root=check_root,
                 index_source=index_source,
                 ratios=ratios,
@@ -535,7 +550,7 @@ def build_dataloaders(
                 )
                 for sp_name, sp_ds in subj_splits.items()
             }
-            tr_v = splits_ds["train"]
+            tr_v = cast(VisitViewDataset, splits_ds["train"])
             logger.info(
                 "Visit-view grouping (window=%.1fd, unit=%s): train good-view fraction q=%.3f (%d/%d visits)",
                 visit_win,
@@ -583,7 +598,7 @@ def build_dataloaders(
                 eff_bs = min(batch_size, n_items) if n_items > 0 else batch_size
                 # Under torchrun each rank must see a disjoint slice, or every rank
                 # trains on the whole epoch and the effective batch is a lie.
-                sampler = None
+                sampler: DistributedSampler[Any] | None = None
                 if (
                     distributed is not None
                     and distributed.enabled
@@ -1239,9 +1254,11 @@ def train_from_config(config_path: Path) -> Path:
     ckpt_provenance = make_provenance(
         "tier3_real",
         cohorts=(
-            {str(_ckpt_cohort): len(train_loader.dataset)} if _ckpt_cohort else None
+            {str(_ckpt_cohort): len(cast(Sized, train_loader.dataset))}
+            if _ckpt_cohort
+            else None
         ),
-        n_subjects=len(train_loader.dataset),
+        n_subjects=len(cast(Sized, train_loader.dataset)),
         detail=f"modality={modality}",
     )
 
@@ -1532,6 +1549,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-if __name__ == "__main__":
-    args = parse_args()
+def main(argv: list[str] | None = None) -> None:
+    """Console entry point for `mulbio-train`.
+
+    Args:
+        argv: Command-line arguments. None reads `sys.argv`, which is what the
+            installed console script does.
+    """
+    args = parse_args(argv)
     train_from_config(args.config_file)
+
+
+if __name__ == "__main__":
+    main()

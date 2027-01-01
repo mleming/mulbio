@@ -141,7 +141,7 @@ DATA_DIR = (
 CONFIGS_DIR = REPO_ROOT / "configs"
 LOGS_DIR = REPO_ROOT / "logs"
 HISTORY_FILE = LOGS_DIR / "jobs_history.jsonl"
-TRAINER_SCRIPT = REPO_ROOT / "trainer.py"
+TRAINER_SCRIPT = REPO_ROOT / "src" / "mulbio" / "training" / "trainer.py"
 CHECKPOINTS_DIR = REPO_ROOT / "checkpoints"
 
 VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -447,7 +447,7 @@ def _infer_target_key(job_slug: str, command: str) -> str:
         return "__fusion__"
     if job_slug.startswith("cvae_"):
         return "__cvae__"
-    if job_slug.startswith("train_") or "trainer.py" in command:
+    if job_slug.startswith("train_") or "mulbio.training.trainer" in command:
         return "__trainer__"
     for ds in discover_datasets():
         if (
@@ -546,7 +546,12 @@ def load_tracked_jobs(
     tracked.sort(key=lambda j: (0 if j.is_running else 1))
 
     my_pid = os.getpid()
-    keywords = ("2_preprocess", "3_tensorize", "1_download", "trainer.py")
+    keywords = (
+        "2_preprocess",
+        "3_tensorize",
+        "1_download",
+        "mulbio.training.trainer",
+    )
     untracked = [
         s
         for s in os_procs
@@ -1644,17 +1649,20 @@ def build_trainer_workflow(configs: Sequence[Path]) -> tuple[str, str, str] | No
     opts.append(MenuOption("← Back", "__back__"))
 
     chosen_cfg = select_menu(
-        title="Stage 1: Train JEPA Heads (`trainer.py`)",
+        title="Stage 1: Train JEPA Heads (`mulbio-train`)",
         subtitle="Select a JSON configuration file from `configs/`.",
         options=opts,
     )
     if chosen_cfg in (None, "__back__", "__refresh__"):
         return None
     extra_cli = prompt_text(
-        "Optional extra trainer.py arguments (press Enter for none)", default=""
+        "Optional extra mulbio-train arguments (press Enter for none)", default=""
     )
     py = shlex.quote(sys.executable or "python3")
-    cmd = f"{py} -u trainer.py {shlex.quote(chosen_cfg)} {extra_cli}".strip()
+    cmd = (
+        f"{py} -u -m mulbio.training.trainer "
+        f"{shlex.quote(chosen_cfg)} {extra_cli}"
+    ).strip()
     return f"train_{Path(chosen_cfg).stem}", "__trainer__", cmd
 
 
@@ -3521,7 +3529,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             tr_badge = f"  [🟢 RUNNING: {len(active_tr)}]" if active_tr else ""
             top_options.append(
                 MenuOption(
-                    label=f"Stage 1: Train JEPA Heads (`trainer.py`)  [{len(configs)} config(s)]{tr_badge}",
+                    label=f"Stage 1: Train JEPA Heads (`mulbio-train`)  [{len(configs)} config(s)]{tr_badge}",
                     value="__trainer__",
                     detail=STAGE_ESTIMATES["jepa_im"],
                 )

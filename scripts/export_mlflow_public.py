@@ -16,7 +16,7 @@ Sanitization is allowlist-based in both directions:
   - params and metrics must match the allowlists below, so a new metric is
     invisible until it is deliberately published
 
-Params are matched on their final dotted segment, because `trainer.py` logs a
+Params are matched on their final dotted segment, because `mulbio-train` logs a
 flattened config (`training.lr`, `model.embed_dim`) while `submit_job.py` logs
 bare names (`lr`, `latent_dim`).
 
@@ -37,7 +37,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Experiments whose names match any of these glob patterns are eligible for export.
-# `trainer.py` names experiments after the config stem (`adni_im`, `mulbio_toy_smoke_gen`)
+# `mulbio-train` names experiments after the config stem (`adni_im`, `mulbio_toy_smoke_gen`)
 # and `submit_job.py` uses `mulbio_smoke_e2e`, so match on the project prefix plus the
 # cohort/config names actually in `configs/`.
 DEFAULT_EXPERIMENT_PATTERNS = (

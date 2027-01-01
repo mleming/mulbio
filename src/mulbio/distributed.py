@@ -17,7 +17,7 @@ through `forward`, and `jepa_call` is how the trainer reaches them.
 
 Launch:
 
-    torchrun --nproc_per_node=4 trainer.py --config configs/stage1_im_brain_auto.json
+    torchrun --nproc_per_node=4 -m mulbio.training.trainer --config configs/stage1_im_brain_auto.json
 """
 
 from __future__ import annotations

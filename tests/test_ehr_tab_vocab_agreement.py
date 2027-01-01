@@ -115,11 +115,11 @@ def test_the_clamp_would_be_a_no_op_at_the_default() -> None:
 def test_the_trainer_default_is_the_tensorizer_constant() -> None:
     """`trainer.py` held three independent copies of this number, which is how it
     drifted. It must now read the one the tensorizer uses."""
-    source = (REPO_ROOT / "trainer.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "src/mulbio/training/trainer.py").read_text(encoding="utf-8")
     assert "DEFAULT_EHR_TAB_VOCAB_SIZE" in source, (
-        "trainer.py no longer imports the tensorizer's vocabulary constant"
+        "the trainer no longer imports the tensorizer's vocabulary constant"
     )
     assert str(DEFAULT_EHR_TAB_VOCAB_SIZE) not in source, (
-        f"trainer.py hardcodes {DEFAULT_EHR_TAB_VOCAB_SIZE} instead of importing the "
+        f"the trainer hardcodes {DEFAULT_EHR_TAB_VOCAB_SIZE} instead of importing the "
         "constant; a future change to one will not reach the other"
     )

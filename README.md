@@ -146,7 +146,7 @@ flowchart LR
 | [`src/mulbio/eval/`](src/mulbio/eval) | Benchmark controls and [clinical readout metrics](src/mulbio/eval/clinical.py) (ridge probes, C-index, Brier, PSNR/SSIM) |
 | [`src/mulbio/view/`](src/mulbio/view) | `mulbio-view` terminal and Matplotlib viewers for medical scans and genomics |
 | [`datasets/<cohort>/`](datasets) | Per-dataset pipelines: `1_download.py` → `2_preprocess.py` → `3_tensorize.py` |
-| [`configs/`](configs) | Stage 1–4 JSON configs for [`trainer.py`](trainer.py) and pipeline runners |
+| [`configs/`](configs) | Stage 1–4 JSON configs for [`mulbio-train`](src/mulbio/training/trainer.py) and pipeline runners |
 | [`scripts/`](scripts) | `mulbio-submit` ([`submit_job.py`](scripts/submit_job.py)), [HF Hub uploader](scripts/upload_hf.py), evaluation and Pages asset builders |
 | [`web/`](web) | Static GitHub Pages portal and [experiment leaderboard](https://mleming.github.io/mulbio/experiments/) |
 | [`cloud_api/`](cloud_api) | FastAPI inference service for Cloud Run |
@@ -181,7 +181,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,api,pages]"
 
 pytest                                           # run test suite (~2 min on CPU)
-python3 trainer.py configs/smoke_gen_1000g.json  # smoke-train a single JEPA trunk
+mulbio-train configs/smoke_gen_1000g.json  # smoke-train a single JEPA trunk
 ```
 
 ### Multi-stage training pipeline
@@ -195,7 +195,7 @@ mulbio-submit
 | Stage | Purpose | Typical cost | Direct command |
 | ----- | ----- | ----- | ----- |
 | **ETL** | Download, preprocess, and tensorize a dataset | Varies by dataset | `python3 datasets/<cohort>/{1_download,2_preprocess,3_tensorize}.py` |
-| **1 — JEPA trunks** | Pretrain each modality encoder independently | Dataset-dependent | `python3 trainer.py configs/stage1_im_brain_auto.json` |
+| **1 — JEPA trunks** | Pretrain each modality encoder independently | Dataset-dependent | `mulbio-train configs/stage1_im_brain_auto.json` |
 | **2 — Fusion & predictor** | Train `SharedLatentSpace`, `ModalityFusionBlock`, and temporal rollout under [`FusionObjective`](src/mulbio/models/fusion_objective.py) | 200 MB–1 GB, 5–30 min GPU | `mulbio-submit --stage2-only --head-ckpts im=checkpoints/stage1_im_brain_auto/jepa_im.safetensors` |
 | **3 — Decoders** | Train frozen-latent generative decoders (CVAE, 3D spatial AE / rectified flow, clinical text decoder) | 500 MB–2 GB, 15–60 min GPU | `mulbio-submit --stage3-only --fusion-ckpt checkpoints/fusion_stage2/fusion_predictor.pt --modalities im` |
 | **4 — Evaluation** | Score trained checkpoints on real held-out test splits and write JSON metrics to `results/<model-id>/` | ~1 min CPU/GPU | `python3 scripts/run_stage4_eval.py --head-ckpts im=<ckpt> --fusion-ckpt <ckpt> --out results` |
@@ -208,7 +208,7 @@ Stage 1 writes `jepa_<head>.safetensors` into its `training.output_dir`, which S
 `--device auto` (the default) selects CUDA, then Apple MPS, then CPU, enabling mixed precision, pinned memory, and TF32 matmuls automatically on CUDA. Multi-GPU training uses `torchrun`:
 
 ```bash
-torchrun --nproc_per_node=4 trainer.py configs/stage1_im_brain_auto.json
+torchrun --nproc_per_node=4 -m mulbio.training.trainer configs/stage1_im_brain_auto.json
 ```
 
 Optional `training` config keys include `matmul_precision` (`"high"` default, `"highest"` for strict fp32), `compile` (`torch.compile`, off by default), and `ddp_find_unused_parameters`.
