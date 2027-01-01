@@ -371,6 +371,12 @@ def download_cadd_chrom_from_hf(
  Raises:
      RuntimeError: If the chromosome shard cannot be fetched from either a dataset or model repo.
  """
+    from mulbio.data.cadd_hf import get_cadd_cache_dir
+
+    target_dir = (
+        Path(cache_dir).expanduser() if cache_dir is not None else get_cadd_cache_dir()
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
     repo_id, _ = parse_cadd_hf_spec(spec)
     c = _norm_cadd_chrom(chrom)
     gz_rel = f"bgzip/chr{c}.tsv.gz"
@@ -381,7 +387,7 @@ def download_cadd_chrom_from_hf(
     for repo_type in ("dataset", "model"):
         try:
             gz_local = Path(
-                hf_hub_download(
+                hf_hub_download(local_dir=str(target_dir), 
                     repo_id=repo_id,
                     filename=gz_rel,
                     repo_type=repo_type,
@@ -394,7 +400,7 @@ def download_cadd_chrom_from_hf(
             tbi_local: Path | None = None
             try:
                 tbi_local = Path(
-                    hf_hub_download(
+                    hf_hub_download(local_dir=str(target_dir), 
                         repo_id=repo_id,
                         filename=tbi_rel,
                         repo_type=repo_type,

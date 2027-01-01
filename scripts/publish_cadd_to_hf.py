@@ -263,7 +263,17 @@ def upload_to_hf(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work-dir", type=Path, required=True, help="Working directory for raw + sharded files.")
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=Path(
+            os.environ.get(
+                "MULBIO_CADD_CACHE_DIR",
+                str(Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "mulbio" / "cadd"),
+            )
+        ).expanduser(),
+        help="Working directory for raw CADD download and sharded output (default: ~/.cache/mulbio/cadd).",
+    )
     parser.add_argument("--source-tsv-gz", type=Path, default=None, help="Existing local whole_genome_SNVs.tsv.gz (skips download).")
     parser.add_argument("--source-url", type=str, default=DEFAULT_CADD_URL, help="Upstream CADD whole_genome_SNVs.tsv.gz URL.")
     parser.add_argument("--repo-id", type=str, default="mulbio/cadd-grch38-v1.7", help="Target HF dataset repo ID.")

@@ -6,6 +6,8 @@ needed for the variants being scored during inference, caching them locally via
 """
 from __future__ import annotations
 
+
+import os
 import gzip
 from collections import defaultdict
 from collections.abc import Sequence
@@ -210,3 +212,19 @@ class HFCaddLookup:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+def get_cadd_cache_dir() -> Path:
+    """Return the unified CADD reference cache directory.
+
+    Resolution order:
+    1. ``MULBIO_CADD_CACHE_DIR`` environment variable (if set and non-empty).
+    2. ``$XDG_CACHE_HOME/mulbio/cadd`` (if ``XDG_CACHE_HOME`` is set).
+    3. ``~/.cache/mulbio/cadd``.
+    """
+    env_dir = os.environ.get("MULBIO_CADD_CACHE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+    return base / "mulbio" / "cadd"
