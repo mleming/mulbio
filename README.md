@@ -20,7 +20,7 @@
   <a href="https://mleming.github.io/mulbio/experiments/"><strong>Live results</strong></a> ·
   <a href="https://mleming.github.io/mulbio/api/"><strong>API reference</strong></a> ·
   <a href="datasets"><strong>Datasets</strong></a> ·
-  <a href="scripts"><strong>Scripts</strong></a> .
+  <a href="scripts"><strong>Scripts</strong></a> ·
   <a href="https://huggingface.co/mulbio"><strong>HuggingFace</strong></a>
 </p>
 
@@ -45,6 +45,12 @@ We recommend installing inside a virtual environment (Homebrew and Linux system 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install "mulbio[genomics,imaging]"
+```
+
+For CLI-only usage (`mulbio`, `mulbio-view`) without manually activating a virtual environment, you can also install in an isolated tool environment:
+
+```bash
+uv tool install "mulbio[genomics,imaging]"   # or: pipx install "mulbio[genomics,imaging]"
 ```
 
 ### 1. Browse and download pretrained weights
