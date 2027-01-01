@@ -271,6 +271,20 @@ def discover_mimic_tables(raw_root: Path) -> dict[str, Path]:
         "discharge",
         "radiology",
         "machine_measurements",
+        # Extended MIMIC-IV v3.1 clinical tables (hosp/ + icu/)
+        "diagnoses_icd",
+        "omr",
+        "emar",
+        "prescriptions",
+        "procedures_icd",
+        "hcpcsevents",
+        "microbiologyevents",
+        "drgcodes",
+        "services",
+        "transfers",
+        "inputevents",
+        "outputevents",
+        "procedureevents",
     }
     found: dict[str, Path] = {}
     for p in sorted(raw_root.rglob("*")):
@@ -1247,6 +1261,34 @@ def spill_icu_inputs_outputs_procs_for_cohort(
     return spilled
 
 
+def load_hadm_dischtimes(
+    tables: dict[str, Path], cohort_sids: set[str]
+) -> dict[str, str]:
+    """Map `hadm_id -> dischtime` from `admissions` for cohort subjects."""
+    adm_path = tables.get("admissions")
+    if adm_path is None or not adm_path.is_file() or not cohort_sids:
+        return {}
+    out: dict[str, str] = {}
+    for header, rows in open_csv_reader(adm_path):
+        col = {name: i for i, name in enumerate(header)}
+        i_sid = col.get("subject_id", -1)
+        i_hadm = col.get("hadm_id", -1)
+        i_disch = col.get("dischtime", -1)
+        if i_sid < 0 or i_hadm < 0 or i_disch < 0:
+            break
+        for r in rows:
+            if len(r) <= max(i_sid, i_hadm, i_disch):
+                continue
+            sid = r[i_sid].strip()
+            if sid not in cohort_sids:
+                continue
+            hadm_id = r[i_hadm].strip()
+            disch = r[i_disch].strip()
+            if hadm_id and disch:
+                out[hadm_id] = disch
+    return out
+
+
 def spill_extended_mimic_tables_for_cohort(
     tables: dict[str, Path],
     cohort_sids: set[str],
@@ -1801,6 +1843,19 @@ def main() -> int:
                 log_every_rows=args.log_every_rows,
                 max_events_per_table=args.max_events_per_table,
             )
+            cohort_sids = set(cohort.keys())
+            hadm_dischtime = load_hadm_dischtimes(tables, cohort_sids)
+            ext_total = spill_extended_mimic_tables_for_cohort(
+                tables=tables,
+                cohort_sids=cohort_sids,
+                hadm_dischtime=hadm_dischtime,
+                spiller=spiller,
+            )
+            if ext_total:
+                print(
+                    f"[TAB-EXT] Spilled {ext_total:,} extended MIMIC-IV event(s) "
+                    f"(RSS={current_rss_mb():.0f} MB)."
+                )
         else:
             item_freq, item_moments = Counter(), defaultdict(RunningMoments)
 
