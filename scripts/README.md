@@ -299,3 +299,5 @@ grep -qxF "export PATH=\"${SCRIPTS_PATH}:\$PATH\"" "$RC_FILE" 2>/dev/null || \
   echo "export PATH=\"${SCRIPTS_PATH}:\$PATH\"" >> "$RC_FILE"
 export PATH="${SCRIPTS_PATH}:$PATH"
 ```
+
+- `publish_cadd_to_hf.py` — Download CADD v1.7 GRCh38 whole-genome SNVs, shard by chromosome (`bgzip/chr<C>.tsv.gz` + `.tbi`), and upload to a Hugging Face Dataset repo.
