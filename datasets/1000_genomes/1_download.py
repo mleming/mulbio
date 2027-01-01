@@ -82,10 +82,11 @@ RELEASES: dict[str, ReleaseSpec] = {
         genome_build="GRCh38",
         description="NYGC 30x High-Coverage GRCh38 Phased SNV+INDEL+SV (3,202 samples)",
         candidate_prefixes=(
-            # Listed first because a probe of the live bucket on 2027-01-01 found
-            # it under `working/`; the two below were not there at all, and the
-            # bucket has no `data_collections/` at its root.
-            "1000G_2504_high_coverage/working/20201028_3202_phased/",
+            # Neither S3 prefix below exists (probed 2027-01-01); this panel lives on
+            # the EBI mirror, which `ebi_mirror_prefix` names. The 20201028 callset IS
+            # in S3 but is shapeit2-duohmm phased SNV+INDEL with no structural
+            # variants -- a different dataset, so it belongs to `nygc_30x_snv_indel`
+            # and is deliberately not listed here.
             "1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
             "data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
         ),
@@ -740,6 +741,47 @@ def list_ebi_prefix_https(prefix: str, timeout_sec: float = 30.0) -> list[S3Obje
     return objs
 
 
+def local_chromosome_coverage(
+    raw_dir: Path, requested_chroms: list[str]
+) -> tuple[dict[str, Path], list[str]]:
+    """Find which requested chromosomes already have a usable VCF in `raw_dir`.
+
+    Keyed on the chromosome parsed out of the filename rather than on any one
+    release's naming, so a cohort fetched from a different mirror still counts.
+    The same chromosome ships as
+    `1kGP_high_coverage_Illumina.chr1.filtered.SNV_INDEL_SV_phased_panel.vcf.gz`
+    from EBI and as `CCDG_..._chr1.filtered.shapeit2-duohmm-phased.vcf.gz` in the
+    20201028 S3 callset.
+
+    A file counts only if it is non-empty and carries BGZF framing at both ends,
+    so a truncated download is reported missing rather than silently accepted.
+
+    Args:
+        raw_dir: The cohort's `1_raw` directory.
+        requested_chroms: Chromosomes as `parse_requested_chroms` returns them.
+
+    Returns:
+        `(covered, missing)`; `covered` maps chromosome to the file found.
+    """
+    covered: dict[str, Path] = {}
+    if raw_dir.is_dir():
+        for path in sorted(raw_dir.glob("*.vcf.gz")):
+            match = _CHROM_TOKEN_RE.search(path.name)
+            if match is None:
+                continue
+            chrom = match.group("chrom").upper().removeprefix("CHR")
+            if chrom in covered or chrom not in requested_chroms:
+                continue
+            low = path.name.lower()
+            if "sites.vcf.gz" in low or "unphased" in low:
+                continue
+            try:
+                verify_bgzf_and_size(path, 0)
+            except RuntimeError:
+                continue
+            covered[chrom] = path
+    return covered, [c for c in requested_chroms if c not in covered]
+
 def resolve_release_objects(
     spec: ReleaseSpec,
     override_prefix: str | None = None,
@@ -782,14 +824,10 @@ def resolve_release_objects(
         except Exception as exc:
             last_err = exc
 
-    if discover:
-        for prefix, n_vcf in discover_release_prefixes(spec):
-            print(
-                f"[1_download] Declared prefixes hold no VCFs; discovered "
-                f"{prefix} with {n_vcf} .vcf.gz. Using it.",
-                file=sys.stderr,
-            )
-            return prefix, [o for o in list_s3_prefix_https(prefix) if o.size > 0]
+    # The declared mirror is tried before discovery: a guessed sibling directory
+    # can hold a different callset entirely. `20201028_3202_raw_GT_with_annot/`
+    # has 50 non-empty VCFs of unphased raw GATK genotypes, and discovery would
+    # have served those as the phased SNV+INDEL+SV panel.
 
     if allow_mirror and spec.ebi_mirror_prefix:
         try:
@@ -803,6 +841,15 @@ def resolve_release_objects(
                 return spec.ebi_mirror_prefix, mirror_objs
         except Exception as exc:
             last_err = exc
+
+    if discover:
+        for prefix, n_vcf in discover_release_prefixes(spec):
+            print(
+                f"[1_download] Declared prefixes hold no VCFs; discovered "
+                f"{prefix} with {n_vcf} .vcf.gz. Using it.",
+                file=sys.stderr,
+            )
+            return prefix, [o for o in list_s3_prefix_https(prefix) if o.size > 0]
 
     detail = describe_release_lookup(spec)
     cause = f"last error: {last_err}" if last_err is not None else (
@@ -911,6 +958,31 @@ def main(argv: list[str] | None = None) -> int:
     spec = RELEASES[args.release]
     requested_chroms = parse_requested_chroms(args.chroms)
     backend = resolve_backend(args.backend)
+
+    if not args.force and not args.prefix:
+        covered, missing_local = local_chromosome_coverage(raw_dir, requested_chroms)
+        unmet = [
+            c
+            for c in missing_local
+            if not (c == "Y" and spec.name.startswith("nygc_30x"))
+        ]
+        if covered and not unmet:
+            print(
+                f"[1_download] All {len(covered)} requested chromosome(s) already present "
+                f"and BGZF-framed in {raw_dir}; nothing to download."
+            )
+            for chrom in requested_chroms:
+                found = covered.get(chrom)
+                if found is not None:
+                    print(
+                        f"[1_download]   chr{chrom}: {found.name} "
+                        f"({found.stat().st_size / (1024**3):.2f} GB)"
+                    )
+            print(
+                "[1_download] Re-run with --force to download again, or delete the "
+                "files you want replaced."
+            )
+            return 0
 
     print(
         f"[1_download] Querying s3://{S3_BUCKET} ({S3_REGION}) for release={spec.name} ({spec.genome_build}) ..."

@@ -275,9 +275,12 @@ def test_the_confirmed_prefix_resolves_without_discovery(
     """`20201028_3202_phased/` was confirmed live, so it must resolve from the
     declared candidates alone -- no search, even with discovery disabled."""
     dl = _load_downloader()
-    spec = dl.RELEASES["nygc_30x_grch38"]
+    spec = dl.RELEASES["nygc_30x_snv_indel"]
     confirmed = "1000G_2504_high_coverage/working/20201028_3202_phased/"
     assert confirmed in spec.candidate_prefixes
+    # Removed from the SNV+INDEL+SV release: that panel is on the EBI mirror, and
+    # this callset carries no structural variants.
+    assert confirmed not in dl.RELEASES["nygc_30x_grch38"].candidate_prefixes
 
     _fake_s3(
         dl,
@@ -327,11 +330,14 @@ def test_missing_metadata_is_reported_not_silent(
     absence only after the VCFs had finished downloading.
     """
     dl = _load_downloader()
-    phased = "1000G_2504_high_coverage/working/20201028_3202_phased/"
+    phased = dl.RELEASES["nygc_30x_grch38"].candidate_prefixes[0]
     tree = {
         phased: (
             [],
-            [phased + f"CCDG_chr{c}.filtered.shapeit2-duohmm-phased.vcf.gz" for c in (1, 2)],
+            [
+                phased + f"1kGP_high_coverage_Illumina.chr{c}.filtered.vcf.gz"
+                for c in (1, 2)
+            ],
         )
     }
     _fake_s3(dl, monkeypatch, _tree_router(tree))
@@ -340,3 +346,81 @@ def test_missing_metadata_is_reported_not_silent(
     rc = dl.main(["--dry-run", "--dest", str(tmp_path), "--chroms", "1", "2"])
     assert rc == 0
     assert "none of the release's metadata keys resolved" in capsys.readouterr().err
+
+
+# --- already-downloaded cohorts, and mirror-before-discovery -----------------
+
+
+def _bgzf_stub(path: Path) -> None:
+    """Write a file that passes `verify_bgzf_and_size`'s framing check."""
+    eof = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
+    path.write_bytes(b"\x1f\x8b" + b"x" * 64 + eof)
+
+
+def test_a_complete_local_cohort_skips_the_download(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """22 autosomes already on disk under the EBI panel's naming, not S3's."""
+    dl = _load_downloader()
+    raw = tmp_path / "1_raw"
+    raw.mkdir()
+    for c in range(1, 23):
+        _bgzf_stub(
+            raw
+            / f"1kGP_high_coverage_Illumina.chr{c}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+        )
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network contacted despite a complete local cohort")
+
+    monkeypatch.setattr(dl, "list_s3_prefix_https", explode)
+    monkeypatch.setattr(dl, "list_ebi_prefix_https", explode)
+    assert dl.main(["--dest", str(raw)]) == 0
+    assert "already present" in capsys.readouterr().out
+
+
+def test_a_zero_byte_local_file_counts_as_missing(tmp_path: Path) -> None:
+    """The 0-byte files a failed run leaves behind must not satisfy the check."""
+    dl = _load_downloader()
+    raw = tmp_path / "1_raw"
+    raw.mkdir()
+    _bgzf_stub(raw / "1kGP_high_coverage_Illumina.chr1.filtered.vcf.gz")
+    (raw / "1kGP_high_coverage_Illumina.chr2.filtered.vcf.gz").write_bytes(b"")
+    covered, missing = dl.local_chromosome_coverage(raw, ["1", "2"])
+    assert missing == ["2"] and set(covered) == {"1"}
+
+
+def test_the_declared_mirror_beats_a_discovered_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery must not serve a different callset when a mirror is declared.
+
+    `20201028_3202_raw_GT_with_annot/` holds 50 non-empty VCFs of unphased raw
+    GATK genotypes. Ranked ahead of the EBI mirror it would stand in for the
+    phased SNV+INDEL+SV panel, which is a silent change of dataset.
+    """
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    assert spec.ebi_mirror_prefix
+
+    raw_gt = spec.discovery_root + "20201028_3202_raw_GT_with_annot/"
+    tree = {
+        spec.discovery_root: ([raw_gt], []),
+        raw_gt: ([], [raw_gt + "chr1.recalibrated_variants.vcf.gz"]),
+    }
+    _fake_s3(dl, monkeypatch, _tree_router(tree))
+    monkeypatch.setattr(
+        dl,
+        "list_ebi_prefix_https",
+        lambda prefix, timeout_sec=30.0: [
+            dl.S3ObjectInfo(
+                key=prefix + "1kGP_high_coverage_Illumina.chr1.filtered.vcf.gz",
+                size=0,
+                url="https://example.invalid/x",
+            )
+        ],
+    )
+    # main passes allow_mirror=(args.prefix is None); mirror the same here.
+    resolved, objs = dl.resolve_release_objects(spec, allow_mirror=True)
+    assert resolved == spec.ebi_mirror_prefix
+    assert "recalibrated_variants" not in " ".join(o.filename for o in objs)
