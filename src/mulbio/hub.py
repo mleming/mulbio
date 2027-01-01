@@ -335,6 +335,70 @@ def download_cadd_from_hf(
     ) from last_err
 
 
+def _norm_cadd_chrom(chrom: str | int) -> str:
+    if isinstance(chrom, int):
+        if chrom == 23:
+            return "X"
+        if chrom == 24:
+            return "Y"
+        return str(chrom)
+    c = str(chrom).strip()
+    return c[3:] if c.lower().startswith("chr") else c
+
+
+def download_cadd_chrom_from_hf(
+    chrom: str | int,
+    spec: str = "hf",
+    *,
+    revision: str = "main",
+    cache_dir: Path | str | None = None,
+    token: str | None = None,
+    local_files_only: bool = False,
+) -> tuple[Path, Path | None]:
+    """Download and cache a single chromosome CADD shard (`bgzip/chr<C>.tsv.gz` + optional `.tbi`)."""
+    repo_id, _ = parse_cadd_hf_spec(spec)
+    c = _norm_cadd_chrom(chrom)
+    gz_rel = f"bgzip/chr{c}.tsv.gz"
+    tbi_rel = f"bgzip/chr{c}.tsv.gz.tbi"
+    cache_str = str(cache_dir) if cache_dir is not None else None
+
+    last_err: Exception | None = None
+    for repo_type in ("dataset", "model"):
+        try:
+            gz_local = Path(
+                hf_hub_download(
+                    repo_id=repo_id,
+                    filename=gz_rel,
+                    repo_type=repo_type,
+                    revision=revision,
+                    cache_dir=cache_str,
+                    token=token,
+                    local_files_only=local_files_only,
+                )
+            )
+            tbi_local: Path | None = None
+            try:
+                tbi_local = Path(
+                    hf_hub_download(
+                        repo_id=repo_id,
+                        filename=tbi_rel,
+                        repo_type=repo_type,
+                        revision=revision,
+                        cache_dir=cache_str,
+                        token=token,
+                        local_files_only=local_files_only,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                tbi_local = None
+            return gz_local, tbi_local
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+    raise RuntimeError(
+        f"Failed to fetch CADD shard {gz_rel!r} from Hugging Face repo {repo_id!r}: {last_err}"
+    ) from last_err
+
+
 def upload_cadd_to_hf(
     local_path: Path | str,
     repo_id: str | None = None,
