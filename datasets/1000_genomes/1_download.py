@@ -67,6 +67,11 @@ class ReleaseSpec:
     description: str
     candidate_prefixes: tuple[str, ...]
     metadata_keys: tuple[tuple[str, ...], ...]
+    # Where to search when every candidate prefix has gone stale. 1000 Genomes
+    # reorganises its working directories, so a hardcoded release path is a
+    # time bomb: `20220422_3202_phased_SNV_INDEL_SV/` was listed here for months
+    # after it stopped existing, and the run died with nothing to act on.
+    discovery_root: str = "1000G_2504_high_coverage/working/"
 
 
 RELEASES: dict[str, ReleaseSpec] = {
@@ -75,6 +80,10 @@ RELEASES: dict[str, ReleaseSpec] = {
         genome_build="GRCh38",
         description="NYGC 30x High-Coverage GRCh38 Phased SNV+INDEL+SV (3,202 samples)",
         candidate_prefixes=(
+            # Listed first because a probe of the live bucket on 2027-01-01 found
+            # it under `working/`; the two below were not there at all, and the
+            # bucket has no `data_collections/` at its root.
+            "1000G_2504_high_coverage/working/20201028_3202_phased/",
             "1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
             "data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
         ),
@@ -619,8 +628,105 @@ def describe_release_lookup(spec: ReleaseSpec) -> str:
             lines.append(f"      {parent or '<bucket root>'} contains: {shown}")
     return "\n".join(lines)
 
-def resolve_release_objects(spec: ReleaseSpec) -> tuple[str, list[S3ObjectInfo]]:
-    """Find the active S3 prefix for `spec` and return `(resolved_prefix, objects)`."""
+def _rank_discovered_prefix(prefix: str) -> tuple[int, str]:
+    """Order discovered prefixes: phased callsets first, then newest by date.
+
+    Args:
+        prefix: A key prefix such as `.../working/20201028_3202_phased/`.
+
+    Returns:
+        A sort key; larger sorts first under `reverse=True`.
+    """
+    leaf = prefix.rstrip("/").rsplit("/", 1)[-1].lower()
+    phased = 1 if "phased" in leaf and "unphased" not in leaf else 0
+    stamp = re.match(r"(\d{8})", leaf)
+    return (phased, stamp.group(1) if stamp else "")
+
+
+def discover_release_prefixes(
+    spec: ReleaseSpec, max_depth: int = 2, max_prefixes: int = 40
+) -> list[tuple[str, int]]:
+    """Search `spec.discovery_root` for prefixes that hold `.vcf.gz` objects.
+
+    Used only once the declared `candidate_prefixes` have all come up empty. The
+    search is breadth-first and bounded, so a reorganised bucket costs a handful
+    of list calls rather than a walk of the whole collection.
+
+    Args:
+        spec: The release being resolved.
+        max_depth: How many directory levels below `discovery_root` to descend.
+        max_prefixes: Hard ceiling on prefixes visited; each visit costs up to
+            two list calls (objects, then sub-directories). Depth alone is not a
+            bound:
+            `1000G_2504_high_coverage/data/` holds one directory per sample, so a
+            breadth-first walk rooted anywhere near it issues thousands of
+            requests and looks like a hang. `working/` is small, but the ceiling
+            keeps a reorganised bucket from turning this into one.
+
+    Returns:
+        `(prefix, vcf_count)` pairs, phased callsets first and newest first.
+        Empty if nothing in the subtree holds VCFs.
+    """
+    found: list[tuple[str, int]] = []
+    queue: list[tuple[str, int]] = [(spec.discovery_root, 0)]
+    seen: set[str] = set()
+    while queue:
+        prefix, depth = queue.pop(0)
+        if prefix in seen or depth > max_depth:
+            continue
+        if len(seen) >= max_prefixes:
+            print(
+                f"[1_download] Discovery stopped after {max_prefixes} prefixes; "
+                f"pass --prefix to name the release directory directly.",
+                file=sys.stderr,
+            )
+            break
+        seen.add(prefix)
+        try:
+            objs = list_s3_prefix_https(prefix)
+        except Exception:  # noqa: BLE001 - a dead branch must not abort the search
+            continue
+        n_vcf = sum(1 for o in objs if o.filename.endswith(".vcf.gz"))
+        if n_vcf:
+            found.append((prefix, n_vcf))
+            continue
+        try:
+            subs = list_s3_subprefixes(prefix)
+        except Exception:  # noqa: BLE001 - same
+            continue
+        queue.extend((sub, depth + 1) for sub in subs)
+    found.sort(key=lambda pair: _rank_discovered_prefix(pair[0]), reverse=True)
+    return found
+
+def resolve_release_objects(
+    spec: ReleaseSpec, override_prefix: str | None = None, discover: bool = True
+) -> tuple[str, list[S3ObjectInfo]]:
+    """Find the active S3 prefix for `spec` and return `(resolved_prefix, objects)`.
+
+    Args:
+        spec: The release to resolve.
+        override_prefix: Use this prefix instead of searching. Fails loudly if it
+            holds no `.vcf.gz`, rather than falling back and hiding the typo.
+        discover: When the declared prefixes are all empty, search
+            `spec.discovery_root` for one that is not. The bucket gets
+            reorganised, so this is what keeps a stale constant from stopping a
+            multi-day download.
+
+    Returns:
+        `(prefix, objects)` for the first prefix holding VCFs.
+
+    Raises:
+        RuntimeError: If no prefix yields any `.vcf.gz`.
+    """
+    if override_prefix:
+        prefix = override_prefix if override_prefix.endswith("/") else override_prefix + "/"
+        objs = list_s3_prefix_https(prefix)
+        if not any(o.filename.endswith(".vcf.gz") for o in objs):
+            raise RuntimeError(
+                f"--prefix {prefix!r} listed {len(objs)} object(s) and no .vcf.gz."
+            )
+        return prefix, objs
+
     last_err: Exception | None = None
     for prefix in spec.candidate_prefixes:
         try:
@@ -629,6 +735,15 @@ def resolve_release_objects(spec: ReleaseSpec) -> tuple[str, list[S3ObjectInfo]]
                 return prefix, objs
         except Exception as exc:
             last_err = exc
+
+    if discover:
+        for prefix, n_vcf in discover_release_prefixes(spec):
+            print(
+                f"[1_download] Declared prefixes hold no VCFs; discovered "
+                f"{prefix} with {n_vcf} .vcf.gz. Using it.",
+                file=sys.stderr,
+            )
+            return prefix, list_s3_prefix_https(prefix)
     detail = describe_release_lookup(spec)
     cause = f"last error: {last_err}" if last_err is not None else (
         "no request failed, so the prefixes listed cleanly and simply hold no .vcf.gz"
@@ -721,6 +836,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-download files even if already present and verified.",
     )
+    parser.add_argument(
+        "--prefix",
+        default=None,
+        help=(
+            "S3 key prefix to pull VCFs from, bypassing the release's built-in "
+            "candidates and the discovery search. Use when the bucket has been "
+            "reorganised and you already know the new path."
+        ),
+    )
     args = parser.parse_args(argv)
 
     raw_dir = cohort_raw_dir(__file__, args.dest)
@@ -731,7 +855,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[1_download] Querying s3://{S3_BUCKET} ({S3_REGION}) for release={spec.name} ({spec.genome_build}) ..."
     )
-    resolved_prefix, prefix_objects = resolve_release_objects(spec)
+    resolved_prefix, prefix_objects = resolve_release_objects(spec, args.prefix)
     selected_objs, missing_chroms = select_chromosome_objects(
         prefix_objects,
         requested_chroms=requested_chroms,
@@ -750,6 +874,18 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     metadata_objs = [] if args.no_metadata else resolve_metadata_objects(spec)
+    if not args.no_metadata and not metadata_objs:
+        # Silent until now: the plan simply carried no panel. `2_preprocess
+        # --unrelated-only` needs `integrated_call_samples_v3.20130502.ALL.panel`
+        # to cut 3,202 samples down to the 2,504 unrelated founders, and would
+        # fail only after this download had finished.
+        print(
+            "[1_download] WARNING: none of the release's metadata keys resolved, so no "
+            "`.panel` file will be fetched. `2_preprocess.py --unrelated-only` needs it; "
+            "re-run with --prefix/--release pointing at a release whose metadata exists, "
+            "or fetch the panel by hand.",
+            file=sys.stderr,
+        )
     plan: list[S3ObjectInfo] = []
     seen_filenames: set[str] = set()
     for item in (*metadata_objs, *selected_objs):

@@ -163,3 +163,180 @@ def test_a_prefix_that_does_hold_vcfs_still_resolves(
     resolved, objs = dl.resolve_release_objects(spec)
     assert resolved == first
     assert len(objs) == 1 and objs[0].filename.endswith(".vcf.gz")
+
+
+# --- recovering from a bucket reorganisation --------------------------------
+
+
+def _tree_router(tree: dict[str, tuple[list[str], list[str]]]):
+    """Serve a canned bucket: prefix -> (subdirs, keys)."""
+
+    def router(prefix: str) -> bytes:
+        dirs, keys = tree.get(prefix, ([], []))
+        return _listing(keys, tuple(dirs))
+
+    return router
+
+
+# The layout the probe found on 2027-01-01, shifted to a date stamp that is NOT in
+# `candidate_prefixes`. That is the point: these tests must exercise the discovery
+# search, so the tree must not contain a declared prefix. Using the real stamp here
+# would silently test the candidate list instead the moment it gets added.
+_MOVED_TREE = {
+    "1000G_2504_high_coverage/working/": (
+        [
+            "1000G_2504_high_coverage/working/20260815_3202_phased/",
+            "1000G_2504_high_coverage/working/20260815_3202_raw_GT_with_annot/",
+        ],
+        [],
+    ),
+    "1000G_2504_high_coverage/working/20260815_3202_phased/": (
+        [],
+        ["1000G_2504_high_coverage/working/20260815_3202_phased/chr1.phased.vcf.gz"],
+    ),
+    "1000G_2504_high_coverage/working/20260815_3202_raw_GT_with_annot/": (
+        [],
+        ["1000G_2504_high_coverage/working/20260815_3202_raw_GT_with_annot/chr1.raw.vcf.gz"],
+    ),
+}
+
+
+def test_discovery_finds_the_release_after_it_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The declared prefixes are dead; the run must still proceed."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    _fake_s3(dl, monkeypatch, _tree_router(_MOVED_TREE))
+
+    resolved, objs = dl.resolve_release_objects(spec)
+    assert resolved == "1000G_2504_high_coverage/working/20260815_3202_phased/"
+    assert objs and all(o.filename.endswith(".vcf.gz") for o in objs)
+
+
+def test_discovery_prefers_phased_over_raw_genotypes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both directories hold VCFs; the phased callset is the one this project wants."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    _fake_s3(dl, monkeypatch, _tree_router(_MOVED_TREE))
+
+    ranked = dl.discover_release_prefixes(spec)
+    assert ranked[0][0].endswith("20260815_3202_phased/")
+    assert any(p.endswith("20260815_3202_raw_GT_with_annot/") for p, _ in ranked)
+
+
+def test_discovery_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`discover=False` must still raise the diagnostic error, not silently recover."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    _fake_s3(dl, monkeypatch, _tree_router(_MOVED_TREE))
+
+    with pytest.raises(RuntimeError) as err:
+        dl.resolve_release_objects(spec, discover=False)
+    assert "listed 0 objects" in str(err.value)
+
+
+def test_an_explicit_prefix_wins_and_is_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--prefix` bypasses the search, but a prefix with no VCFs fails loudly."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    _fake_s3(dl, monkeypatch, _tree_router(_MOVED_TREE))
+
+    good = "1000G_2504_high_coverage/working/20260815_3202_phased/"
+    resolved, objs = dl.resolve_release_objects(spec, override_prefix=good.rstrip("/"))
+    assert resolved == good and objs
+
+    with pytest.raises(RuntimeError, match="no .vcf.gz"):
+        dl.resolve_release_objects(
+            spec, override_prefix="1000G_2504_high_coverage/working/"
+        )
+
+
+def test_discovery_does_not_mask_a_total_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If every request fails, the error must say so rather than report an empty bucket."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    _fake_s3(dl, monkeypatch, lambda prefix: OSError("connection refused"))
+
+    with pytest.raises(RuntimeError) as err:
+        dl.resolve_release_objects(spec)
+    assert "request failed" in str(err.value)
+
+
+def test_the_confirmed_prefix_resolves_without_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`20201028_3202_phased/` was confirmed live, so it must resolve from the
+    declared candidates alone -- no search, even with discovery disabled."""
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    confirmed = "1000G_2504_high_coverage/working/20201028_3202_phased/"
+    assert confirmed in spec.candidate_prefixes
+
+    _fake_s3(
+        dl,
+        monkeypatch,
+        _tree_router({confirmed: ([], [confirmed + "chr22.phased.vcf.gz"])}),
+    )
+    resolved, objs = dl.resolve_release_objects(spec, discover=False)
+    assert resolved == confirmed and objs
+
+
+def test_discovery_stops_rather_than_walking_a_huge_subtree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Depth is not a bound: a directory-per-sample tree is thousands of requests.
+
+    This is the shape that made the first diagnostic probe look like it had hung.
+    """
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    root = spec.discovery_root
+    wide = {root: ([f"{root}sample_{i:04d}/" for i in range(500)], [])}
+    for i in range(500):
+        sub = f"{root}sample_{i:04d}/"
+        wide[sub] = ([f"{sub}inner/"], [])
+
+    calls: list[str] = []
+
+    def counting_router(prefix: str) -> bytes:
+        calls.append(prefix)
+        dirs, keys = wide.get(prefix, ([], []))
+        return _listing(keys, tuple(dirs))
+
+    _fake_s3(dl, monkeypatch, counting_router)
+    found = dl.discover_release_prefixes(spec, max_prefixes=10)
+    assert found == []
+    # Two list calls per prefix visited: objects, then sub-directories.
+    assert len(calls) <= 20, f"made {len(calls)} calls despite the ceiling"
+    assert len(set(calls)) <= 10, f"visited {len(set(calls))} prefixes despite the ceiling"
+
+
+def test_missing_metadata_is_reported_not_silent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A plan with no `.panel` must say so while the download can still be redirected.
+
+    `2_preprocess --unrelated-only` needs that file, and used to discover its
+    absence only after the VCFs had finished downloading.
+    """
+    dl = _load_downloader()
+    phased = "1000G_2504_high_coverage/working/20201028_3202_phased/"
+    tree = {
+        phased: (
+            [],
+            [phased + f"CCDG_chr{c}.filtered.shapeit2-duohmm-phased.vcf.gz" for c in (1, 2)],
+        )
+    }
+    _fake_s3(dl, monkeypatch, _tree_router(tree))
+    monkeypatch.setattr(dl, "head_s3_key_https", lambda key, timeout_sec=20.0: None)
+
+    rc = dl.main(["--dry-run", "--dest", str(tmp_path), "--chroms", "1", "2"])
+    assert rc == 0
+    assert "none of the release's metadata keys resolved" in capsys.readouterr().err
