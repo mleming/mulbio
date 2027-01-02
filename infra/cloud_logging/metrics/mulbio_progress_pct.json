@@ -1,0 +1,28 @@
+{
+  "name": "mulbio_progress_pct",
+  "description": "Percent completion (0-100) reported by running MulBio jobs",
+  "filter": "resource.type=\"gce_instance\" AND logName:\"logs/mulbio_jobs\" AND jsonPayload.status=\"PROGRESS\" AND jsonPayload.progress_pct:*",
+  "valueExtractor": "EXTRACT(jsonPayload.progress_pct)",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "DISTRIBUTION",
+    "unit": "%",
+    "labels": [
+      {
+        "key": "job_name",
+        "valueType": "STRING",
+        "description": "MulBio job slug"
+      }
+    ]
+  },
+  "labelExtractors": {
+    "job_name": "EXTRACT(jsonPayload.job_name)"
+  },
+  "bucketOptions": {
+    "linearBuckets": {
+      "numFiniteBuckets": 20,
+      "width": 5.0,
+      "offset": 0.0
+    }
+  }
+}

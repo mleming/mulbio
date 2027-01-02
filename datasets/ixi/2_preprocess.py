@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import os
 import re
 import shutil
@@ -39,7 +38,7 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from mulbio.data.imaging import normalize_body_part  # noqa: E402
-from mulbio.data.utils import write_subject_timeline  # noqa: E402
+from mulbio.data.subject_record import SubjectRecord  # noqa: E402
 from mulbio.inputs import require_nibabel  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
@@ -749,11 +748,8 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
 
-        # Through the shared writer: this payload happens to be complete today,
-        # and routing it keeps it complete if the schema gains a field.
-        tl_path = write_subject_timeline(
+        record = SubjectRecord(
             dataset=DATASET_NAME,
-            tier="2_preprocessed",
             subject_id=sid,
             t0_iso=t0_iso,
             t0_source=(
@@ -761,16 +757,17 @@ def main(argv: list[str] | None = None) -> int:
             ),
             date_shift_note="",
             static_covariates=static_covs,
-            censoring={},
-            modalities_present=["im"],
         )
-        # Cohort-specific provenance; `tensorize` looks events up by `rel_path`.
-        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
-        tl_doc["num_events"] = len(events)
-        tl_doc["events"] = events
-        tmp_tl = subj_dir / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(tl_path)
+        for event in events:
+            rel = str(event.pop("rel_path"))
+            record.add_event(
+                str(event.pop("modality")),
+                rel,
+                days_from_t0=float(event.pop("days_from_t0", 0.0)),
+                acq_date_iso=event.pop("acq_date_iso", None),
+                **event,
+            )
+        record.write()
 
     print(
         f"[DONE] IXI 2_preprocessed ready in {out_dir} | "

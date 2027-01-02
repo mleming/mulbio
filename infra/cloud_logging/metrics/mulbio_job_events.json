@@ -1,0 +1,32 @@
+{
+  "name": "mulbio_job_events",
+  "description": "MulBio detached job lifecycle events (SUBMITTED, RUNNING, SUCCEEDED, FAILED, TERMINATED)",
+  "filter": "resource.type=\"gce_instance\" AND logName:\"logs/mulbio_jobs\" AND jsonPayload.status=(\"SUBMITTED\" OR \"RUNNING\" OR \"SUCCEEDED\" OR \"FAILED\" OR \"TERMINATED\")",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "INT64",
+    "unit": "1",
+    "labels": [
+      {
+        "key": "status",
+        "valueType": "STRING",
+        "description": "Job lifecycle state"
+      },
+      {
+        "key": "job_name",
+        "valueType": "STRING",
+        "description": "MulBio job slug"
+      },
+      {
+        "key": "target_key",
+        "valueType": "STRING",
+        "description": "Dataset or stage target"
+      }
+    ]
+  },
+  "labelExtractors": {
+    "status": "EXTRACT(jsonPayload.status)",
+    "job_name": "EXTRACT(jsonPayload.job_name)",
+    "target_key": "EXTRACT(jsonPayload.target_key)"
+  }
+}

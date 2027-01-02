@@ -1,0 +1,34 @@
+{
+  "name": "mulbio_subjects_done",
+  "description": "Live count of subjects / shards / epochs processed by running MulBio jobs",
+  "filter": "resource.type=\"gce_instance\" AND logName:\"logs/mulbio_jobs\" AND jsonPayload.status=\"PROGRESS\" AND jsonPayload.subjects_done:*",
+  "valueExtractor": "EXTRACT(jsonPayload.subjects_done)",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "DISTRIBUTION",
+    "unit": "1",
+    "labels": [
+      {
+        "key": "job_name",
+        "valueType": "STRING",
+        "description": "MulBio job slug"
+      },
+      {
+        "key": "unit",
+        "valueType": "STRING",
+        "description": "Progress unit (subjects, shards, epochs)"
+      }
+    ]
+  },
+  "labelExtractors": {
+    "job_name": "EXTRACT(jsonPayload.job_name)",
+    "unit": "EXTRACT(jsonPayload.unit)"
+  },
+  "bucketOptions": {
+    "exponentialBuckets": {
+      "numFiniteBuckets": 64,
+      "growthFactor": 1.3,
+      "scale": 1.0
+    }
+  }
+}

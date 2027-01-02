@@ -8,8 +8,8 @@ pixel values to Hounsfield Units (HU), and writes:
 
     2_preprocessed/<subject_id>/
         subject_timeline.json
-        im/brain/t0_rsna_ct_<study_short>.nii.gz
-        im/brain/t0_rsna_ct_<study_short>.json
+        im/brain/<YYYY-MM-DD>_d+00000_rsna_ct_<study_short>.nii.gz
+        im/brain/<YYYY-MM-DD>_d+00000_rsna_ct_<study_short>.json
 
 Usage:
     python3 datasets/rsna_ich/2_preprocess.py --max-subjects 50 --workers 4
@@ -37,10 +37,8 @@ _SRC = REPO_ROOT / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from mulbio.data.utils import (  # noqa: E402
-    STATIC_PLACEHOLDER_T0,
-    write_subject_timeline,
-)
+from mulbio.data.subject_record import SubjectRecord  # noqa: E402
+from mulbio.data.utils import STATIC_PLACEHOLDER_T0  # noqa: E402
 
 DATASET_DIR = Path(__file__).resolve().parent
 DEFAULT_RAW_DIR = DATASET_DIR / "1_raw"
@@ -165,7 +163,10 @@ def _process_series_task(
     subj_dir = out_root / patient_id
     im_dir = subj_dir / "im" / "brain"
     short_uid = study_uid[-12:] if len(study_uid) > 12 else study_uid
-    stem = f"t0_rsna_ct_{short_uid}"
+    # Canonical Tier-2 name: `YYYY-MM-DD_d±NNNNN_<descriptor>`. The previous
+    # `t0_rsna_ct_...` matched neither that nor `static_*`, so Tier-3 had no
+    # way to order these in time and `SubjectRecord` now rejects it.
+    stem = f"{STATIC_PLACEHOLDER_T0}_d+00000_rsna_ct_{short_uid}"
     nii_path = im_dir / f"{stem}.nii.gz"
     meta_path = im_dir / f"{stem}.json"
 
@@ -384,13 +385,12 @@ def main(argv: list[str] | None = None) -> int:
             "Re-run without --out-dir, or symlink the canonical path at the one you want."
         )
 
-    # One write per subject, in the parent: serialised, and through the shared
-    # writer so every field Tier-3 reads is present.
+    # One record per subject, assembled in the parent: the worker processes run
+    # concurrently over one patient's series, so anything they wrote themselves
+    # raced. SubjectRecord also derives modalities_present and refuses a null t0.
     for sid, events in sorted(events_by_subject.items()):
-        ordered = sorted(events, key=lambda e: str(e.get("rel_path", "")))
-        tl_path = write_subject_timeline(
+        record = SubjectRecord(
             dataset="rsna_ich",
-            tier="2_preprocessed",
             subject_id=sid,
             t0_iso=STATIC_PLACEHOLDER_T0,
             t0_source="rsna_ich_synthetic_epoch",
@@ -398,16 +398,16 @@ def main(argv: list[str] | None = None) -> int:
                 "RSNA-ICH publishes no acquisition dates; every study is anchored "
                 "to a shared synthetic epoch at a zero day-offset."
             ),
-            static_covariates={},
-            censoring={},
-            modalities_present=["im"],
         )
-        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
-        tl_doc["num_events"] = len(ordered)
-        tl_doc["events"] = ordered
-        tmp_tl = tl_path.parent / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(tl_path)
+        for event in events:
+            rel = str(event.pop("rel_path"))
+            record.add_event(
+                str(event.pop("modality")),
+                rel,
+                days_from_t0=float(event.pop("days_from_t0", 0.0)),
+                **event,
+            )
+        record.write()
 
     print(
         f"[DONE] RSNA ICH preprocessing complete: {dict(counts)}; "

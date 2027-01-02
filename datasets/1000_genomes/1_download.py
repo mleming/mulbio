@@ -485,7 +485,11 @@ def download_s3_object(
 ) -> bool:
     """Download one S3 object atomically into `dest_path`. Returns True if newly downloaded."""
     if dest_path.is_file() and not force:
-        if obj.size == 0 or dest_path.stat().st_size == obj.size:
+        # `obj.size == 0` means the listing gave back no size, which is not
+        # evidence the local copy is good. Treating it as a match authorized a
+        # skip, and verification then failed against the local file -- reporting a
+        # listing problem as "your file is truncated".
+        if obj.size > 0 and dest_path.stat().st_size == obj.size:
             verify_bgzf_and_size(dest_path, obj.size)
             print(
                 f"[1_download] SKIP {dest_path.name} ({obj.size / (1024**2):.1f} MB already verified)"
@@ -844,9 +848,33 @@ def resolve_release_objects(
 
     if discover:
         for prefix, n_vcf in discover_release_prefixes(spec):
+            owner = next(
+                (
+                    other
+                    for other in RELEASES.values()
+                    if other.name != spec.name and prefix in other.candidate_prefixes
+                ),
+                None,
+            )
+            if owner is not None:
+                # Recovering from a reorganised bucket is one thing; quietly handing
+                # back a different callset is another. The 20201028 release is
+                # shapeit2-duohmm phased SNV+INDEL with no structural variants, so
+                # standing in for the SNV+INDEL+SV panel would change the science,
+                # not just the path. Discovery is a path search, not a data choice.
+                raise RuntimeError(
+                    f"Release {spec.name!r} has no VCFs at its declared prefixes, and "
+                    f"the only candidate found was {prefix}, which belongs to release "
+                    f"{owner.name!r} ({owner.description}).\n"
+                    f"  That is a different callset, so it is not substituted "
+                    f"automatically.\n"
+                    f"  Re-run with `--release {owner.name}` to choose it deliberately, "
+                    f"or `--prefix` to name a path."
+                )
             print(
                 f"[1_download] Declared prefixes hold no VCFs; discovered "
-                f"{prefix} with {n_vcf} .vcf.gz. Using it.",
+                f"{prefix} with {n_vcf} .vcf.gz, which matches no other known "
+                f"release. Using it.",
                 file=sys.stderr,
             )
             return prefix, [o for o in list_s3_prefix_https(prefix) if o.size > 0]

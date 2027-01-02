@@ -1,0 +1,29 @@
+# Google Cloud Ops Agent configuration for MulBio detached jobs
+# Install path on VM: /etc/google-cloud-ops-agent/config.yaml
+# Restart after editing: sudo systemctl restart google-cloud-ops-agent
+
+logging:
+  receivers:
+    mulbio_jobs:
+      type: files
+      include_paths:
+        - /home/matthew_j_leming/mulbio/logs/mulbio_jobs.jsonl
+      record_log_file_path: true
+  processors:
+    parse_mulbio_json:
+      type: parse_json
+      time_key: timestamp
+      time_format: "%Y-%m-%dT%H:%M:%S.%f%z"
+    set_mulbio_severity:
+      type: modify_fields
+      fields:
+        severity:
+          move_from: jsonPayload.severity
+  service:
+    pipelines:
+      mulbio_pipeline:
+        receivers:
+          - mulbio_jobs
+        processors:
+          - parse_mulbio_json
+          - set_mulbio_severity

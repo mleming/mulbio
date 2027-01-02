@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -141,6 +142,8 @@ DATA_DIR = (
 CONFIGS_DIR = REPO_ROOT / "configs"
 LOGS_DIR = REPO_ROOT / "logs"
 HISTORY_FILE = LOGS_DIR / "jobs_history.jsonl"
+CLOUD_LOG_FILE = LOGS_DIR / "mulbio_jobs.jsonl"
+WATCH_PROGRESS_SCRIPT = REPO_ROOT / "scripts" / "watch_job_progress.py"
 TRAINER_SCRIPT = REPO_ROOT / "src" / "mulbio" / "training" / "trainer.py"
 CHECKPOINTS_DIR = REPO_ROOT / "checkpoints"
 
@@ -1150,6 +1153,45 @@ def collect_download_credentials(dataset_name: str, dl_flags: Sequence[str]) -> 
     return env_updates
 
 
+def emit_cloud_job_event(
+    *,
+    job_id: str,
+    job_name: str,
+    target_key: str,
+    status: str,
+    pid: int | None = None,
+    exit_code: int | None = None,
+    duration_sec: float | None = None,
+    command: str = "",
+    log_file: str = "",
+    cloud_log_path: Path = CLOUD_LOG_FILE,
+) -> None:
+    """Append a structured JSONL lifecycle record for Google Cloud Ops Agent."""
+    st = status.upper()
+    severity = "ERROR" if st == "FAILED" else ("WARNING" if st == "TERMINATED" else "INFO")
+    record = {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f%z"),
+        "severity": severity,
+        "message": f"mulbio-submit job {job_name} -> {st}",
+        "job_id": job_id,
+        "job_name": job_name,
+        "target_key": target_key,
+        "status": st,
+        "pid": pid,
+        "exit_code": exit_code,
+        "duration_sec": duration_sec,
+        "host": socket.gethostname(),
+        "command": command,
+        "log_file": log_file,
+    }
+    try:
+        cloud_log_path.parent.mkdir(parents=True, exist_ok=True)
+        with cloud_log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
 def launch_detached_job(
     job_slug: str,
     target_key: str,
@@ -1161,20 +1203,63 @@ def launch_detached_job(
     ts_tag = now_utc.strftime("%Y%m%d_%H%M%S")
 
     safe_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", job_slug).strip("_")
-    log_path = LOGS_DIR / f"{safe_slug}_{ts_tag}.log"
+    job_id = f"{safe_slug}_{ts_tag}"
+    log_path = LOGS_DIR / f"{job_id}.log"
     latest_link = LOGS_DIR / f"{safe_slug}_latest.log"
     pid_path = LOGS_DIR / f"{safe_slug}_latest.pid"
+    rel_log_str = str(log_path.relative_to(REPO_ROOT))
 
-    wrapped_bash = (
-        f'echo "[START] job={safe_slug} host=$(hostname) pid=$$ at $(date -Is)"\n'
-        f'echo "[CMD]   {inner_command}"\n'
-        f'echo "------------------------------------------------------------------------"\n'
-        f"{inner_command}\n"
-        f"rc=$?\n"
-        f'echo "------------------------------------------------------------------------"\n'
-        f'echo "[EXIT] code=$rc at $(date -Is)"\n'
-        f"exit $rc\n"
-    )
+    py_q = shlex.quote(sys.executable or "python3")
+    if WATCH_PROGRESS_SCRIPT.is_file():
+        watch_q = shlex.quote(str(WATCH_PROGRESS_SCRIPT))
+        cloud_log_q = shlex.quote(str(CLOUD_LOG_FILE))
+        job_id_q = shlex.quote(job_id)
+        slug_q = shlex.quote(safe_slug)
+        tkey_q = shlex.quote(target_key)
+        rel_log_q = shlex.quote(rel_log_str)
+        cmd_q = shlex.quote(inner_command)
+        wrapped_bash = (
+            "set -o pipefail\n"
+            "_mulbio_start_ts=$(date +%s)\n"
+            "_mulbio_finalized=0\n"
+            "_mulbio_finish() {\n"
+            "  rc=$?\n"
+            '  if [ "$_mulbio_finalized" -eq 1 ]; then return; fi\n'
+            "  _mulbio_finalized=1\n"
+            "  _mulbio_dur=$(( $(date +%s) - _mulbio_start_ts ))\n"
+            '  if [ "$rc" -eq 0 ]; then _st="SUCCEEDED"; '
+            'elif [ "$rc" -eq 143 ] || [ "$rc" -eq 130 ]; then _st="TERMINATED"; '
+            'else _st="FAILED"; fi\n'
+            f"  {py_q} {watch_q} --emit-event --job-id {job_id_q} --job-name {slug_q} "
+            f'--target-key {tkey_q} --status "$_st" --pid $$ --exit-code "$rc" '
+            f'--duration-sec "$_mulbio_dur" --log-file {rel_log_q} '
+            f"--cloud-log {cloud_log_q} --command {cmd_q} >/dev/null 2>&1 || true\n"
+            '  echo "------------------------------------------------------------------------"\n'
+            '  echo "[EXIT] code=$rc at $(date -Is)"\n'
+            "}\n"
+            "trap '_mulbio_finish' EXIT\n"
+            f'echo "[START] job={safe_slug} host=$(hostname) pid=$$ at $(date -Is)"\n'
+            f'echo "[CMD]   {inner_command}"\n'
+            f'echo "------------------------------------------------------------------------"\n'
+            f"{py_q} {watch_q} --emit-event --job-id {job_id_q} --job-name {slug_q} "
+            f"--target-key {tkey_q} --status RUNNING --pid $$ --log-file {rel_log_q} "
+            f"--cloud-log {cloud_log_q} --command {cmd_q} >/dev/null 2>&1 || true\n"
+            f"{{ {inner_command}; }} 2>&1 | {py_q} -u {watch_q} --job-id {job_id_q} "
+            f"--job-name {slug_q} --target-key {tkey_q} --pid $$ --log-file {rel_log_q} "
+            f"--cloud-log {cloud_log_q} --interval 15\n"
+            "exit $?\n"
+        )
+    else:
+        wrapped_bash = (
+            f'echo "[START] job={safe_slug} host=$(hostname) pid=$$ at $(date -Is)"\n'
+            f'echo "[CMD]   {inner_command}"\n'
+            f'echo "------------------------------------------------------------------------"\n'
+            f"{inner_command}\n"
+            f"rc=$?\n"
+            f'echo "------------------------------------------------------------------------"\n'
+            f'echo "[EXIT] code=$rc at $(date -Is)"\n'
+            f"exit $rc\n"
+        )
 
     child_env = os.environ.copy()
     if extra_env:
@@ -1203,14 +1288,26 @@ def launch_detached_job(
 
     history_entry = {
         "submitted_utc": now_utc.isoformat(),
+        "job_id": job_id,
         "pid": proc.pid,
         "job_slug": safe_slug,
         "target_key": target_key,
         "command": inner_command,
-        "log_file": str(log_path.relative_to(REPO_ROOT)),
+        "log_file": rel_log_str,
+        "cloud_log_file": str(CLOUD_LOG_FILE.relative_to(REPO_ROOT)),
     }
     with open(HISTORY_FILE, "a", encoding="utf-8") as hist_fh:
         hist_fh.write(json.dumps(history_entry) + "\n")
+
+    emit_cloud_job_event(
+        job_id=job_id,
+        job_name=safe_slug,
+        target_key=target_key,
+        status="SUBMITTED",
+        pid=proc.pid,
+        command=inner_command,
+        log_file=rel_log_str,
+    )
 
     return proc.pid, log_path, latest_link
 
@@ -3768,6 +3865,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  Command     : {final_cmd}")
         print(f"  Log file    : {rel_log}")
         print(f"  Latest link : {rel_latest}")
+        print(f"  Cloud log   : {CLOUD_LOG_FILE.relative_to(REPO_ROOT)}")
         print("-" * 76)
         print(f"  Watch live  : tail -f {rel_latest}")
         print(

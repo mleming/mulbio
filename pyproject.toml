@@ -39,19 +39,20 @@ dependencies = [
     "nibabel>=5.2",
     "pydicom>=2.4",
     "pypdf>=4.2",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]
 genomics = []  # retained as a no-op alias for backwards compatibility
 imaging = []  # nibabel, pydicom & pypdf are now installed by default
 text = ["transformers>=4.40"]
-api = ["fastapi>=0.111", "uvicorn[standard]>=0.30", "pydantic>=2.7"]
+api = []  # fastapi, uvicorn & pydantic are now installed by default
 pages = ["matplotlib>=3.7"]
 dev = [
     "pytest>=8.0",
     "httpx>=0.27",
-    "fastapi>=0.111",
-    "pydantic>=2.7",
     "ruff>=0.6",
     "mypy>=1.11",
     "mkdocs>=1.6",

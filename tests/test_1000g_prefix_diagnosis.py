@@ -424,3 +424,114 @@ def test_the_declared_mirror_beats_a_discovered_sibling(
     resolved, objs = dl.resolve_release_objects(spec, allow_mirror=True)
     assert resolved == spec.ebi_mirror_prefix
     assert "recalibrated_variants" not in " ".join(o.filename for o in objs)
+
+
+# --- cross-release substitution, and the zero-size skip ----------------------
+
+
+class _StopDownload(Exception):
+    """Raised from a stubbed `ensure_local_space` to prove the skip was not taken."""
+
+
+def test_discovery_refuses_to_substitute_another_releases_callset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery searches for a moved path, not for a stand-in dataset.
+
+    `nygc_30x_grch38` is the SNV+INDEL+SV panel. The 20201028 callset is
+    shapeit2-duohmm phased SNV+INDEL with no structural variants, and it lives in
+    the bucket under its own release. Before this guard, a probe that found only
+    20201028 would hand it back with a reassuring "Using it." -- the run would
+    then train on a different callset than the one named, with nothing in the log
+    saying so.
+    """
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    other = dl.RELEASES["nygc_30x_snv_indel"]
+    foreign = other.candidate_prefixes[0]
+
+    # Declared prefixes list clean but empty; the only VCFs anywhere are the
+    # other release's.
+    tree = {
+        foreign: ([], [foreign + f"CCDG_chr{c}.shapeit2-duohmm-phased.vcf.gz" for c in (1, 2)])
+    }
+    _fake_s3(dl, monkeypatch, _tree_router(tree))
+    monkeypatch.setattr(
+        dl, "discover_release_prefixes", lambda _spec, **_kw: [(foreign, 2)]
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        dl.resolve_release_objects(spec)
+
+    message = str(excinfo.value)
+    assert foreign in message
+    assert "nygc_30x_snv_indel" in message
+    assert "not substituted automatically" in message
+    # It must say how to get the data deliberately, not just refuse.
+    assert "--release nygc_30x_snv_indel" in message
+
+
+def test_discovery_still_accepts_a_genuinely_moved_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard must reject only another release's path, not every discovery.
+
+    Without this, the fix above would turn a working recovery path into a hard
+    failure whenever the bucket is reorganised.
+    """
+    dl = _load_downloader()
+    spec = dl.RELEASES["nygc_30x_grch38"]
+    moved = "1000G_2504_high_coverage/working/20990101_3202_relocated/"
+    assert not any(
+        moved in r.candidate_prefixes for r in dl.RELEASES.values()
+    ), "the test prefix must belong to no release"
+
+    keys = [moved + f"1kGP_high_coverage_Illumina.chr{c}.filtered.vcf.gz" for c in (1, 2)]
+    _fake_s3(dl, monkeypatch, _tree_router({moved: ([], keys)}))
+    monkeypatch.setattr(dl, "discover_release_prefixes", lambda _spec, **_kw: [(moved, 2)])
+
+    prefix, objects = dl.resolve_release_objects(spec)
+    assert prefix == moved
+    assert len(objects) == 2
+
+
+def test_a_sizeless_listing_does_not_authorize_a_skip(tmp_path: Path) -> None:
+    """A listing that reports size 0 is missing information, not a match.
+
+    The old guard read `obj.size == 0 or <sizes match>`, so a sizeless listing
+    short-circuited to "already verified" and then ran `verify_bgzf_and_size`
+    against the local file. A user whose listing came back sizeless was told
+    their *file* was truncated -- the one thing the evidence did not show.
+    """
+    dl = _load_downloader()
+    dest = tmp_path / "chr1.vcf.gz"
+    _bgzf_stub(dest)
+
+    calls: list[str] = []
+    # If the skip branch is taken, the function returns before reaching here.
+    dl_ensure = dl.ensure_local_space
+
+    def tracking_ensure(*args: Any, **kwargs: Any) -> Any:
+        calls.append("ensure")
+        raise _StopDownload
+
+    dl.ensure_local_space = tracking_ensure  # type: ignore[attr-defined]
+    try:
+        obj = dl.S3ObjectInfo(key="x/chr1.vcf.gz", size=0, url="https://example/chr1.vcf.gz")
+        with pytest.raises(_StopDownload):
+            dl.download_s3_object(obj, dest, backend="https", min_free_gb=0.0)
+    finally:
+        dl.ensure_local_space = dl_ensure  # type: ignore[attr-defined]
+
+    assert calls == ["ensure"], "a sizeless listing must not short-circuit to SKIP"
+
+
+def test_a_matching_size_still_skips(tmp_path: Path) -> None:
+    """The fix must not turn every re-run into a re-download."""
+    dl = _load_downloader()
+    dest = tmp_path / "chr1.vcf.gz"
+    _bgzf_stub(dest)
+    size = dest.stat().st_size
+
+    obj = dl.S3ObjectInfo(key="x/chr1.vcf.gz", size=size, url="https://example/chr1.vcf.gz")
+    assert dl.download_s3_object(obj, dest, backend="https", min_free_gb=0.0) is False

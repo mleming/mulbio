@@ -25,7 +25,22 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASETS = REPO_ROOT / "datasets"
 
-CANONICAL_WRITERS = {"write_subject_timeline", "upsert_subject_timeline"}
+# The standard is a class a cohort fills and writes once. `SubjectRecord.write`
+# owns the schema, derives `modalities_present` from the events, validates every
+# filename against the temporal convention, and refuses a null `t0_iso` -- so a
+# cohort that uses it cannot produce the defects the older writers allowed.
+RECORD_CLASS = "SubjectRecord"
+RECORD_WRITE = "write"
+# The lower-level writers, still correct but easy to call incompletely: they take
+# `modalities_present` as an argument, which is how two cohorts got it wrong.
+LEGACY_WRITERS = {"write_subject_timeline", "upsert_subject_timeline"}
+CANONICAL_WRITERS = LEGACY_WRITERS | {RECORD_CLASS}
+
+# Cohorts still on a legacy writer. This list may shrink and never grow: a new
+# cohort has no reason to start on the old path.
+NOT_YET_ON_SUBJECT_RECORD: frozenset[str] = frozenset(
+    {"adni", "cptac", "eicu", "hgdp", "hirid", "mimic_iv", "oasis"}
+)
 TIMELINE_FILE = "subject_timeline.json"
 # Fields that appear in a timeline and essentially nowhere else.
 TIMELINE_ONLY_FIELDS = {
@@ -136,3 +151,42 @@ def test_the_exemptions_name_real_cohorts() -> None:
 def test_the_parametrization_is_not_empty() -> None:
     """Without this, deleting the glob would make every case above vanish silently."""
     assert len(PREPROCESSORS) >= 10, COHORT_IDS
+
+
+@pytest.mark.parametrize("script", PREPROCESSORS, ids=COHORT_IDS)
+def test_the_cohort_uses_the_subject_record_class(script: Path) -> None:
+    """The standard is `SubjectRecord`; the legacy writers are a recorded debt.
+
+    Checking for the class rather than for a set of function names is the point:
+    a cohort can call `write_subject_timeline` with `modalities_present=["im"]`
+    hardcoded and be wrong, which is exactly what `abide` and `openneuro` did.
+    `SubjectRecord` derives that field, so using it is evidence, not a gesture.
+    """
+    cohort = script.parent.name
+    if cohort in NO_TIMELINE_EXPECTED:
+        pytest.skip(f"{cohort} writes no Tier-2 timeline")
+    source = script.read_text(encoding="utf-8")
+    uses_record = RECORD_CLASS in _calls(ast.parse(source))
+    if cohort in NOT_YET_ON_SUBJECT_RECORD:
+        assert not uses_record, (
+            f"{cohort} now uses {RECORD_CLASS}; remove it from "
+            "NOT_YET_ON_SUBJECT_RECORD so it cannot slip back."
+        )
+        return
+    assert uses_record, (
+        f"{cohort}/2_preprocess.py does not construct {RECORD_CLASS}. Fill one and "
+        f"call .{RECORD_WRITE}() so the schema, modalities_present and the filename "
+        "convention are enforced at the source rather than audited afterwards."
+    )
+
+
+def test_the_migration_debt_names_real_cohorts() -> None:
+    """A stale entry would excuse a future cohort that reuses the name."""
+    stale = sorted(NOT_YET_ON_SUBJECT_RECORD - set(COHORT_IDS))
+    assert not stale, f"debt entries for cohorts with no 2_preprocess.py: {stale}"
+
+
+def test_the_debt_does_not_overlap_the_timeline_exemptions() -> None:
+    """A cohort cannot be both exempt from writing one and owing a migration."""
+    both = sorted(NOT_YET_ON_SUBJECT_RECORD & set(NO_TIMELINE_EXPECTED))
+    assert not both, f"listed in both NO_TIMELINE_EXPECTED and the debt: {both}"
