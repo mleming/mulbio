@@ -4,86 +4,563 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MulBio — Multimodal Longitudinal Biomedical JEPA</title>
+  <meta name="description" content="Connect genomics, medical scans, lab results, and clinical notes in one shared patient model using Joint-Embedding Predictive Architectures (JEPAs)." />
   <link rel="icon" type="image/png" href="./favicon.png" />
   <link rel="alternate icon" href="./favicon.ico" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #0b0f17;
+      --bg-elev: #0f1623;
       --panel: #131a26;
+      --panel-hover: #172031;
       --border: #233047;
+      --border-strong: #324464;
       --text: #e6edf7;
       --muted: #93a3b8;
+      --subtle: #6b7d96;
       --accent: #4ea1ff;
       --accent-hover: #75b6ff;
+      --indigo: #6366f1;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --pink: #f472b6;
+      --code-bg: #090d14;
+      --radius: 12px;
+      --max-w: 1080px;
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: var(--bg);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(78, 161, 255, 0.14), transparent 70%),
+        radial-gradient(600px 320px at 85% 12%, rgba(99, 102, 241, 0.10), transparent 70%),
+        var(--bg);
       color: var(--text);
-      line-height: 1.6;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
     }
-    .container {
-      max-width: 920px;
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { color: var(--accent-hover); }
+
+    code, pre {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    /* Sticky Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(11, 15, 23, 0.84);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(35, 48, 71, 0.85);
+    }
+    .topbar-inner {
+      max-width: var(--max-w);
       margin: 0 auto;
-      padding: 64px 24px;
+      padding: 0 24px;
+      height: 62px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
     }
-    .eyebrow {
-      font-size: 0.8rem;
-      letter-spacing: 0.08em;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { color: var(--text); }
+    .brand img {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      object-fit: contain;
+    }
+    .version-pill {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.72rem;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(78, 161, 255, 0.12);
+      border: 1px solid rgba(78, 161, 255, 0.3);
+      color: #a9d1ff;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+    .nav-links a {
+      color: var(--muted);
+      transition: color 0.15s ease;
+    }
+    .nav-links a:hover { color: var(--text); }
+    .nav-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+    }
+    .nav-cta {
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: rgba(244, 114, 182, 0.12);
+      border: 1px solid rgba(244, 114, 182, 0.35);
+      color: #fbcfe8 !important;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .nav-cta:hover {
+      background: rgba(244, 114, 182, 0.22);
+      color: #ffffff !important;
+    }
+    .menu-toggle {
+      display: none;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    /* Layout */
+    .container {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+    section.block {
+      padding: 64px 0;
+      border-top: 1px solid rgba(35, 48, 71, 0.65);
+    }
+    section.block:first-of-type {
+      border-top: none;
+    }
+    .section-eyebrow {
+      font-size: 0.76rem;
+      letter-spacing: 0.09em;
       text-transform: uppercase;
       color: var(--accent);
       font-weight: 600;
+      margin-bottom: 8px;
     }
-    h1 {
-      font-size: 2.25rem;
-      margin: 8px 0 16px;
+    h2 {
+      font-size: 1.7rem;
+      margin: 0 0 12px;
       letter-spacing: -0.02em;
+      line-height: 1.25;
     }
-    .lead {
+    .section-lead {
+      color: var(--muted);
+      font-size: 1rem;
+      max-width: 720px;
+      margin: 0 0 32px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 56px;
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .hero h1 {
+      font-size: 2.65rem;
+      line-height: 1.14;
+      margin: 10px 0 18px;
+      letter-spacing: -0.03em;
+    }
+    .hero .lead {
       color: var(--muted);
       font-size: 1.08rem;
-      max-width: 720px;
-      margin-bottom: 36px;
+      margin: 0 0 26px;
+      max-width: 600px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 9px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+      cursor: pointer;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      color: #ffffff;
+      border: 1px solid rgba(147, 197, 253, 0.35);
+      box-shadow: 0 6px 20px rgba(59, 130, 246, 0.25);
+    }
+    .btn-primary:hover {
+      color: #ffffff;
+      filter: brightness(1.08);
+    }
+    .btn-secondary {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover {
+      background: var(--panel-hover);
+      border-color: var(--accent);
+      color: #ffffff;
     }
     .badges {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 40px;
     }
     .badge {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.78rem;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.76rem;
       padding: 4px 10px;
       border-radius: 999px;
-      background: #182233;
+      background: #151f30;
       border: 1px solid var(--border);
       color: #bfd4f2;
     }
-    .grid {
+    .hero-visual {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 45%, rgba(78, 161, 255, 0.12), rgba(19, 26, 38, 0.7) 72%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 24px;
+      text-align: center;
+    }
+    .hero-visual img {
+      max-width: 196px;
+      width: 100%;
+      height: auto;
+      display: block;
+      margin-bottom: 14px;
+      filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.45));
+    }
+    .hero-caption {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin: 0;
+    }
+    .hero-caption strong { color: var(--text); }
+
+    /* Cards & Grids */
+    .grid-2 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 18px;
     }
-    a.card {
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+    }
+    .panel h3 {
+      font-size: 1.05rem;
+      margin: 0 0 8px;
+      color: var(--text);
+    }
+    .panel p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+    .pill-tag {
+      display: inline-block;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      background: rgba(78, 161, 255, 0.12);
+      color: #93c5fd;
+      border: 1px solid rgba(78, 161, 255, 0.25);
+    }
+    .pill-tag.emerald {
+      background: rgba(52, 211, 153, 0.12);
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.25);
+    }
+    .pill-tag.indigo {
+      background: rgba(99, 102, 241, 0.14);
+      color: #a5b4fc;
+      border-color: rgba(99, 102, 241, 0.3);
+    }
+    .pill-tag.amber {
+      background: rgba(251, 191, 36, 0.12);
+      color: #fde68a;
+      border-color: rgba(251, 191, 36, 0.25);
+    }
+
+    /* Pipeline stages */
+    .stage-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 18px 20px;
+      position: relative;
+    }
+    .stage-num {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .stage-card h3 {
+      font-size: 0.98rem;
+      margin: 0 0 6px;
+    }
+    .stage-card p {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .diagram-box {
+      margin-top: 22px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      text-align: center;
+    }
+    .diagram-box img {
+      max-width: 100%;
+      height: auto;
       display: block;
+      margin: 0 auto;
+    }
+    .diagram-caption {
+      margin-top: 10px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Download & Install */
+    .download-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .dl-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      color: inherit;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .dl-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+      color: inherit;
+    }
+    .dl-title {
+      font-weight: 600;
+      font-size: 0.98rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .dl-card p {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn.active {
+      background: rgba(78, 161, 255, 0.16);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .code-wrap {
+      position: relative;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: rgba(255, 255, 255, 0.025);
+      border-bottom: 1px solid rgba(35, 48, 71, 0.8);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .copy-btn {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: "Inter", sans-serif;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .copy-btn:hover {
+      border-color: var(--accent);
+      background: var(--panel-hover);
+    }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-size: 0.84rem;
+      line-height: 1.55;
+      color: #dbeafe;
+    }
+    .code-comment { color: #64748b; }
+
+    .step-list {
+      display: grid;
+      gap: 18px;
+      margin-top: 24px;
+    }
+    .step-item {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+    .step-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .step-badge {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: rgba(78, 161, 255, 0.18);
+      border: 1px solid rgba(78, 161, 255, 0.45);
+      color: #bfdbfe;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .step-item h3 {
+      margin: 0;
+      font-size: 1rem;
+    }
+    .step-item p {
+      margin: 0 0 12px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .step-item .code-wrap { margin-bottom: 0; }
+
+    .callout {
+      margin-top: 22px;
+      padding: 16px 20px;
+      border-radius: 10px;
+      background: rgba(78, 161, 255, 0.08);
+      border: 1px solid rgba(78, 161, 255, 0.28);
+      font-size: 0.89rem;
+      color: var(--muted);
+    }
+    .callout strong { color: var(--text); }
+
+    /* Resource Link Cards */
+    a.card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
       text-decoration: none;
       color: inherit;
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: var(--radius);
       padding: 22px 24px;
-      transition: border-color 0.15s ease, transform 0.15s ease;
+      transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
     }
     a.card:hover {
       border-color: var(--accent);
+      background: var(--panel-hover);
       transform: translateY(-2px);
+      color: inherit;
     }
     .card-title {
-      font-size: 1.12rem;
+      font-size: 1.05rem;
       font-weight: 600;
       margin: 0 0 8px;
       display: flex;
@@ -94,62 +571,515 @@
     .card-arrow { color: var(--accent); }
     .card p {
       margin: 0;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
       color: var(--muted);
+    }
+    .card code {
+      font-size: 0.82rem;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #cfe3ff;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 0 48px;
+      color: var(--subtle);
+      font-size: 0.84rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .footer-links a { color: var(--muted); }
+    .footer-links a:hover { color: var(--text); }
+
+    /* Responsive */
+    @media (max-width: 880px) {
+      .hero {
+        grid-template-columns: 1fr;
+        padding: 44px 0 36px;
+        gap: 28px;
+      }
+      .hero h1 { font-size: 2.15rem; }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3, .download-strip { grid-template-columns: 1fr; }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 760px) {
+      .menu-toggle { display: inline-flex; align-items: center; }
+      .nav-links {
+        display: none;
+        position: absolute;
+        top: 62px;
+        left: 0;
+        right: 0;
+        flex-direction: column;
+        align-items: flex-start;
+        background: rgba(11, 15, 23, 0.97);
+        border-bottom: 1px solid var(--border);
+        padding: 16px 24px 20px;
+        gap: 14px;
+      }
+      .nav-links.open { display: flex; }
+      .nav-divider { display: none; }
     }
   </style>
 </head>
 <body>
-  <main class="container">
-    <div class="eyebrow">Multimodal Biomedical World Modeling</div>
-          <img src="assets/logo.png" alt="MulBio beaver mascot" class="mulbio-hero-logo" style="display:block; margin:0 auto 1.25rem; max-width:180px; width:100%; height:auto;" />
-<h1>MulBio</h1>
-    <p class="lead">
-      Joint-Embedding Predictive Architecture (JEPA) encoding longitudinal neuroimaging,
-      clinical notes, structured EHR trajectories, and whole-genome variants into a unified
-      patient latent space.
-    </p>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img src="assets/logo.png" alt="MulBio mascot" />
+        <span>MulBio</span>
+        <span class="version-pill">v0.1.12</span>
+      </a>
 
-    <div class="badges">
-      <span class="badge">im · ImagingJEPA</span>
-      <span class="badge">ehr_txt · EHRTxtJEPA</span>
-      <span class="badge">ehr_tab · EHRTabJEPA</span>
-      <span class="badge">gen · GenomicJEPA</span>
+      <button class="menu-toggle" id="menuToggle" aria-expanded="false" aria-controls="navLinks">Menu</button>
+
+      <nav class="nav-links" id="navLinks" aria-label="Primary navigation">
+        <a href="#overview">Overview</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#install">Download &amp; Install</a>
+        <a href="#resources">Resources</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <a href="./experiments/">Experiments</a>
+        <a href="./api/">API Docs</a>
+        <a href="https://github.com/mleming/mulbio" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-cta" href="https://github.com/sponsors/mleming" target="_blank" rel="noopener">Sponsor</a>
+      </nav>
     </div>
+  </header>
 
-    <section class="grid">
-      <a class="card" href="./experiments/">
-        <div class="card-title">
-          <span>Stages &amp; Experiments</span>
-          <span class="card-arrow">&rarr;</span>
-        </div>
-        <p>Per-stage metrics and figures for the JEPA trunks, shared latent space and conditioned decoders, plus sanitized MLflow training runs.</p>
-      </a>
+  <main id="top" class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div>
+        <div class="section-eyebrow">Multimodal Biomedical World Modeling</div>
+        <h1>One shared patient model across scans, genomes, labs, and notes.</h1>
+        <p class="lead">
+          <strong>MulBio</strong> trains four modality-specific Joint-Embedding Predictive Architectures (JEPAs)
+          and aligns them into a single continuous-time patient latent space <em>Z</em> &mdash; enabling cross-modal
+          imputation, longitudinal aging rollouts, and right-censored survival modeling even when patient records are incomplete.
+        </p>
 
-      <a class="card" href="./api/">
-        <div class="card-title">
-          <span>Python API Reference</span>
-          <span class="card-arrow">&rarr;</span>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install">Get Started &amp; Install &rarr;</a>
+          <a class="btn btn-secondary" href="https://huggingface.co/mulbio" target="_blank" rel="noopener">Download Weights &#8599;</a>
+          <a class="btn btn-secondary" href="./experiments/">Live Experiments</a>
         </div>
-        <p>Autogenerated module documentation for <code>mulbio</code> models and <code>data</code> pipelines.</p>
-      </a>
 
-      <a class="card" href="https://github.com/mleming/mulbio" target="_blank" rel="noopener">
-        <div class="card-title">
-          <span>GitHub Repository</span>
-          <span class="card-arrow">&#8599;</span>
+        <div class="badges">
+          <span class="badge">im &middot; ImagingJEPA</span>
+          <span class="badge">gen &middot; GenomicJEPA</span>
+          <span class="badge">ehr_tab &middot; EHRTabJEPA</span>
+          <span class="badge">ehr_txt &middot; EHRTxtJEPA</span>
         </div>
-        <p>Source code, longitudinal preprocessing schemas, and Cloud Run tracking infrastructure.</p>
-      </a>
+      </div>
 
-      <a class="card" href="https://github.com/sponsors/mleming" target="_blank" rel="noopener">
-        <div class="card-title">
-          <span>Support Open-Source Development</span>
-          <span class="card-arrow">&#8599;</span>
+      <div class="hero-visual">
+        <img src="assets/logo.png" alt="MulBio beaver mascot" />
+        <p class="hero-caption">
+          <strong>Apache-2.0 Open Source</strong><br />
+          PyTorch &middot; Safetensors &middot; Python 3.10+
+        </p>
+      </div>
+    </section>
+
+    <!-- Explainer / Overview -->
+    <section id="overview" class="block">
+      <div class="section-eyebrow">Overview</div>
+      <h2>Why a unified biomedical latent space?</h2>
+      <p class="section-lead">
+        Clinical data rarely arrives in one tidy format. One visit produces a 3D brain MRI, a blood panel, and a discharge
+        summary, while another cohort only has whole-genome sequencing. MulBio connects these modalities without requiring
+        every patient to have every test.
+      </p>
+
+      <div class="grid-2">
+        <div class="panel">
+          <span class="pill-tag">Cross-Modal Translation</span>
+          <h3>Impute &amp; generate missing modalities</h3>
+          <p>
+            Condition frozen-latent generative decoders on any available subset of 1 to 4 modalities &mdash; for example,
+            synthesizing a 3D brain volume or expected lab trajectory from a patient's genome and clinical history, or
+            creating privacy-safe synthetic cohorts.
+          </p>
         </div>
-        <p>Optional donations via GitHub Sponsors to support software maintenance and documentation. No features, weights, or data are paywalled.</p>
-      </a>
+
+        <div class="panel">
+          <span class="pill-tag emerald">Longitudinal Dynamics</span>
+          <h3>Forecast patient trajectories over time</h3>
+          <p>
+            Step a patient vector forward across elapsed time (&Delta;t) via continuous-time midpoint ODE integration to
+            model aging, disease progression, and discrete-time right-censored survival, guarded by Mahalanobis
+            out-of-distribution drift checks.
+          </p>
+        </div>
+
+        <div class="panel">
+          <span class="pill-tag indigo">Self-Supervised JEPAs</span>
+          <h3>Predict in latent space, not raw pixels</h3>
+          <p>
+            Each encoder predicts masked or future representations against a stop-gradient EMA teacher with VICReg
+            variance regularization &mdash; avoiding token-by-token reconstruction bottlenecks and negative-pair
+            contrastive batch requirements.
+          </p>
+        </div>
+
+        <div class="panel">
+          <span class="pill-tag amber">Built for Real Formats</span>
+          <h3>Direct CLI &amp; terminal inspection</h3>
+          <p>
+            Read standard biomedical formats out of the box (<code>.vcf.gz</code>, <code>.nii.gz</code>, DICOM,
+            tabular CSV/Zarr) and inspect 3D volumes, chest X-rays, or variant windows directly over SSH using
+            <code>mulbio-view</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" class="block">
+      <div class="section-eyebrow">Architecture</div>
+      <h2>Four-stage training &amp; alignment pipeline</h2>
+      <p class="section-lead">
+        Separating unimodal pretraining from cross-modal alignment and decoding lets each trunk scale on large
+        single-modality cohorts before fusing into a shared manifold.
+      </p>
+
+      <div class="grid-4">
+        <div class="stage-card">
+          <div class="stage-num">STAGE 1</div>
+          <h3>Unimodal JEPA Trunks</h3>
+          <p>
+            Independent <code>ImagingJEPA</code> (3D/2D ViT), <code>GenomicJEPA</code> (50 kb Set-BPE + NTv3/CADD windows),
+            and STraTS-style <code>EHRJEPA</code> trunks for tabular labs and clinical notes.
+          </p>
+        </div>
+        <div class="stage-card">
+          <div class="stage-num">STAGE 1.5</div>
+          <h3>Procrustes Pre-Alignment</h3>
+          <p>
+            Closed-form Generalized Orthogonal Procrustes aligns independently trained Stage-1 trunks up to orthogonal
+            rotation using paired multi-modal anchors before fusion.
+          </p>
+        </div>
+        <div class="stage-card">
+          <div class="stage-num">STAGE 2</div>
+          <h3>Fusion &amp; ODE Dynamics</h3>
+          <p>
+            <code>ModalityFusionBlock</code> (PMA cross-attention) pools any 1&ndash;4 modalities into <em>Z</em>, paired
+            with a FiLM-conditioned RK2 ODE predictor and Mahalanobis drift monitor.
+          </p>
+        </div>
+        <div class="stage-card">
+          <div class="stage-num">STAGE 3</div>
+          <h3>Frozen-Latent Decoders</h3>
+          <p>
+            3D spatial autoencoder + Rectified Flow U-Net for sharp neuroimaging, CVAEs for tabular/genomic readouts,
+            autoregressive note decoder, and survival heads.
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <img
+          src="https://raw.githubusercontent.com/mleming/mulbio/main/docs/assets/architecture.png"
+          alt="MulBio Architecture Overview Diagram"
+          loading="lazy"
+        />
+      </div>
+      <p class="diagram-caption">
+        Full model module breakdown and citations are available in
+        <a href="https://github.com/mleming/mulbio/blob/main/src/mulbio/models/README.md" target="_blank" rel="noopener">src/mulbio/models/README.md &#8599;</a>.
+      </p>
+    </section>
+
+    <!-- Download & Installation -->
+    <section id="install" class="block">
+      <div class="section-eyebrow">Download &amp; Quick Start</div>
+      <h2>Install MulBio &amp; run your first prediction</h2>
+      <p class="section-lead">
+        MulBio distributes open-source code and <code>.safetensors</code> model weights only. No real patient records are
+        bundled in the repository or PyPI package.
+      </p>
+
+      <div class="download-strip">
+        <a class="dl-card" href="https://pypi.org/project/mulbio/" target="_blank" rel="noopener">
+          <div class="dl-title">
+            <span>PyPI Package</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Install <code>mulbio</code> (Python 3.10&ndash;3.14) with CLI tools <code>mulbio</code>, <code>mulbio-view</code>, <code>mulbio-train</code>, and <code>mulbio-submit</code>.</p>
+        </a>
+
+        <a class="dl-card" href="https://huggingface.co/mulbio" target="_blank" rel="noopener">
+          <div class="dl-title">
+            <span>Pretrained Weights (HF Hub)</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Browse and download <code>.safetensors</code> checkpoints for all Stage 1&ndash;3 models, auto-cached on first CLI or Python call.</p>
+        </a>
+
+        <a class="dl-card" href="https://github.com/mleming/mulbio/archive/refs/heads/main.zip">
+          <div class="dl-title">
+            <span>Download Source (.zip)</span>
+            <span class="card-arrow">&darr;</span>
+          </div>
+          <p>Grab the latest <code>main</code> branch archive including dataset ETL pipelines, stage configs, and evaluation scripts.</p>
+        </a>
+      </div>
+
+      <!-- Tabbed install box -->
+      <div class="tabs" role="tablist" aria-label="Installation method">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tab-pip">pip + venv (Recommended)</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-uv">uv / pipx (CLI only)</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-src">From Source (Dev)</button>
+      </div>
+
+      <div id="tab-pip" class="tab-panel active">
+        <div class="code-wrap">
+          <div class="code-header">
+            <span>bash &middot; virtual environment</span>
+            <button class="copy-btn" data-copy="code-pip">Copy</button>
+          </div>
+          <pre id="code-pip">python3 -m venv .venv && source .venv/bin/activate
+pip install "mulbio[genomics,imaging]"
+<span class="code-comment"># Optional extras: pip install "mulbio[text,api,pages]"</span></pre>
+        </div>
+      </div>
+
+      <div id="tab-uv" class="tab-panel">
+        <div class="code-wrap">
+          <div class="code-header">
+            <span>bash &middot; isolated CLI tool</span>
+            <button class="copy-btn" data-copy="code-uv">Copy</button>
+          </div>
+          <pre id="code-uv">uv tool install "mulbio[genomics,imaging]"
+<span class="code-comment"># Or with pipx:</span>
+pipx install "mulbio[genomics,imaging]"</pre>
+        </div>
+      </div>
+
+      <div id="tab-src" class="tab-panel">
+        <div class="code-wrap">
+          <div class="code-header">
+            <span>bash &middot; editable source install</span>
+            <button class="copy-btn" data-copy="code-src">Copy</button>
+          </div>
+          <pre id="code-src">git clone https://github.com/mleming/mulbio.git
+cd mulbio
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"</pre>
+        </div>
+      </div>
+
+      <!-- Step-by-step usage -->
+      <div class="step-list">
+        <div class="step-item">
+          <div class="step-head">
+            <span class="step-badge">1</span>
+            <h3>List and download pretrained checkpoints</h3>
+          </div>
+          <p>Checkpoints are fetched from the Hugging Face Hub as <code>.safetensors</code> and cached locally.</p>
+          <div class="code-wrap">
+            <div class="code-header">
+              <span>bash</span>
+              <button class="copy-btn" data-copy="code-step1">Copy</button>
+            </div>
+            <pre id="code-step1">mulbio list
+mulbio download --model mulbio-genomic-jepa-base</pre>
+          </div>
+        </div>
+
+        <div class="step-item">
+          <div class="step-head">
+            <span class="step-badge">2</span>
+            <h3>Run cross-modal inference &amp; inspect outputs in your terminal</h3>
+          </div>
+          <p>Generate synthetic scans, age an existing NIfTI MRI, export the shared latent <em>Z</em>, or view results over SSH with <code>mulbio-view</code>.</p>
+          <div class="code-wrap">
+            <div class="code-header">
+              <span>bash</span>
+              <button class="copy-btn" data-copy="code-step2">Copy</button>
+            </div>
+            <pre id="code-step2"><span class="code-comment"># Generate a synthetic 3D brain volume rolled to age 5</span>
+mulbio --seed 42 --out-age 5 --image -o brain.nii.gz
+
+<span class="code-comment"># Cross-modal translation: encode a VCF genome and decode a brain scan or lab panel</span>
+mulbio --genomics sample.vcf.gz --image --out-age 60 -o brain_60.nii.gz
+mulbio --genomics sample.vcf.gz --ehr-tab -o labs.json
+
+<span class="code-comment"># Inspect 3D volumes or VCF windows directly in your terminal</span>
+mulbio-view brain.nii.gz
+mulbio-view sample.vcf.gz --region chr19:44850000-44950000</pre>
+          </div>
+        </div>
+
+        <div class="step-item">
+          <div class="step-head">
+            <span class="step-badge">3</span>
+            <h3>Load pretrained trunks in Python</h3>
+          </div>
+          <p>Import individual JEPA encoders, the shared latent space, or clinical outcome heads directly into PyTorch.</p>
+          <div class="code-wrap">
+            <div class="code-header">
+              <span>python</span>
+              <button class="copy-btn" data-copy="code-step3">Copy</button>
+            </div>
+            <pre id="code-step3">from mulbio import load_pretrained
+
+genomic_jepa = load_pretrained("mulbio-genomic-jepa-base", device="cpu")
+imaging_jepa = load_pretrained("mulbio-imaging-jepa-base", device="cpu")
+ehr_jepa     = load_pretrained("mulbio-ehr-jepa-base",     device="cpu")
+shared_space = load_pretrained("mulbio-shared-latent-v1",  device="cpu")
+survival     = load_pretrained("mulbio-survival-head-v1",  device="cpu")</pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>No silent random outputs:</strong> If a requested encoder or decoder has no trained weights locally
+        (<code>--weights DIR</code>) or on the Hub, <code>mulbio</code> refuses to run rather than writing random noise.
+        Pass <code>--allow-untrained</code> for smoke-testing; outputs are explicitly stamped with
+        <code>UNTRAINED-WEIGHTS</code> in headers and metadata sidecars.
+      </div>
+    </section>
+
+    <!-- Resources / Portal Links -->
+    <section id="resources" class="block">
+      <div class="section-eyebrow">Explore</div>
+      <h2>Dashboards, documentation &amp; community</h2>
+      <p class="section-lead">
+        Inspect live training curves, browse the autogenerated Python API reference, or dive into cohort preprocessing pipelines.
+      </p>
+
+      <div class="grid-3">
+        <a class="card" href="./experiments/">
+          <div class="card-title">
+            <span>Stages &amp; Experiments</span>
+            <span class="card-arrow">&rarr;</span>
+          </div>
+          <p>Per-stage metrics, benchmark figures, and sanitized MLflow training runs across JEPA trunks, fusion, and decoders.</p>
+        </a>
+
+        <a class="card" href="./api/">
+          <div class="card-title">
+            <span>Python API Reference</span>
+            <span class="card-arrow">&rarr;</span>
+          </div>
+          <p>Autogenerated module documentation for <code>mulbio.models</code>, <code>mulbio.data</code>, <code>mulbio.eval</code>, and <code>mulbio.view</code>.</p>
+        </a>
+
+        <a class="card" href="https://github.com/mleming/mulbio/tree/main/datasets" target="_blank" rel="noopener">
+          <div class="card-title">
+            <span>Dataset Pipelines</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Reproducible 3-tier ETL scripts (<code>1_download</code> &rarr; <code>2_preprocess</code> &rarr; <code>3_tensorize</code>) for MIMIC-IV, 1000 Genomes, ADNI, OASIS, and more.</p>
+        </a>
+
+        <a class="card" href="https://huggingface.co/mulbio" target="_blank" rel="noopener">
+          <div class="card-title">
+            <span>Hugging Face Hub</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Published <code>.safetensors</code> checkpoints, model cards, and CADD genomic annotation shards.</p>
+        </a>
+
+        <a class="card" href="https://github.com/mleming/mulbio" target="_blank" rel="noopener">
+          <div class="card-title">
+            <span>GitHub Repository</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Full source code, stage configs, issue tracker, CI workflows, and Cloud Run tracking infrastructure.</p>
+        </a>
+
+        <a class="card" href="https://github.com/sponsors/mleming" target="_blank" rel="noopener">
+          <div class="card-title">
+            <span>Support Open-Source Development</span>
+            <span class="card-arrow">&#8599;</span>
+          </div>
+          <p>Optional donations via GitHub Sponsors to support software maintenance and documentation. No features, weights, or data are paywalled.</p>
+        </a>
+      </div>
     </section>
   </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>&copy; 2026 Matthew J. Leming &middot; Licensed under <a href="https://github.com/mleming/mulbio/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>. Code and model weights only.</div>
+      <div class="footer-links">
+        <a href="./experiments/">Experiments</a>
+        <a href="./api/">API Reference</a>
+        <a href="https://pypi.org/project/mulbio/" target="_blank" rel="noopener">PyPI</a>
+        <a href="https://huggingface.co/mulbio" target="_blank" rel="noopener">Hugging Face</a>
+        <a href="https://github.com/mleming/mulbio" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/sponsors/mleming" target="_blank" rel="noopener">Sponsor</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Mobile menu toggle
+    const menuToggle = document.getElementById("menuToggle");
+    const navLinks = document.getElementById("navLinks");
+    if (menuToggle && navLinks) {
+      menuToggle.addEventListener("click", () => {
+        const isOpen = navLinks.classList.toggle("open");
+        menuToggle.setAttribute("aria-expanded", String(isOpen));
+      });
+      navLinks.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+          navLinks.classList.remove("open");
+          menuToggle.setAttribute("aria-expanded", "false");
+        });
+      });
+    }
+
+    // Install tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
+        document.querySelectorAll(".tab-panel").forEach((panel) => {
+          panel.classList.toggle("active", panel.id === target);
+        });
+      });
+    });
+
+    // Copy buttons
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-copy");
+        const el = id ? document.getElementById(id) : null;
+        if (!el) return;
+        const text = el.innerText.trim();
+        try {
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = prev; }, 1600);
+        } catch {
+          btn.textContent = "Select & Copy";
+        }
+      });
+    });
+  </script>
 </body>
 </html>
