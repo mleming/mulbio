@@ -29,7 +29,7 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.2",
-    "huggingface-hub>=0.24",
+    "huggingface-hub>=0.26",
     "safetensors>=0.4",
     "numpy>=1.24",
     # Spans both majors: zarr 3 drops `Group.create_dataset`, which only the test

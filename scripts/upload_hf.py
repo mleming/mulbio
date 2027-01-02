@@ -782,6 +782,12 @@ def _strip_safe_numeric_json_fields(text: str) -> str:
                     )
                 ):
                     continue
+                if ks == "git_commit" and isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}(\+dirty)?", v):
+                    continue
+                if ks == "sha256" and isinstance(v, dict) and all(
+                    isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{64}", h) for h in v.values()
+                ):
+                    continue
                 out[k] = _scrub(v)
             return out
         if isinstance(node, list):
