@@ -62,6 +62,7 @@ from mulbio.data.utils import format_dataset_label as _tr_format_dataset_label
 from mulbio.data.utils import parse_dataset_list as _tr_parse_dataset_list
 from mulbio.device import configure_backend, describe_device, maybe_compile
 from mulbio.device import resolve_device as _resolve_device
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.distributed import (
     DistributedContext,
     JEPADispatch,
@@ -261,7 +262,7 @@ def build_model(modality: str, model_cfg: dict[str, Any]) -> torch.nn.Module:
     Raises:
         ValueError: If `modality` names no known trunk.
     """
-    embed_dim = int(model_cfg.get("embed_dim", 256))
+    embed_dim = int(model_cfg.get("embed_dim", DEFAULT_LATENT_DIM))
     num_heads = int(model_cfg.get("num_heads", 4))
     depth = int(model_cfg.get("depth", 3))
 

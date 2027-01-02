@@ -24,6 +24,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
+
 
 @dataclass
 class CVAEOutput:
@@ -39,7 +41,7 @@ class BaseLatentCVAE(nn.Module, ABC):
     """Abstract base class for frozen-JEPA-conditioned modality decoders."""
 
     def __init__(
-        self, jepa_dim: int = 256, nuisance_dim: int = 32, beta_kl: float = 0.05
+        self, jepa_dim: int = DEFAULT_LATENT_DIM, nuisance_dim: int = 32, beta_kl: float = 0.05
     ) -> None:
         super().__init__()
         self.jepa_dim = jepa_dim
@@ -97,7 +99,7 @@ class TabularLatentCVAE(BaseLatentCVAE):
     def __init__(
         self,
         num_features: int = 128,
-        jepa_dim: int = 256,
+        jepa_dim: int = DEFAULT_LATENT_DIM,
         nuisance_dim: int = 32,
         hidden_dim: int = 256,
         beta_kl: float = 0.05,
@@ -210,7 +212,7 @@ class ImagingLatentCVAE(BaseLatentCVAE):
         spatial_dims: Literal[2, 3] = 3,
         in_channels: int = 1,
         base_grid: int = 128,
-        jepa_dim: int = 256,
+        jepa_dim: int = DEFAULT_LATENT_DIM,
         nuisance_dim: int = 32,
         base_ch: int = 32,
         beta_kl: float = 0.02,
@@ -379,7 +381,7 @@ class GenomicWindowLatentCVAE(BaseLatentCVAE):
         num_windows: int = 256,
         vocab_size: int = 8192,
         ntv3_dim: int = 64,
-        jepa_dim: int = 256,
+        jepa_dim: int = DEFAULT_LATENT_DIM,
         nuisance_dim: int = 32,
         hidden_dim: int = 256,
         beta_kl: float = 0.05,

@@ -26,6 +26,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.base import last_linear
 
 
@@ -80,7 +81,7 @@ class ContinuousTimePredictor(nn.Module):
 
     def __init__(
         self,
-        latent_dim: int = 512,
+        latent_dim: int = DEFAULT_LATENT_DIM,
         hidden_dim: int | None = None,
         static_dim: int = 0,
         ode_steps: int = 8,

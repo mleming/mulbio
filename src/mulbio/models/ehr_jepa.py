@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.base import (
     JEPAForwardOutput,
     LatentPredictor,
@@ -32,7 +33,7 @@ class _TemporalEHREncoder(nn.Module):
     def __init__(
         self,
         vocab_size: int = 4096,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 4,
         depth: int = 3,
     ) -> None:
@@ -132,7 +133,7 @@ class EHRJEPA(nn.Module):
     def __init__(
         self,
         vocab_size: int = 4096,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 4,
         depth: int = 3,
         text_embedder: nn.Module | None = None,

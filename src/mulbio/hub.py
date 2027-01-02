@@ -55,6 +55,9 @@ class PretrainedSpec:
         "text_decoder",
         "genomic_decoder",
     ]
+    # Literal on purpose: a spec describes the width a published checkpoint was
+    # actually trained at. Tying it to DEFAULT_LATENT_DIM would make a spec that
+    # omits the field misdescribe a real artifact the moment the default moved.
     embed_dim: int = 256
     shared_dim: int = 256
     filename: str = "model.safetensors"

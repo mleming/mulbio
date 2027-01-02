@@ -23,6 +23,7 @@ from typing import Any, cast
 import torch
 
 from mulbio.device import configure_backend, resolve_device
+from mulbio.dims import DEFAULT_LATENT_DIM
 
 
 @dataclass
@@ -46,7 +47,7 @@ class ConditioningBundle:
 class MulbioConfig:
     cache_dir: Path = Path.home() / ".cache" / "mulbio"
     device: str = "auto"
-    latent_dim: int = 512
+    latent_dim: int = DEFAULT_LATENT_DIM
     ode_steps: int = 8
     genome_build: str = "GRCh38"
 

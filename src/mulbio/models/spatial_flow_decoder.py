@@ -32,6 +32,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.cvae_decoders import CVAEOutput
 from mulbio.models.spatial_autoencoder import ImagingSpatialAutoencoder, _groups
 
@@ -460,7 +461,7 @@ class SpatialLatentRectifiedFlow(nn.Module):
         downsample_factor: int = 4,
         ae_base_ch: int = 32,
         ae_ch_mult: tuple[int, ...] = (1, 2),
-        jepa_dim: int = 256,
+        jepa_dim: int = DEFAULT_LATENT_DIM,
         nuisance_dim: int = 32,
         unet_base_ch: int = 64,
         unet_ch_mult: tuple[int, ...] = (1, 2, 4),

@@ -30,6 +30,8 @@ from typing import Any
 import torch
 from torch import nn
 
+from mulbio.dims import DEFAULT_LATENT_DIM
+
 __all__ = [
     "BYTE_EOS_ID",
     "BYTE_OFFSET",
@@ -93,7 +95,7 @@ class LatentTextDecoder(nn.Module):
 
     def __init__(
         self,
-        latent_dim: int = 256,
+        latent_dim: int = DEFAULT_LATENT_DIM,
         vocab_size: int = BYTE_VOCAB_SIZE,
         embed_dim: int = 256,
         num_heads: int = 8,

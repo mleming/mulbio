@@ -9,6 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from mulbio.data.imaging import extract_3d_patches
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.base import (
     JEPAForwardOutput,
     LatentPredictor,
@@ -25,7 +26,7 @@ class _ViTPatchEncoder(nn.Module):
     def __init__(
         self,
         patch_dim: int,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 4,
         depth: int = 4,
         max_patches: int = 1024,
@@ -105,7 +106,7 @@ class ImagingJEPA(nn.Module):
         self,
         in_channels: int = 1,
         patch_size: int = 8,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 4,
         depth: int = 4,
     ) -> None:

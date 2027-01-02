@@ -6,6 +6,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
+
 
 class CensoredSurvivalHead(nn.Module):
     """Discrete-time censored survival hazard head over the shared patient latent space `Z`.
@@ -21,7 +23,7 @@ class CensoredSurvivalHead(nn.Module):
     """
 
     def __init__(
-        self, latent_dim: int = 256, num_bins: int = 12, hidden_dim: int = 128
+        self, latent_dim: int = DEFAULT_LATENT_DIM, num_bins: int = 12, hidden_dim: int = 128
     ) -> None:
         super().__init__()
         self.latent_dim = latent_dim
@@ -107,7 +109,7 @@ class PhenotypeProbeHead(nn.Module):
         num_targets: Number of clinical classification or regression endpoints.
     """
 
-    def __init__(self, latent_dim: int = 256, num_targets: int = 1) -> None:
+    def __init__(self, latent_dim: int = DEFAULT_LATENT_DIM, num_targets: int = 1) -> None:
         super().__init__()
         self.proj = nn.Linear(latent_dim, num_targets)
 

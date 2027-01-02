@@ -10,6 +10,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.base import last_linear
 
 
@@ -22,7 +23,7 @@ class ModalityFusionBlock(nn.Module):
     def __init__(
         self,
         modalities: tuple[str, ...] = ("im", "ehr_tab", "note", "gen"),
-        latent_dim: int = 512,
+        latent_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 8,
         dropout: float = 0.0,
         use_precision_weighting: bool = False,

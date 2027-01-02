@@ -8,6 +8,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
+
 
 @dataclass
 class MahalanobisCheckResult:
@@ -59,10 +61,10 @@ class SharedLatentSpace(nn.Module):
 
     def __init__(
         self,
-        genomic_dim: int = 256,
-        imaging_dim: int = 256,
-        ehr_dim: int = 256,
-        shared_dim: int = 256,
+        genomic_dim: int = DEFAULT_LATENT_DIM,
+        imaging_dim: int = DEFAULT_LATENT_DIM,
+        ehr_dim: int = DEFAULT_LATENT_DIM,
+        shared_dim: int = DEFAULT_LATENT_DIM,
     ) -> None:
         super().__init__()
         self.shared_dim = shared_dim

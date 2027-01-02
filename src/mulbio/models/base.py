@@ -9,6 +9,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
+
 
 def linear_at(seq: nn.Sequential, index: int) -> nn.Linear:
     """Return the `nn.Linear` at `index` in a Sequential, typed.
@@ -79,7 +81,7 @@ class LatentPredictor(nn.Module):
 
     def __init__(
         self,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         predictor_dim: int = 128,
         num_heads: int = 4,
         depth: int = 2,

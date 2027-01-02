@@ -52,6 +52,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--embed-dim", type=int, default=256)
     p.add_argument("--num-heads", type=int, default=8)
     p.add_argument("--depth", type=int, default=4)
+    p.add_argument(
+        "--backbone",
+        default=None,
+        help=(
+            "Hub id of a pretrained causal LM to condition instead of training a "
+            "byte-level decoder from scratch, e.g. Qwen/Qwen2.5-0.5B. The notes must "
+            "have been tensorised with that model's tokenizer; --embed-dim, "
+            "--num-heads and --depth are ignored."
+        ),
+    )
+    p.add_argument(
+        "--prefix-tokens",
+        type=int,
+        default=8,
+        help="Virtual tokens the latent expands into, with --backbone.",
+    )
+    p.add_argument(
+        "--unfreeze-backbone",
+        action="store_true",
+        help="Train the backbone too. Needs far more note data than the projection alone.",
+    )
     p.add_argument("--epochs", type=int, default=20)
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--lr", type=float, default=3e-4)
@@ -150,15 +171,40 @@ def main(argv: list[str] | None = None) -> int:
         f"width={width}; vocab={vocab_size}"
     )
 
-    decoder = LatentTextDecoder(
-        latent_dim=int(latent_bank.shape[1]),
-        vocab_size=vocab_size,
-        embed_dim=args.embed_dim,
-        num_heads=args.num_heads,
-        depth=args.depth,
-        max_len=max(width, args.max_len),
-    ).to(device)
-    opt = torch.optim.AdamW(decoder.parameters(), lr=args.lr, weight_decay=0.01)
+    decoder: torch.nn.Module
+    if args.backbone:
+        if tokenizer_id == "utf8-byte-v1":
+            raise SystemExit(
+                f"[TEXT] --backbone {args.backbone!r} generates in that model's subword "
+                "vocabulary, but these notes were tensorised as utf8-byte-v1. Re-run "
+                "3_tensorize with --tokenizer set to the backbone, or drop --backbone."
+            )
+        from mulbio.models.qwen_text_decoder import QwenLatentTextDecoder
+
+        decoder = QwenLatentTextDecoder(
+            latent_dim=int(latent_bank.shape[1]),
+            backbone=args.backbone,
+            num_prefix_tokens=args.prefix_tokens,
+            freeze_backbone=not args.unfreeze_backbone,
+        ).to(device)
+        trainable = [p for p in decoder.parameters() if p.requires_grad]
+        total_params = sum(p.numel() for p in decoder.parameters())
+        print(
+            f"[TEXT] backbone={args.backbone} prefix_tokens={args.prefix_tokens} "
+            f"trainable={sum(p.numel() for p in trainable)/1e6:.2f}M of "
+            f"{total_params/1e6:.1f}M"
+        )
+    else:
+        decoder = LatentTextDecoder(
+            latent_dim=int(latent_bank.shape[1]),
+            vocab_size=vocab_size,
+            embed_dim=args.embed_dim,
+            num_heads=args.num_heads,
+            depth=args.depth,
+            max_len=max(width, args.max_len),
+        ).to(device)
+        trainable = list(decoder.parameters())
+    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
 
     decoder.train()
     n = len(sequences)
@@ -186,6 +232,21 @@ def main(argv: list[str] | None = None) -> int:
             f"[TEXT] epoch {epoch + 1}/{args.epochs} loss={total / max(batches, 1):.4f}"
         )
 
+    if args.backbone:
+        # The projection bundle, not the backbone: those weights are public and
+        # carry their own licence, and writing them here would turn a ~10MB
+        # artifact into a multi-GB one.
+        from mulbio.models.qwen_text_decoder import (
+            QwenLatentTextDecoder as _QwenDecoder,
+        )
+        from mulbio.models.qwen_text_decoder import save_qwen_note_decoder
+
+        assert isinstance(decoder, _QwenDecoder)
+        save_qwen_note_decoder(decoder, args.out)
+        print(f"[TEXT] wrote {args.out} (projection only; backbone={args.backbone})")
+        return 0
+
+    assert isinstance(decoder, LatentTextDecoder)
     out = save_text_decoder(
         decoder,
         args.out,

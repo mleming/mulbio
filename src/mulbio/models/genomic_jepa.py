@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.models.base import (
     JEPAForwardOutput,
     clone_as_ema_target,
@@ -408,7 +409,7 @@ class _GenomicSetEncoder(nn.Module):
         self,
         vocab_size: int = 65536,
         ntv3_dim: int = 64,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         num_heads: int = 4,
         depth: int = 4,
         num_window_set_queries: int = 4,
@@ -592,7 +593,7 @@ class GenomicJEPA(nn.Module):
 
     def __init__(
         self,
-        embed_dim: int = 256,
+        embed_dim: int = DEFAULT_LATENT_DIM,
         block_size: int = 64,
         num_heads: int = 4,
         depth: int = 4,

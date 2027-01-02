@@ -28,6 +28,7 @@ from typing import Any
 import torch
 
 from mulbio.device import configure_backend, resolve_device
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.inputs import NIFTI_SUFFIXES, MissingImagingDependency, require_nibabel
 from mulbio.pipeline import (
     DECODER_IDS,
@@ -144,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument(
         "--device", default="auto", help="auto picks CUDA, then Apple MPS, then CPU."
     )
-    w.add_argument("--latent-dim", type=int, default=256)
+    w.add_argument("--latent-dim", type=int, default=DEFAULT_LATENT_DIM)
     w.add_argument(
         "--grid", type=int, default=64, help="Cubic grid for imaging output."
     )

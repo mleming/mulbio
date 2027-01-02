@@ -24,6 +24,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from mulbio.api import MulbioConfig
+from mulbio.dims import DEFAULT_LATENT_DIM
 from mulbio.hub import (
     MODEL_REGISTRY,
     ModelID,
@@ -301,7 +302,7 @@ def load_models(
     weights_dir: Path | None = None,
     cache_dir: Path | None = None,
     device: str = "cpu",
-    latent_dim: int = 256,
+    latent_dim: int = DEFAULT_LATENT_DIM,
     im_grid: int = 64,
     n_features: int = 128,
     offline: bool = False,
