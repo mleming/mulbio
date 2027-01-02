@@ -32,6 +32,16 @@ import nibabel as nib
 import numpy as np
 import pydicom
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC = REPO_ROOT / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from mulbio.data.utils import (  # noqa: E402
+    STATIC_PLACEHOLDER_T0,
+    write_subject_timeline,
+)
+
 DATASET_DIR = Path(__file__).resolve().parent
 DEFAULT_RAW_DIR = DATASET_DIR / "1_raw"
 DEFAULT_OUT_DIR = DATASET_DIR / "2_preprocessed"
@@ -144,8 +154,12 @@ def _dicom_slice_to_hu(ds: pydicom.Dataset) -> np.ndarray:
 
 def _process_series_task(
     task: tuple[str, str, str, list[SliceHeaderInfo], dict[str, dict[str, int]], str, int, bool],
-) -> tuple[str, str, str]:
-    """Assemble one 3D head CT series into NIfTI + JSON sidecar + subject_timeline.json."""
+) -> tuple[str, str, str, dict[str, Any] | None]:
+    """Assemble one 3D head CT series into a NIfTI plus its JSON sidecar.
+
+    Returns the timeline event for the parent to collect; see the note where
+    the event is built.
+    """
     patient_id, study_uid, series_uid, slices, slice_labels, out_root_str, min_slices, overwrite = task
     out_root = Path(out_root_str)
     subj_dir = out_root / patient_id
@@ -156,10 +170,10 @@ def _process_series_task(
     meta_path = im_dir / f"{stem}.json"
 
     if nii_path.is_file() and meta_path.is_file() and not overwrite:
-        return patient_id, "skipped", str(nii_path)
+        return patient_id, "skipped", str(nii_path), None
 
     if len(slices) < min_slices:
-        return patient_id, "too_few_slices", f"{len(slices)} < {min_slices}"
+        return patient_id, "too_few_slices", f"{len(slices)} < {min_slices}", None
 
     # Sort slices inferior -> superior by ImagePositionPatient[2], fallback InstanceNumber
     if all(s.z_pos is not None for s in slices):
@@ -209,7 +223,7 @@ def _process_series_task(
         )
 
     if len(hu_slices) < min_slices:
-        return patient_id, "too_few_valid_slices", f"{len(hu_slices)} < {min_slices}"
+        return patient_id, "too_few_valid_slices", f"{len(hu_slices)} < {min_slices}", None
 
     # Stack to (H, W, Z) -> transpose to (W, H, Z) for standard NIfTI (X, Y, Z)
     vol_xyz = np.stack(hu_slices, axis=-1).transpose(1, 0, 2).astype(np.float32)
@@ -254,8 +268,10 @@ def _process_series_task(
     }
     meta_path.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
 
-    # Update or create subject_timeline.json
-    timeline_path = subj_dir / "subject_timeline.json"
+    # The event goes back to the parent rather than into the timeline here. Series
+    # of one patient are submitted to the pool independently, so the read-modify-
+    # write this replaced could lose an event whenever two of them overlapped --
+    # and it wrote `t0_iso: None` plus four of the schema's eight fields.
     rel_nii = str(nii_path.relative_to(subj_dir))
     event = {
         "modality": "im",
@@ -265,20 +281,8 @@ def _process_series_task(
         "rel_path": rel_nii,
         "is_static": False,
     }
-    if timeline_path.is_file():
-        try:
-            tl = json.loads(timeline_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            tl = {"subject_id": patient_id, "dataset": "rsna_ich", "t0_iso": None, "events": []}
-    else:
-        tl = {"subject_id": patient_id, "dataset": "rsna_ich", "t0_iso": None, "events": []}
 
-    existing_paths = {e.get("rel_path") for e in tl.get("events", [])}
-    if rel_nii not in existing_paths:
-        tl.setdefault("events", []).append(event)
-    timeline_path.write_text(json.dumps(tl, indent=2) + "\n", encoding="utf-8")
-
-    return patient_id, "ok", str(nii_path)
+    return patient_id, "ok", str(nii_path), event
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -350,20 +354,65 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     counts: dict[str, int] = defaultdict(int)
+    events_by_subject: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if args.workers <= 1:
         for task in selected_tasks:
-            _, status, _ = _process_series_task(task)
+            sid, status, _, event = _process_series_task(task)
             counts[status] += 1
+            if event is not None:
+                events_by_subject[sid].append(event)
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             futs = [pool.submit(_process_series_task, t) for t in selected_tasks]
             for idx, fut in enumerate(as_completed(futs), start=1):
-                _, status, _ = fut.result()
+                sid, status, _, event = fut.result()
                 counts[status] += 1
+                if event is not None:
+                    events_by_subject[sid].append(event)
                 if idx % 200 == 0 or idx == len(futs):
                     print(f"  [PROGRESS] {idx:,}/{len(futs):,} series processed: {dict(counts)}")
 
-    print(f"[DONE] RSNA ICH preprocessing complete: {dict(counts)}")
+    # `write_subject_timeline` resolves paths from DATA_ROOT, which is the canonical
+    # `<repo>/datasets/<cohort>/2_preprocessed`. That matches --out-dir's default and
+    # nothing else, so a custom one would leave the volumes in one tree and the
+    # timelines in another without saying so.
+    if events_by_subject and args.out_dir.resolve() != DEFAULT_OUT_DIR.resolve():
+        raise SystemExit(
+            f"[2_preprocess] --out-dir {args.out_dir} is not the canonical Tier-2 path "
+            f"({DEFAULT_OUT_DIR}). Subject timelines are written to the canonical tree, "
+            "so the volumes and their timelines would end up in different places. "
+            "Re-run without --out-dir, or symlink the canonical path at the one you want."
+        )
+
+    # One write per subject, in the parent: serialised, and through the shared
+    # writer so every field Tier-3 reads is present.
+    for sid, events in sorted(events_by_subject.items()):
+        ordered = sorted(events, key=lambda e: str(e.get("rel_path", "")))
+        tl_path = write_subject_timeline(
+            dataset="rsna_ich",
+            tier="2_preprocessed",
+            subject_id=sid,
+            t0_iso=STATIC_PLACEHOLDER_T0,
+            t0_source="rsna_ich_synthetic_epoch",
+            date_shift_note=(
+                "RSNA-ICH publishes no acquisition dates; every study is anchored "
+                "to a shared synthetic epoch at a zero day-offset."
+            ),
+            static_covariates={},
+            censoring={},
+            modalities_present=["im"],
+        )
+        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
+        tl_doc["num_events"] = len(ordered)
+        tl_doc["events"] = ordered
+        tmp_tl = tl_path.parent / ".tmp_subject_timeline.json"
+        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
+        tmp_tl.replace(tl_path)
+
+    print(
+        f"[DONE] RSNA ICH preprocessing complete: {dict(counts)}; "
+        f"{len(events_by_subject):,} subject timeline(s) written"
+    )
     return 0
 
 

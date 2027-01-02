@@ -41,13 +41,17 @@ COHORT_IDS = [p.parent.name for p in PREPROCESSORS]
 
 # Cohorts that legitimately write no Tier-2 timeline, with the reason. An entry
 # here is a claim that the cohort has no per-subject temporal record to anchor,
-# not a licence to skip the schema.
+# not a licence to skip the schema -- and it is checked, so a cohort that starts
+# writing one cannot keep hiding behind it.
+#
+# `hgdp` was listed here and should not have been: it calls
+# `upsert_subject_timeline`, so the exemption was excusing a cohort that already
+# conformed, and would have gone on excusing it if that stopped being true.
 NO_TIMELINE_EXPECTED: dict[str, str] = {
     "1000_genomes": (
         "germline-only cohort: variants carry no acquisition time, so Tier-2 "
         "writes static_* payloads with no subject timeline to anchor."
     ),
-    "hgdp": "germline-only cohort, as 1000_genomes.",
 }
 
 
@@ -81,16 +85,17 @@ def test_the_timeline_goes_through_the_shared_writer(script: Path) -> None:
     calls = _calls(ast.parse(source))
 
     if cohort in NO_TIMELINE_EXPECTED:
-        assert not _mentions_timeline(source) or calls & CANONICAL_WRITERS, (
-            f"{cohort} is listed as writing no timeline, but it mentions "
-            f"{TIMELINE_FILE}. Either drop the exemption or use the shared writer."
+        # The exemption has to stay true. A cohort that starts writing a timeline
+        # while still listed here would skip the schema check silently, which is
+        # the failure this whole file exists to prevent.
+        assert not (calls & CANONICAL_WRITERS) and not _mentions_timeline(source), (
+            f"{cohort} is exempted as writing no Tier-2 timeline, but it does. "
+            "Remove its entry from NO_TIMELINE_EXPECTED so the schema is checked."
         )
         return
 
-    assert _mentions_timeline(source) or calls & CANONICAL_WRITERS, (
-        f"{cohort}/2_preprocess.py writes no {TIMELINE_FILE}, so Tier-3 has no t0 "
-        f"for its subjects. If that is correct, record why in NO_TIMELINE_EXPECTED."
-    )
+    # No escape hatch: mentioning the file is not evidence of writing it correctly,
+    # and a cohort that writes none must say so by name above.
     assert calls & CANONICAL_WRITERS, (
         f"{cohort}/2_preprocess.py builds {TIMELINE_FILE} by hand. Call "
         f"{' or '.join(sorted(CANONICAL_WRITERS))} so the canonical fields cannot "
