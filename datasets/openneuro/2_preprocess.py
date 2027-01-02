@@ -44,6 +44,7 @@ from mulbio.data.imaging import (  # noqa: E402
     DEFAULT_IMAGING_BODY_PART,
     normalize_body_part,
 )  # noqa: E402
+from mulbio.data.utils import write_subject_timeline  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
 RAW_DIR = COHORT_DIR / "1_raw"
@@ -768,18 +769,29 @@ def main(argv: list[str] | None = None) -> int:
             else t0_dt.strftime("%Y-%m-%d")
         )
 
-        tl_payload = {
-            "dataset": "openneuro",
-            "subject_id": sid,
-            "t0_iso": t0_iso,
-            "static_covariates": covs,
-            "modalities_present": ["im"],
-            "num_events": len(timeline_events),
-            "events": timeline_events,
-        }
+        # `t0_source`, `date_shift_note` and `censoring` were absent from the
+        # hand-rolled payload; Tier-3 reads all three.
+        tl_path = write_subject_timeline(
+            dataset="openneuro",
+            tier="2_preprocessed",
+            subject_id=sid,
+            t0_iso=t0_iso,
+            t0_source="openneuro_synthetic_epoch",
+            date_shift_note=(
+                "OpenNeuro BIDS releases carry no calendar dates; subjects are "
+                "anchored to a shared synthetic epoch."
+            ),
+            static_covariates=covs,
+            censoring={},
+            modalities_present=["im"],
+        )
+        # Cohort-specific provenance; `tensorize` looks events up by `rel_path`.
+        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
+        tl_doc["num_events"] = len(timeline_events)
+        tl_doc["events"] = timeline_events
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_payload, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(subj_dir / "subject_timeline.json")
+        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
+        tmp_tl.replace(tl_path)
         print(
             f"[2_preprocess] {sid}: {len(timeline_events)} RAS+ volume(s) -> {subj_dir / 'im'}"
         )

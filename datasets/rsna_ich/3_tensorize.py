@@ -20,6 +20,7 @@ import sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from typing import cast
 
 import nibabel as nib
 import numpy as np
@@ -82,7 +83,7 @@ def _tensorize_subject(
         rel_pt = str(pt_path.relative_to(out_subj_dir))
 
         if not (pt_path.is_file() and not overwrite):
-            img = nib.load(str(nii_path))
+            img = cast(nib.Nifti1Image, nib.load(str(nii_path)))
             hu = np.asarray(img.get_fdata(), dtype=np.float32)
 
             if window_mode == "multi":

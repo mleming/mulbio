@@ -122,16 +122,17 @@ def _read_dicom_header(dcm_path: Path) -> SliceHeaderInfo | None:
 def _dicom_slice_to_hu(ds: pydicom.Dataset) -> np.ndarray:
     """Convert a single DICOM slice to float32 Hounsfield Units (handling known RSNA bit quirks)."""
     # Known RSNA 2019 issue: some DICOMs declare BitsStored=12 with PixelRepresentation=1
+    arr: np.ndarray
     if (
         getattr(ds, "BitsStored", 16) == 12
         and getattr(ds, "PixelRepresentation", 0) == 1
         and int(getattr(ds, "RescaleIntercept", 0)) > -100
     ):
-        arr = ds.pixel_array.astype(np.int16)
-        arr = arr + 1000
+        raw_i16 = ds.pixel_array.astype(np.int16)
+        raw_i16 = raw_i16 + 1000
         px_mode = 4096
-        arr[arr >= px_mode] -= px_mode
-        arr = arr.astype(np.float32) - 1000.0
+        raw_i16[raw_i16 >= px_mode] -= px_mode
+        arr = raw_i16.astype(np.float32) - 1000.0
     else:
         arr = ds.pixel_array.astype(np.float32)
 

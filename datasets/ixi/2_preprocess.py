@@ -39,6 +39,7 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from mulbio.data.imaging import normalize_body_part  # noqa: E402
+from mulbio.data.utils import write_subject_timeline  # noqa: E402
 from mulbio.inputs import require_nibabel  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
@@ -748,23 +749,28 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
 
-        tl_payload = {
-            "dataset": DATASET_NAME,
-            "subject_id": sid,
-            "t0_iso": t0_iso,
-            "t0_source": (
+        # Through the shared writer: this payload happens to be complete today,
+        # and routing it keeps it complete if the schema gains a field.
+        tl_path = write_subject_timeline(
+            dataset=DATASET_NAME,
+            tier="2_preprocessed",
+            subject_id=sid,
+            t0_iso=t0_iso,
+            t0_source=(
                 "ixi_study_date" if sid in demo_by_sid else "ixi_default_anchor"
             ),
-            "date_shift_note": "",
-            "modalities_present": ["im"],
-            "static_covariates": static_covs,
-            "censoring": {},
-            "num_events": len(events),
-            "events": events,
-        }
+            date_shift_note="",
+            static_covariates=static_covs,
+            censoring={},
+            modalities_present=["im"],
+        )
+        # Cohort-specific provenance; `tensorize` looks events up by `rel_path`.
+        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
+        tl_doc["num_events"] = len(events)
+        tl_doc["events"] = events
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_payload, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(subj_dir / "subject_timeline.json")
+        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
+        tmp_tl.replace(tl_path)
 
     print(
         f"[DONE] IXI 2_preprocessed ready in {out_dir} | "

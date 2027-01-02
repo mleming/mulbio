@@ -35,6 +35,7 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from mulbio.data.imaging import CANONICAL_BODY_PARTS, normalize_body_part  # noqa: E402
+from mulbio.data.utils import write_subject_timeline  # noqa: E402
 
 COHORT_DIR = Path(__file__).resolve().parent
 RAW_DIR = COHORT_DIR / "1_raw"
@@ -342,17 +343,31 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
 
-        tl_payload = {
-            "dataset": "abide",
-            "subject_id": sid,
-            "t0_iso": ANCHOR_ISO,
-            "static_covariates": covs,
-            "num_events": len(events),
-            "events": events,
-        }
+        # Canonical fields through the shared writer: hand-rolling this payload is
+        # how `t0_source`, `date_shift_note`, `modalities_present` and `censoring`
+        # came to be missing here, and Tier-3 reads all of them.
+        tl_path = write_subject_timeline(
+            dataset="abide",
+            tier="2_preprocessed",
+            subject_id=sid,
+            t0_iso=ANCHOR_ISO,
+            t0_source="abide_synthetic_epoch",
+            date_shift_note=(
+                "ABIDE publishes no acquisition dates; every subject is anchored to a "
+                "shared synthetic epoch and carries a zero day-offset."
+            ),
+            static_covariates=covs,
+            censoring={},
+            modalities_present=["im"],
+        )
+        # `events` is cohort-specific provenance the canonical schema has no slot
+        # for, and `tensorize` reads it by `rel_path`, so it is added alongside.
+        tl_doc = json.loads(tl_path.read_text(encoding="utf-8"))
+        tl_doc["num_events"] = len(events)
+        tl_doc["events"] = events
         tmp_tl = subj_dir / ".tmp_subject_timeline.json"
-        tmp_tl.write_text(json.dumps(tl_payload, indent=2) + "\n", encoding="utf-8")
-        tmp_tl.replace(subj_dir / "subject_timeline.json")
+        tmp_tl.write_text(json.dumps(tl_doc, indent=2) + "\n", encoding="utf-8")
+        tmp_tl.replace(tl_path)
         print(
             f"[2_preprocess] {sid} (asd={covs.get('asd_label')}, age={covs.get('age_years')}) -> "
             f"{len(events)} RAS+ volume(s) in {im_bp_dir}"
