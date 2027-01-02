@@ -89,6 +89,18 @@ def _sha256_file(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
+def _load_existing_manifest_shards(out_dir: Path) -> dict[str, dict[str, object]]:
+    """Load previously recorded shard metadata from `manifest.json` if present."""
+    manifest_path = out_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    shards = data.get("shards")
+    return shards if isinstance(shards, dict) else {}
+
 
 def _download_file(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -118,23 +130,27 @@ def _shard_via_tabix(source_gz: Path, out_dir: Path, chroms: list[str]) -> dict[
 
     bgzip_dir = out_dir / "bgzip"
     bgzip_dir.mkdir(parents=True, exist_ok=True)
+    existing_shards = _load_existing_manifest_shards(out_dir)
     manifest_shards: dict[str, dict[str, object]] = {}
 
-    # Read header lines once
-    header_lines: list[bytes] = []
-    with gzip.open(source_gz, "rb") as fh:
-        for line in fh:
-            if line.startswith(b"#"):
-                header_lines.append(line)
-            else:
-                break
+    # Read header lines once (only needed if at least one chromosome is missing)
+    header_lines: list[bytes] | None = None
 
-    for raw_c in chroms:
+    for idx, raw_c in enumerate(chroms, start=1):
         c = _norm_chrom(raw_c)
+        chrom_key = f"chr{c}"
         out_gz = bgzip_dir / f"chr{c}.tsv.gz"
         out_tbi = bgzip_dir / f"chr{c}.tsv.gz.tbi"
         if not (out_gz.is_file() and out_tbi.is_file()):
-            print(f"  [SHARD] Extracting chr{c} via tabix...")
+            if header_lines is None:
+                header_lines = []
+                with gzip.open(source_gz, "rb") as fh:
+                    for line in fh:
+                        if line.startswith(b"#"):
+                            header_lines.append(line)
+                        else:
+                            break
+            print(f"  [SHARD {idx}/{len(chroms)}] Extracting {chrom_key} via tabix...")
             tmp_tsv = bgzip_dir / f"chr{c}.tsv.tmp"
             with tmp_tsv.open("wb") as out_f:
                 for hline in header_lines:
@@ -148,12 +164,35 @@ def _shard_via_tabix(source_gz: Path, out_dir: Path, chroms: list[str]) -> dict[
                 subprocess.run([bgzip_bin, "-c", str(tmp_tsv)], stdout=gz_f, check=True)
             tmp_tsv.unlink(missing_ok=True)
             subprocess.run([tabix_bin, "-s", "1", "-b", "2", "-e", "2", str(out_gz)], check=True)
+            size_bytes = out_gz.stat().st_size
+            print(f"  [HASH  {idx}/{len(chroms)}] Hashing {chrom_key} ({size_bytes / (1024**2):.1f} MB)...")
+            sha256 = _sha256_file(out_gz)
+        else:
+            size_bytes = out_gz.stat().st_size
+            prev = existing_shards.get(chrom_key)
+            if (
+                isinstance(prev, dict)
+                and prev.get("size_bytes") == size_bytes
+                and isinstance(prev.get("sha256"), str)
+                and len(prev["sha256"]) == 64
+            ):
+                sha256 = prev["sha256"]
+                print(
+                    f"  [SKIP  {idx}/{len(chroms)}] {chrom_key} already sharded "
+                    f"(reused cached SHA-256, {size_bytes / (1024**2):.1f} MB)."
+                )
+            else:
+                print(
+                    f"  [HASH  {idx}/{len(chroms)}] {chrom_key} already sharded; "
+                    f"computing SHA-256 ({size_bytes / (1024**2):.1f} MB)..."
+                )
+                sha256 = _sha256_file(out_gz)
 
-        manifest_shards[f"chr{c}"] = {
+        manifest_shards[chrom_key] = {
             "file": f"bgzip/chr{c}.tsv.gz",
             "index": f"bgzip/chr{c}.tsv.gz.tbi",
-            "size_bytes": out_gz.stat().st_size,
-            "sha256": _sha256_file(out_gz),
+            "size_bytes": size_bytes,
+            "sha256": sha256,
         }
     return manifest_shards
 
