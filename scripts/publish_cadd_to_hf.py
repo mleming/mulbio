@@ -170,13 +170,14 @@ def _shard_via_tabix(source_gz: Path, out_dir: Path, chroms: list[str]) -> dict[
         else:
             size_bytes = out_gz.stat().st_size
             prev = existing_shards.get(chrom_key)
+            prev_sha = prev.get("sha256") if isinstance(prev, dict) else None
             if (
                 isinstance(prev, dict)
                 and prev.get("size_bytes") == size_bytes
-                and isinstance(prev.get("sha256"), str)
-                and len(prev["sha256"]) == 64
+                and isinstance(prev_sha, str)
+                and len(prev_sha) == 64
             ):
-                sha256 = prev["sha256"]
+                sha256 = prev_sha
                 print(
                     f"  [SKIP  {idx}/{len(chroms)}] {chrom_key} already sharded "
                     f"(reused cached SHA-256, {size_bytes / (1024**2):.1f} MB)."
